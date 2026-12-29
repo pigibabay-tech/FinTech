@@ -294,7 +294,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.10 · работает офлайн</div>
+      <div>FinTech 0.7.11 · работает офлайн</div>
     </footer>
   </div>
 
@@ -479,6 +479,7 @@
       <div class="type-seg" id="recTypeSeg" role="group" aria-label="Тип операции">
         <button type="button" data-type="expense" aria-pressed="true">Расход</button>
         <button type="button" data-type="income" aria-pressed="false">Доход</button>
+        <button type="button" data-type="transfer" aria-pressed="false">Перевод</button>
       </div>
 
       <div>
@@ -490,11 +491,16 @@
       </div>
 
       <div>
-        <label class="field-label" for="recAccountSelect">Счёт</label>
+        <label class="field-label" for="recAccountSelect" id="recAccountLabel">Счёт</label>
         <select id="recAccountSelect" class="field"></select>
       </div>
 
-      <div>
+      <div id="recToWrap" hidden>
+        <label class="field-label" for="recToSelect">На счёт</label>
+        <select id="recToSelect" class="field"></select>
+      </div>
+
+      <div id="recCatsWrap">
         <div class="field-head">
           <span class="field-label">Категория</span>
           <button type="button" class="link-btn" id="recCatsBtn">Настроить</button>
@@ -513,12 +519,12 @@
         </div>
       </div>
 
-      <div>
+      <div id="recTagsWrap">
         <label class="field-label" for="recTagsInput">Теги</label>
         <input id="recTagsInput" name="tags" type="text" class="field" maxlength="300" placeholder="Через запятую, до 8 — попадут в создаваемые операции" autocomplete="off">
       </div>
 
-      <p class="note">Операция будет добавляться автоматически каждый месяц в этот день (в коротких месяцах — в последний день). Уже созданные операции остаются обычными — их можно менять и удалять.</p>
+      <p class="note" id="recNote">Операция будет добавляться автоматически каждый месяц в этот день (в коротких месяцах — в последний день). Уже созданные операции остаются обычными — их можно менять и удалять.</p>
 
       <div class="form-error" id="recError" role="alert" hidden></div>
 
@@ -787,7 +793,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note">Наличные, карты и накопительные счета — например, «Т-Банк», «Сбер», «Озон», «Халва». У каждого счёта свой остаток и валюта; переводы между счетами не считаются доходом или расходом.</p>
+      <p class="note">Наличные, карты, кредитные карты и накопительные счета — например, «Т-Банк», «Сбер», «Озон», «Халва». У каждого счёта свой остаток, валюта и, при желании, группа. Переводы между счетами не считаются доходом или расходом.</p>
       <div class="account-list" id="accountsList"></div>
       <div class="sheet-actions">
         <button type="button" class="btn" id="accountsAddBtn">+ Добавить счёт</button>
@@ -823,9 +829,19 @@
         <div class="cat-chips" id="accountKindChips" role="group" aria-label="Тип счёта"></div>
       </div>
       <div>
+        <label class="field-label" for="accountGroupInput">Группа (необязательно)</label>
+        <input id="accountGroupInput" type="text" class="field" maxlength="30" list="accountGroupList" autocomplete="off" placeholder="Например, Банки или Наличные">
+        <datalist id="accountGroupList"></datalist>
+      </div>
+      <div>
         <label class="field-label" for="accountCurrencySelect">Валюта счёта</label>
         <select id="accountCurrencySelect" class="field"></select>
         <p class="note note-sm" id="accountCurrencyHint"></p>
+      </div>
+      <div id="accountCreditWrap" hidden>
+        <label class="field-label" for="accountCreditLimitInput" id="accountCreditLimitLabel">Кредитный лимит, ₽</label>
+        <input id="accountCreditLimitInput" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off">
+        <p class="note note-sm">Лимит кредитной карты: приложение покажет долг и сколько ещё доступно. Если лимит не нужен — оставьте пустым.</p>
       </div>
       <div>
         <label class="field-label" for="accountInitialInput" id="accountInitialLabel">Начальный остаток, ₽</label>
@@ -841,6 +857,31 @@
         <button type="button" class="btn" id="accountCancelBtn">Отмена</button>
         <span class="spacer"></span>
         <button type="submit" class="btn btn-primary" id="accountSaveBtn">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Сверка баланса счёта (0.7.11) -->
+  <dialog id="reconcileDialog" class="sheet sheet-sm" aria-labelledby="reconcileDialogTitle">
+    <form class="sheet-inner" id="reconcileForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="reconcileDialogTitle">Сверка баланса</h2>
+        <button type="button" class="icon-btn ghost" id="reconcileCloseBtn" aria-label="Закрыть">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <p class="note" id="reconcileAccountName"></p>
+      <p class="note reconcile-now" id="reconcileNow"></p>
+      <div>
+        <label class="field-label" for="reconcileAmountInput" id="reconcileAmountLabel">Фактический остаток, ₽</label>
+        <input id="reconcileAmountInput" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off" aria-describedby="reconcileError">
+        <p class="note note-sm">Введите, сколько на счёте на самом деле; можно с минусом — долг по кредитной карте. Разница добавится одной операцией «Сверка баланса»: доходом или расходом.</p>
+      </div>
+      <div class="form-error" id="reconcileError" role="alert" hidden></div>
+      <div class="sheet-actions">
+        <button type="button" class="btn" id="reconcileCancelBtn">Отмена</button>
+        <span class="spacer"></span>
+        <button type="submit" class="btn btn-primary" id="reconcileSaveBtn">Сверить</button>
       </div>
     </form>
   </dialog>
@@ -1133,7 +1174,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.10.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.11.</p>
     </div>
   </dialog>
 

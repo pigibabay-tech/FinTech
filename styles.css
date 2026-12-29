@@ -466,6 +466,7 @@ b { font-weight: 650; }
 .account-card-name { color: var(--muted); font-size: .8rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-card-balance { font-size: .94rem; font-weight: 700; white-space: nowrap; letter-spacing: -.01em; }
 .account-card.is-negative .account-card-balance { color: var(--expense); }
+.account-card-credit { color: var(--muted); font-size: .7rem; line-height: 1.25; }
 .account-badge {
   display: inline-block;
   padding: 1px 6px;
@@ -502,6 +503,30 @@ b { font-weight: 650; }
 .account-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 4px 4px 4px 6px; }
 .account-row-name { font-size: .9rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-row-meta { color: var(--muted); font-size: .74rem; }
+
+/* Группы счетов (0.7.11) */
+.account-group-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 0 2px;
+}
+.account-group-name {
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-group-total { color: var(--muted); font-size: .74rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.account-group-total.is-incomplete { color: #f59e0b; white-space: normal; text-align: right; }
+.reconcile-now { font-weight: 600; color: var(--text); }
 
 .check-row { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: .82rem; cursor: pointer; }
 .check-row input { width: 20px; height: 20px; flex: none; accent-color: var(--accent); }
@@ -1033,6 +1058,7 @@ b { font-weight: 650; }
 .rec-amount { font-size: .94rem; font-weight: 700; white-space: nowrap; letter-spacing: -.01em; }
 .rec-amount.income { color: var(--income); }
 .rec-amount.expense { color: var(--expense); }
+.rec-amount.transfer { color: var(--accent); }
 .rec-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .rec-act { width: 40px; height: 40px; border-color: transparent; background: transparent; }
 .rec-act:hover { background: var(--surface-2); }

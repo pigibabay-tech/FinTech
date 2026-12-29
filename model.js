@@ -36,9 +36,11 @@
   const DEFAULT_ACCOUNT_NAME = 'Основной';
   const MAX_ACCOUNTS = 20;
   const MAX_ACCOUNT_NAME_LEN = 40;
+  const MAX_ACCOUNT_GROUP_LEN = 30; // группа счёта (0.7.11)
   const ACCOUNT_KINDS = [
     { key: 'cash', label: 'Наличные', icon: 'wallet' },
     { key: 'card', label: 'Карта', icon: 'card' },
+    { key: 'credit', label: 'Кредитная карта', icon: 'percent' },
     { key: 'savings', label: 'Накопления', icon: 'target' },
     { key: 'other', label: 'Другое', icon: 'briefcase' }
   ];
@@ -1160,13 +1162,10 @@
   function normalizeRecurring(raw, idx, accounts) {
     if (!raw || typeof raw !== 'object') return null;
     const type = raw.type;
-    if (type !== 'income' && type !== 'expense') return null;
+    if (type !== 'income' && type !== 'expense' && type !== 'transfer') return null;
     if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) return null;
     const day = Number(raw.day);
     if (!Number.isInteger(day) || day < 1 || day > 31) return null;
-    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
-    if (!category) category = 'Другое';
-    category = category.slice(0, MAX_CATEGORY_LEN);
     const comment = typeof raw.comment === 'string' ? raw.comment.trim().slice(0, MAX_COMMENT_LEN) : '';
     const active = toActive(raw.active);
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
@@ -1176,9 +1175,27 @@
     if (nextDate < startDate) nextDate = startDate;
     let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
     if (!id) id = 'rec-' + idx;
-    const out = { id, type, amount: raw.amount, category, comment, day, active, startDate, nextDate, createdAt };
     const acc = (typeof raw.accountId === 'string') ? raw.accountId.trim() : '';
-    if (acc && acc !== DEFAULT_ACCOUNT_ID && accountExists(accounts, acc)) out.accountId = acc;
+    const accId = (acc && acc !== DEFAULT_ACCOUNT_ID && accountExists(accounts, acc)) ? acc : '';
+    if (type === 'transfer') {
+      // 0.7.11: регулярный перевод — нужен существующий счёт-получатель, отличный от источника.
+      const to = (typeof raw.toAccountId === 'string') ? raw.toAccountId.trim() : '';
+      if (!to || !accountExists(accounts, to)) return null;
+      const from = accId || DEFAULT_ACCOUNT_ID;
+      if (to === from) return null;
+      if (to !== DEFAULT_ACCOUNT_ID && !validAccountId(to)) return null;
+      if (accountCurrencyFromList(accounts, from) !== BASE_CURRENCY) return null;
+      if (accountCurrencyFromList(accounts, to) !== BASE_CURRENCY) return null;
+      const out = { id, type, amount: raw.amount, comment, day, active, startDate, nextDate, createdAt };
+      if (accId) out.accountId = accId;
+      out.toAccountId = to;
+      return out;
+    }
+    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category) category = 'Другое';
+    category = category.slice(0, MAX_CATEGORY_LEN);
+    const out = { id, type, amount: raw.amount, category, comment, day, active, startDate, nextDate, createdAt };
+    if (accId) out.accountId = accId;
     // 0.7.4: регулярные платежи — только для рублёвых счетов.
     if (accountCurrencyFromList(accounts, out.accountId || DEFAULT_ACCOUNT_ID) !== BASE_CURRENCY) return null;
     const tags = normalizeStoredTags(raw.tags);
@@ -1820,12 +1837,23 @@
       excluded: !!a.excluded, archived: !!a.archived, createdAt: a.createdAt
     };
     if (a.currency) out.currency = a.currency;
+    if (a.group) out.group = a.group;
+    if (a.creditLimit) out.creditLimit = a.creditLimit;
     return out;
   }
 
   function isDefaultAccount(a) {
     return !!a && a.id === DEFAULT_ACCOUNT_ID && a.name === DEFAULT_ACCOUNT_NAME &&
-      a.kind === 'card' && a.initial === 0 && !a.excluded && !a.archived && !a.currency;
+      a.kind === 'card' && a.initial === 0 && !a.excluded && !a.archived && !a.currency &&
+      !a.group && !a.creditLimit;
+  }
+
+  /** Группа счёта (0.7.11): пустая/неизвестная → null, пробелы схлопываются. */
+  function normalizeAccountGroup(group) {
+    if (typeof group !== 'string') return null;
+    const g = group.trim().replace(/\s+/g, ' ');
+    if (!g) return null;
+    return g.length > MAX_ACCOUNT_GROUP_LEN ? g.slice(0, MAX_ACCOUNT_GROUP_LEN) : g;
   }
 
   /** Нормализует один счёт; битые записи отбрасываются. */
@@ -1848,6 +1876,13 @@
       excluded: !!raw.excluded, archived: !!raw.archived, createdAt: createdAt
     };
     if (cur) out.currency = cur;
+    // 0.7.11: группа счёта и кредитный лимит (только у «Кредитной карты»).
+    const group = normalizeAccountGroup(raw.group);
+    if (group) out.group = group;
+    if (kind === 'credit' && Number.isSafeInteger(raw.creditLimit) &&
+        raw.creditLimit > 0 && raw.creditLimit <= MAX_AMOUNT_KOPECKS) {
+      out.creditLimit = raw.creditLimit;
+    }
     return out;
   }
 
@@ -1996,6 +2031,8 @@
     }
     let total = 0;
     const missingRates = [];
+    const groupMap = Object.create(null);
+    const groups = [];
     const items = accounts.map(function (a) {
       const st = stats[a.id];
       const cur = accountCurrencyOf(a);
@@ -2006,20 +2043,65 @@
         rate = rateMap[cur] || 0;
         balanceRub = rate ? convertSignedFx(balance, rate) : null;
       }
-      if (!a.excluded && !a.archived) {
+      const countable = !a.excluded && !a.archived;
+      if (countable) {
         if (balanceRub === null) {
           if (missingRates.indexOf(cur) === -1) missingRates.push(cur);
         } else {
           total += balanceRub;
         }
       }
+      // 0.7.11: группы счетов с итогами (в порядке появления счетов).
+      const gname = a.group || '';
+      let g = groupMap[gname];
+      if (!g) {
+        g = { name: gname, total: 0, complete: true, missingRates: [], accountIds: [] };
+        groupMap[gname] = g;
+        groups.push(g);
+      }
+      g.accountIds.push(a.id);
+      if (countable) {
+        if (balanceRub === null) {
+          g.complete = false;
+          if (g.missingRates.indexOf(cur) === -1) g.missingRates.push(cur);
+        } else {
+          g.total += balanceRub;
+        }
+      }
+      // 0.7.11: кредитные лимиты — лимит, долг и доступная сумма в валюте счёта.
+      const creditLimit = a.kind === 'credit' && a.creditLimit ? a.creditLimit : 0;
+      const debt = a.kind === 'credit' && balance < 0 ? -balance : 0;
+      let available = null;
+      if (creditLimit > 0) available = creditLimit + balance;
       return {
         id: a.id, name: a.name, kind: a.kind, initial: a.initial,
         currency: cur, excluded: a.excluded, archived: a.archived,
+        group: gname, creditLimit: creditLimit, debt: debt, available: available,
         balance: balance, balanceRub: balanceRub, rate: rate
       };
     });
-    return { items: items, total: total, complete: missingRates.length === 0, missingRates: missingRates };
+    return {
+      items: items, total: total, complete: missingRates.length === 0, missingRates: missingRates,
+      groups: groups
+    };
+  }
+
+  /** Знаковая сумма (фактический остаток при сверке): '-500', '1 200,50', число → копейки или null. */
+  function parseSignedAmountToKopecks(input) {
+    if (typeof input === 'number') {
+      if (!Number.isFinite(input)) return null;
+      input = String(input);
+    }
+    if (typeof input !== 'string') return null;
+    let s = input.trim().replace(/[\u00A0\u202F]/g, ' ').replace(/[\u2212\u2013]/g, '-');
+    if (!s) return null;
+    let sign = 1;
+    if (s[0] === '-') { sign = -1; s = s.slice(1).trim(); }
+    else if (s[0] === '+') { s = s.slice(1).trim(); }
+    if (/^0+(?:[.,]0{1,2})?$/.test(s)) return 0;
+    const k = parseAmountToKopecks(s);
+    if (k === null) return null;
+    return sign * k;
   }
 
   function parseInitialKopecks(input) {
@@ -2051,7 +2133,22 @@
       Math.floor(Math.random() * 0x100000).toString(36);
   }
 
-  /** Проверяет и собирает счёт. input: { name, kind?, initial? | initialKopecks?, currency?, excluded?, archived? }. */
+  /** Кредитный лимит из input: пусто/0 → 0, строка «100 000» → копейки, ошибка → null. */
+  function parseCreditLimit(input) {
+    if (input.creditLimitKopecks !== undefined) {
+      const k = input.creditLimitKopecks;
+      if (k === 0 || k === null || k === undefined || k === '') return 0;
+      if (!Number.isSafeInteger(k) || k < 0 || k > MAX_AMOUNT_KOPECKS) return null;
+      return k;
+    }
+    const raw = input.creditLimit;
+    if (raw === undefined || raw === null || raw === '') return 0;
+    if (typeof raw === 'number' && raw === 0) return 0;
+    if (typeof raw === 'string' && /^0+(?:[.,]0{1,2})?$/.test(raw.trim())) return 0;
+    return parseAmountToKopecks(raw);
+  }
+
+  /** Проверяет и собирает счёт. input: { name, kind?, initial? | initialKopecks?, currency?, excluded?, archived?, group?, creditLimit? }. */
   function buildAccount(input, opts) {
     opts = opts || {};
     if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
@@ -2063,6 +2160,15 @@
     if (initial === null) return { ok: false, error: 'amount' };
     const cur = normalizeCurrencyCode(input.currency);
     if (cur === null) return { ok: false, error: 'currency' };
+    let group = '';
+    if (input.group !== undefined && input.group !== null && input.group !== '') {
+      if (typeof input.group !== 'string') return { ok: false, error: 'group' };
+      const g = input.group.trim().replace(/\s+/g, ' ');
+      if (g.length > MAX_ACCOUNT_GROUP_LEN) return { ok: false, error: 'group' };
+      group = g;
+    }
+    const creditLimit = parseCreditLimit(input);
+    if (creditLimit === null) return { ok: false, error: 'creditLimit' };
     const now = opts.now !== undefined ? opts.now : Date.now();
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && validAccountId(String(opts.id).trim()))
@@ -2073,6 +2179,8 @@
       excluded: !!input.excluded, archived: !!input.archived, createdAt: createdAt
     };
     if (cur) acc.currency = cur;
+    if (group) acc.group = group;
+    if (kind === 'credit' && creditLimit > 0) acc.creditLimit = creditLimit;
     return { ok: true, account: acc };
   }
 
@@ -2105,7 +2213,9 @@
       return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
     });
     if (usedTx) return true;
-    if (base.recurring.some(function (r) { return (r.accountId || DEFAULT_ACCOUNT_ID) === id; })) return true;
+    if (base.recurring.some(function (r) {
+      return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
+    })) return true;
     return (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
   }
 
@@ -2121,11 +2231,16 @@
       kind: patch.kind !== undefined ? patch.kind : prev.kind,
       currency: patch.currency !== undefined ? patch.currency : accountCurrencyOf(prev),
       excluded: patch.excluded !== undefined ? !!patch.excluded : prev.excluded,
-      archived: patch.archived !== undefined ? !!patch.archived : prev.archived
+      archived: patch.archived !== undefined ? !!patch.archived : prev.archived,
+      group: patch.group !== undefined ? patch.group : (prev.group || '')
     };
     if (patch.initial !== undefined) merged.initial = patch.initial;
     else if (patch.initialKopecks !== undefined) merged.initialKopecks = patch.initialKopecks;
     else merged.initialKopecks = prev.initial;
+    if (patch.creditLimit !== undefined) merged.creditLimit = patch.creditLimit;
+    else if (patch.creditLimitKopecks !== undefined) merged.creditLimitKopecks = patch.creditLimitKopecks;
+    else if (prev.creditLimit) merged.creditLimitKopecks = prev.creditLimit;
+    else merged.creditLimit = '';
     const built = buildAccount(merged, {
       now: opts && opts.now !== undefined ? opts.now : Date.now(),
       id: prev.id,
@@ -2165,7 +2280,9 @@
     if (id === DEFAULT_ACCOUNT_ID) return { ok: false, error: 'default' };
     const used = base.transactions.some(function (t) {
       return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
-    }) || base.recurring.some(function (r) { return (r.accountId || DEFAULT_ACCOUNT_ID) === id; });
+    }) || base.recurring.some(function (r) {
+      return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
+    });
     if (used) return { ok: false, error: 'in_use' };
     if (!acc.archived && !list.some(function (a) { return a.id !== id && !a.archived; })) {
       return { ok: false, error: 'last' };
@@ -2176,6 +2293,61 @@
       data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
       account: acc
     };
+  }
+
+  /**
+   * Сверка баланса счёта (0.7.11): фактический остаток (в валюте счёта, можно
+   * отрицательный) сравнивается с расчётным; разница добавляется одной
+   * корректирующей операцией «Сверка баланса» (доход или расход).
+   * opts: { now, today?, date?, comment?, rates?, actualKopecks? }.
+   * Возвращает { ok, data, tx (null, если совпало), delta, balance, accountId }.
+   */
+  function reconcileAccount(data, id, actual, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = listAccounts(base);
+    const acc = list.find(function (a) { return a.id === id; });
+    if (!acc) return { ok: false, error: 'not_found' };
+    if (acc.archived) return { ok: false, error: 'archived' };
+    let actualKop;
+    if (opts.actualKopecks !== undefined) {
+      const k = opts.actualKopecks;
+      if (!Number.isSafeInteger(k) || Math.abs(k) > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      actualKop = k;
+    } else {
+      actualKop = parseSignedAmountToKopecks(actual);
+      if (actualKop === null) return { ok: false, error: 'amount' };
+    }
+    const before = accountBalances(base, opts.rates || null).items.find(function (a) { return a.id === id; });
+    const current = before ? before.balance : 0;
+    const delta = actualKop - current;
+    if (!Number.isSafeInteger(delta) || Math.abs(delta) > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+    if (delta === 0) {
+      return { ok: true, data: base, tx: null, delta: 0, balance: actualKop, accountId: id };
+    }
+    const cur = accountCurrencyOf(acc);
+    const input = {
+      type: delta > 0 ? 'income' : 'expense',
+      amountKopecks: Math.abs(delta),
+      category: 'Другое',
+      date: (typeof opts.date === 'string' && isValidDateStr(opts.date))
+        ? opts.date
+        : (typeof opts.today === 'string' && isValidDateStr(opts.today))
+          ? opts.today
+          : todayStr(opts.now),
+      comment: (typeof opts.comment === 'string' && opts.comment.trim()) ? opts.comment.trim() : 'Сверка баланса'
+    };
+    if (acc.id !== DEFAULT_ACCOUNT_ID) input.accountId = acc.id;
+    if (cur !== BASE_CURRENCY) {
+      const rate = rateMapFrom(opts.rates || null)[cur] || 0;
+      if (!rate) return { ok: false, error: 'rate' };
+      input.currency = cur;
+      input.fxAmountKopecks = Math.abs(delta);
+      input.rate = rate;
+    }
+    const res = addTransaction(base, input, { now: opts.now });
+    if (!res.ok) return res;
+    return { ok: true, data: res.data, tx: res.tx, delta: delta, balance: actualKop, accountId: id };
   }
 
   // ============================ Планы и настройки (0.6.0) ============================
@@ -2568,7 +2740,7 @@
     opts = opts || {};
     if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
     const type = input.type;
-    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    if (type !== 'income' && type !== 'expense' && type !== 'transfer') return { ok: false, error: 'type' };
 
     let amount;
     if (input.amountKopecks !== undefined) {
@@ -2583,21 +2755,32 @@
     const day = Number(input.day);
     if (!Number.isInteger(day) || day < 1 || day > 31) return { ok: false, error: 'day' };
 
-    const category = typeof input.category === 'string' ? input.category.trim() : '';
-    if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
-
     const comment = typeof input.comment === 'string' ? input.comment.trim() : '';
     if (comment.length > MAX_COMMENT_LEN) return { ok: false, error: 'comment' };
-
-    // Теги регулярного платежа (0.7.2): переносятся в создаваемые операции.
-    const parsedTags = parseTagsInput(input.tags);
-    if (!parsedTags.ok) return { ok: false, error: 'tags' };
 
     let accountId = '';
     if (input.accountId !== undefined && input.accountId !== null) {
       const s = typeof input.accountId === 'string' ? input.accountId.trim() : '';
       if (s && !validAccountId(s)) return { ok: false, error: 'account' };
       if (s && s !== DEFAULT_ACCOUNT_ID) accountId = s;
+    }
+
+    let toAccountId = '';
+    let category = '';
+    let tags = [];
+    if (type === 'transfer') {
+      // 0.7.11: регулярный перевод — получатель обязателен и не совпадает с источником.
+      const to = typeof input.toAccountId === 'string' ? input.toAccountId.trim() : '';
+      if (!to || !validAccountId(to)) return { ok: false, error: 'toAccount' };
+      if (to === (accountId || DEFAULT_ACCOUNT_ID) || to === accountId) return { ok: false, error: 'toAccount' };
+      toAccountId = to;
+    } else {
+      category = typeof input.category === 'string' ? input.category.trim() : '';
+      if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
+      // Теги регулярного платежа (0.7.2): переносятся в создаваемые операции; у перевода не хранятся.
+      const parsedTags = parseTagsInput(input.tags);
+      if (!parsedTags.ok) return { ok: false, error: 'tags' };
+      tags = parsedTags.tags;
     }
 
     const today = opts.today !== undefined ? opts.today : todayStr(opts.now);
@@ -2612,9 +2795,12 @@
     const now = opts.now !== undefined ? opts.now : Date.now();
     const id = opts.id !== undefined && String(opts.id).trim() ? String(opts.id).trim() : generateId(now);
 
-    const rec = { id, type, amount, category, comment, day, active, startDate, nextDate, createdAt: now };
+    const rec = type === 'transfer'
+      ? { id, type, amount, comment, day, active, startDate, nextDate, createdAt: now }
+      : { id, type, amount, category, comment, day, active, startDate, nextDate, createdAt: now };
     if (accountId) rec.accountId = accountId;
-    if (parsedTags.tags.length) rec.tags = parsedTags.tags;
+    if (type === 'transfer') rec.toAccountId = toAccountId;
+    if (tags.length) rec.tags = tags;
     return { ok: true, recurring: rec };
   }
 
@@ -2627,6 +2813,14 @@
     if (acc.archived && accId !== prevAcc) return 'account';
     // 0.7.4: регулярные платежи — только для рублёвых счетов.
     if (accountCurrencyOf(acc) !== BASE_CURRENCY) return 'accountCurrency';
+    if (rec.type === 'transfer') {
+      const toId = rec.toAccountId || '';
+      const to = list.find(function (a) { return a.id === toId; });
+      if (!to || toId === accId) return 'toAccount';
+      const prevTo = prev && prev.type === 'transfer' ? (prev.toAccountId || '') : null;
+      if (to.archived && toId !== prevTo) return 'toAccount';
+      if (accountCurrencyOf(to) !== BASE_CURRENCY) return 'accountCurrency';
+    }
     return null;
   }
 
@@ -2658,6 +2852,7 @@
       day: patch.day !== undefined ? patch.day : prev.day,
       active: patch.active !== undefined ? patch.active : prev.active,
       accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || ''),
+      toAccountId: patch.toAccountId !== undefined ? patch.toAccountId : (prev.toAccountId || ''),
       tags: patch.tags !== undefined ? patch.tags : (prev.tags || []),
       startDate: prev.startDate,
       nextDate: prev.nextDate
@@ -2720,6 +2915,7 @@
         day: tpl.day, active: tpl.active, startDate: tpl.startDate, nextDate: tpl.nextDate, createdAt: tpl.createdAt
       };
       if (tpl.accountId) updated.accountId = tpl.accountId;
+      if (tpl.type === 'transfer' && tpl.toAccountId) updated.toAccountId = tpl.toAccountId;
       if (tpl.tags && tpl.tags.length) updated.tags = tpl.tags.slice();
       if (tpl.active) {
         const lower = (tpl.nextDate && tpl.nextDate > tpl.startDate) ? tpl.nextDate : tpl.startDate;
@@ -2737,7 +2933,8 @@
                 existing[id] = true;
                 const tx = { id, type: tpl.type, amount: tpl.amount, category: tpl.category, date, comment: tpl.comment, createdAt: now };
                 if (tpl.accountId) tx.accountId = tpl.accountId;
-                if (tpl.tags && tpl.tags.length) tx.tags = tpl.tags.slice();
+                if (tpl.type === 'transfer' && tpl.toAccountId) tx.toAccountId = tpl.toAccountId;
+                if (tpl.type !== 'transfer' && tpl.tags && tpl.tags.length) tx.tags = tpl.tags.slice();
                 transactions.push(tx);
                 added.push(tx);
               }
@@ -2785,10 +2982,12 @@
         const date = y + '-' + pad2(m) + '-' + pad2(Math.min(tpl.day, daysInMonth(y, m)));
         if (date > to) break;
         if (date >= from && date >= lower) {
-          items.push({
+          const item = {
             date, templateId: tpl.id, type: tpl.type, amount: tpl.amount,
             category: tpl.category, comment: tpl.comment
-          });
+          };
+          if (tpl.type === 'transfer') item.toAccountId = tpl.toAccountId || '';
+          items.push(item);
         }
         m += 1;
         if (m > 12) { m = 1; y += 1; }
@@ -2801,11 +3000,13 @@
     });
     let income = 0;
     let expense = 0;
+    let transfers = 0;
     for (let i = 0; i < items.length; i++) {
       if (items[i].type === 'income') income += items[i].amount;
-      else expense += items[i].amount;
+      else if (items[i].type === 'expense') expense += items[i].amount;
+      else if (items[i].type === 'transfer') transfers += 1;
     }
-    return { from, to, days, items, income, expense, net: income - expense };
+    return { from, to, days, items, income, expense, transfers, net: income - expense };
   }
 
   // ============================ Бюджеты и цели: проверка и операции ============================
@@ -4039,7 +4240,8 @@
       recurring: base.recurring.map(function (r) {
         const rec = { id: r.id, type: r.type, amount: r.amount, category: r.category, comment: r.comment, day: r.day, active: r.active, startDate: r.startDate, nextDate: r.nextDate, createdAt: r.createdAt };
         if (r.accountId) rec.accountId = r.accountId;
-        if (r.tags && r.tags.length) rec.tags = r.tags.slice();
+        if (r.type === 'transfer' && r.toAccountId) rec.toAccountId = r.toAccountId;
+        if (r.type !== 'transfer' && r.tags && r.tags.length) rec.tags = r.tags.slice();
         return rec;
       })
     };
@@ -4700,8 +4902,9 @@
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, normalizeRates, applyCbrRates,
     setManualRate, loadRates, saveRates,
-    DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, ACCOUNT_KINDS,
+    DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
     validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
+    parseSignedAmountToKopecks, reconcileAccount,
     MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, planStatus, freeMoney, periodReport,
     setMonthStart, monthStartOf,
     CATEGORY_SETS, MONTHS_NOM, MONTHS_GEN, MONTHS_SHORT, WEEKDAY_SHORT, PERIOD_MODES,

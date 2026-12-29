@@ -34,11 +34,13 @@
     recType: 'expense',
     recCategory: '',
     recAccount: '',
+    recToAccount: '',
     accountFilter: 'all',
     accountEditingId: null,
     accountDialogOrigin: null,
     accountKind: 'card',
     accountCurrency: 'RUB',
+    reconcileAccountId: null,
     planEditingId: null,
     planType: 'expense',
     planCategory: '',
@@ -2860,32 +2862,36 @@
     const list = state.data.recurring || [];
     $('recurringEmpty').hidden = list.length > 0;
     list.forEach(function (r) {
+      const isTransfer = r.type === 'transfer';
       const item = document.createElement('div');
       item.className = 'rec-item' + (r.active ? '' : ' is-off');
 
       const ic = document.createElement('span');
       ic.className = 'tx-icon';
-      ic.style.setProperty('--cat-color', categoryColor(r.type, r.category));
-      ic.appendChild(iconEl(categoryIconName(r.type, r.category)));
+      ic.style.setProperty('--cat-color', isTransfer ? '#38bdf8' : categoryColor(r.type, r.category));
+      ic.appendChild(iconEl(isTransfer ? 'refresh' : categoryIconName(r.type, r.category)));
 
       const main = document.createElement('span');
       main.className = 'rec-main';
       const title = document.createElement('span');
       title.className = 'rec-title';
-      title.textContent = r.category + (r.comment ? ' · ' + r.comment : '');
+      title.textContent = (isTransfer ? 'Перевод' : r.category) + (r.comment ? ' · ' + r.comment : '');
       const sub = document.createElement('span');
       sub.className = 'rec-sub';
       sub.textContent = (r.day === 31 ? 'каждый месяц, в последний день' : 'каждый месяц, ' + r.day + '-го числа') +
-        (r.accountId ? ' · ' + accountName(r.accountId) : '') +
-        (r.tags && r.tags.length ? ' · ' + r.tags.map(function (x) { return '#' + x; }).join(' ') : '') +
+        (isTransfer
+          ? ' · ' + accountName(r.accountId || M.DEFAULT_ACCOUNT_ID) + ' → ' + accountName(r.toAccountId)
+          : (r.accountId ? ' · ' + accountName(r.accountId) : '')) +
+        (!isTransfer && r.tags && r.tags.length ? ' · ' + r.tags.map(function (x) { return '#' + x; }).join(' ') : '') +
         (r.active ? '' : ' · выключен');
       main.appendChild(title);
       main.appendChild(sub);
 
       const amt = document.createElement('span');
       amt.className = 'rec-amount ' + r.type;
-      amt.textContent = (r.type === 'income' ? '+' : '') +
-        M.formatKopecks(r.type === 'income' ? r.amount : -r.amount);
+      amt.textContent = isTransfer
+        ? M.formatKopecks(r.amount)
+        : (r.type === 'income' ? '+' : '') + M.formatKopecks(r.type === 'income' ? r.amount : -r.amount);
 
       const actions = document.createElement('span');
       actions.className = 'rec-actions';
@@ -2896,7 +2902,8 @@
       toggle.dataset.id = r.id;
       toggle.setAttribute('role', 'switch');
       toggle.setAttribute('aria-checked', r.active ? 'true' : 'false');
-      toggle.setAttribute('aria-label', (r.active ? 'Выключить' : 'Включить') + ' регулярный платёж ' + r.category);
+      const recLabel = isTransfer ? 'перевод' : ('платёж «' + r.category + '»');
+      toggle.setAttribute('aria-label', (r.active ? 'Выключить' : 'Включить') + ' регулярный ' + recLabel);
       toggle.title = r.active ? 'Выключить' : 'Включить';
       toggle.appendChild(iconEl(r.active ? 'check' : 'x'));
       const del = document.createElement('button');
@@ -2904,7 +2911,7 @@
       del.className = 'icon-btn ghost rec-act rec-delete';
       del.dataset.action = 'delete';
       del.dataset.id = r.id;
-      del.setAttribute('aria-label', 'Удалить регулярный платёж ' + r.category);
+      del.setAttribute('aria-label', 'Удалить регулярный ' + recLabel);
       del.title = 'Удалить';
       del.appendChild(iconEl('trash'));
       actions.appendChild(toggle);
@@ -2933,6 +2940,7 @@
     const parts = [];
     if (f.expense > 0) parts.push('расходы ' + M.formatKopecks(f.expense));
     if (f.income > 0) parts.push('доходы +' + M.formatKopecks(f.income));
+    if (f.transfers > 0) parts.push('переводы: ' + f.transfers);
     const net = (f.net >= 0 ? '+' : '') + M.formatKopecks(f.net);
     el.textContent = 'Ближайшие 30 дней (до ' + to + '): ' + n + ' ' +
       plural(n, ['платёж', 'платежа', 'платежей']) + ' · ' + parts.join(', ') +
@@ -2972,16 +2980,36 @@
     for (let i = 0; i < segs.length; i++) {
       segs[i].setAttribute('aria-pressed', segs[i].dataset.type === state.recType ? 'true' : 'false');
     }
+    const isTransfer = state.recType === 'transfer';
+    $('recAccountLabel').textContent = isTransfer ? 'Со счёта' : 'Счёт';
+    $('recToWrap').hidden = !isTransfer;
+    $('recCatsWrap').hidden = isTransfer;
+    $('recTagsWrap').hidden = isTransfer;
+    $('recNote').textContent = isTransfer
+      ? 'Перевод будет добавляться автоматически каждый месяц в этот день (в коротких месяцах — в последний день). Деньги переходят между выбранными счетами; уже созданные переводы можно менять и удалять.'
+      : 'Операция будет добавляться автоматически каждый месяц в этот день (в коротких месяцах — в последний день). Уже созданные операции остаются обычными — их можно менять и удалять.';
     state.recAccount = fillAccountSelect($('recAccountSelect'), state.recAccount, { rubOnly: true });
+    if (isTransfer) {
+      state.recToAccount = fillAccountSelect($('recToSelect'), state.recToAccount, { rubOnly: true });
+      // Получатель не должен совпадать с источником: подставляем другой активный счёт.
+      if (state.recToAccount === state.recAccount) {
+        const opts = $('recToSelect').options;
+        for (let i = 0; i < opts.length; i++) {
+          if (opts[i].value !== state.recAccount) { state.recToAccount = opts[i].value; $('recToSelect').value = state.recToAccount; break; }
+        }
+      }
+    }
     renderRecCatChips();
   }
 
   function setRecType(type) {
-    if (type !== 'income' && type !== 'expense') return;
+    if (type !== 'income' && type !== 'expense' && type !== 'transfer') return;
     state.recType = type;
-    const list = M.listCategories(state.data, type);
-    const has = list.some(function (c) { return c.key === state.recCategory; });
-    if (!has) state.recCategory = list.length ? list[0].key : '';
+    if (type !== 'transfer') {
+      const list = M.listCategories(state.data, type);
+      const has = list.some(function (c) { return c.key === state.recCategory; });
+      if (!has) state.recCategory = list.length ? list[0].key : '';
+    }
     renderRecForm();
   }
 
@@ -3002,6 +3030,7 @@
     const cats = M.listCategories(state.data, 'expense');
     state.recCategory = cats.length ? cats[0].key : '';
     state.recAccount = lastUsedAccountId();
+    state.recToAccount = '';
     $('recAmountInput').value = '';
     $('recCommentInput').value = '';
     $('recTagsInput').value = '';
@@ -3020,13 +3049,17 @@
       comment: $('recCommentInput').value,
       tags: $('recTagsInput').value,
       day: Number($('recDaySelect').value),
-      accountId: state.recAccount
+      accountId: state.recAccount,
+      toAccountId: state.recToAccount
     };
     const res = M.addRecurring(state.data, input, { now: Date.now(), today: M.todayStr() });
     if (!res.ok) {
       showRecError(errorText(res.error));
       if (res.error === 'amount') $('recAmountInput').focus();
       else if (res.error === 'tags') $('recTagsInput').focus();
+      else if (res.error === 'toAccount' || res.error === 'accountCurrency') {
+        (state.recType === 'transfer' ? $('recToSelect') : $('recAccountSelect')).focus();
+      }
       return;
     }
     state.data = res.data;
@@ -3056,7 +3089,10 @@
   function deleteRecurring(id) {
     const r = findRecurring(id);
     if (!r) return;
-    const label = '«' + r.category + '» на ' + M.formatKopecks(r.amount) + ' (' + r.day + '-го числа)';
+    const what = r.type === 'transfer'
+      ? '«Перевод» ' + accountName(r.accountId || M.DEFAULT_ACCOUNT_ID) + ' → ' + accountName(r.toAccountId)
+      : '«' + r.category + '»';
+    const label = what + ' на ' + M.formatKopecks(r.amount) + ' (' + r.day + '-го числа)';
     if (!window.confirm('Удалить регулярный платёж ' + label + '? Уже созданные операции останутся.')) return;
     const res = M.removeRecurring(state.data, id);
     if (!res.ok) { toast('Не удалось удалить регулярный платёж', 'error'); return; }
@@ -4433,6 +4469,50 @@
 
   // ============================ Счета (0.5.0) ============================
 
+  /** Группы счетов для отображения (0.7.11): именованные первыми, «Без группы» в конце. */
+  function accountGroupsOf(items, bal) {
+    const byName = Object.create(null);
+    const order = [];
+    items.forEach(function (a) {
+      const g = a.group || '';
+      if (!byName[g]) { byName[g] = []; order.push(g); }
+      byName[g].push(a);
+    });
+    const named = order.filter(function (g) { return g !== ''; });
+    const ordered = named.concat(order.indexOf('') !== -1 ? [''] : []);
+    return ordered.map(function (name) {
+      const ginfo = (bal.groups || []).find(function (x) { return x.name === name; }) || null;
+      return {
+        name: name, items: byName[name],
+        total: ginfo ? ginfo.total : 0,
+        complete: ginfo ? ginfo.complete : true,
+        missingRates: ginfo ? ginfo.missingRates : []
+      };
+    });
+  }
+
+  /** Выводит счета по группам с заголовком и итогом группы (если группы вообще есть). */
+  function renderAccountGroups(box, items, bal, renderItem) {
+    const groups = accountGroupsOf(items, bal);
+    const hasNamed = groups.some(function (g) { return g.name !== ''; });
+    groups.forEach(function (g) {
+      if (hasNamed) {
+        const head = document.createElement('div');
+        head.className = 'account-group-head';
+        const nm = document.createElement('span');
+        nm.className = 'account-group-name';
+        nm.textContent = g.name || 'Без группы';
+        const total = document.createElement('span');
+        total.className = 'account-group-total' + (g.complete ? '' : ' is-incomplete');
+        total.textContent = M.formatKopecks(g.total) + (g.complete ? '' : ' · нет курса: ' + g.missingRates.join(', '));
+        head.appendChild(nm);
+        head.appendChild(total);
+        box.appendChild(head);
+      }
+      g.items.forEach(function (a) { renderItem(a); });
+    });
+  }
+
   function renderAccounts() {
     const box = $('accountsCards');
     const totalEl = $('accountsTotal');
@@ -4443,7 +4523,7 @@
     const missing = bal.complete ? '' : ' · нет курса: ' + bal.missingRates.join(', ');
     totalEl.textContent = 'Всего на счетах: ' + M.formatKopecks(bal.total) + missing;
     totalEl.classList.toggle('is-incomplete', !bal.complete);
-    items.forEach(function (a) {
+    renderAccountGroups(box, items, bal, function (a) {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'account-card' + (a.excluded ? ' is-excluded' : '') + (a.balance < 0 ? ' is-negative' : '');
@@ -4462,6 +4542,13 @@
       balEl.textContent = M.formatForeign(a.balance, a.currency);
       main.appendChild(nm);
       main.appendChild(balEl);
+      if (a.kind === 'credit' && a.creditLimit > 0) {
+        const cr = document.createElement('span');
+        cr.className = 'account-card-credit';
+        cr.textContent = 'долг ' + M.formatForeign(a.debt, a.currency) + ' · доступно ' +
+          M.formatForeign(Math.max(0, a.available), a.currency) + ' из ' + M.formatForeign(a.creditLimit, a.currency);
+        main.appendChild(cr);
+      }
       card.appendChild(ic);
       card.appendChild(main);
       if (a.excluded) {
@@ -4501,7 +4588,7 @@
     if (!box) return;
     clear(box);
     const bal = M.accountBalances(state.data, getRates());
-    bal.items.forEach(function (a) {
+    renderAccountGroups(box, bal.items, bal, function (a) {
       const row = document.createElement('div');
       row.className = 'account-row' + (a.archived ? ' is-archived' : '');
       const ic = document.createElement('span');
@@ -4532,12 +4619,28 @@
       }
       const meta = document.createElement('span');
       meta.className = 'account-row-meta';
-      meta.textContent = accountKindInfo(a.kind).label + ' · ' + M.formatForeign(a.balance, a.currency) +
-        (a.currency !== M.BASE_CURRENCY && a.balanceRub !== null
-          ? ' (≈ ' + M.formatKopecks(a.balanceRub) + ')'
-          : (a.currency !== M.BASE_CURRENCY && !a.archived && !a.excluded ? ' (нет курса)' : ''));
+      let metaText = accountKindInfo(a.kind).label + ' · ' + M.formatForeign(a.balance, a.currency);
+      if (a.kind === 'credit' && a.creditLimit > 0) {
+        metaText += ' · долг ' + M.formatForeign(a.debt, a.currency) +
+          ' · доступно ' + M.formatForeign(Math.max(0, a.available), a.currency) +
+          ' из ' + M.formatForeign(a.creditLimit, a.currency);
+      }
+      metaText += a.currency !== M.BASE_CURRENCY && a.balanceRub !== null
+        ? ' (≈ ' + M.formatKopecks(a.balanceRub) + ')'
+        : (a.currency !== M.BASE_CURRENCY && !a.archived && !a.excluded ? ' (нет курса)' : '');
+      meta.textContent = metaText;
       main.appendChild(nm);
       main.appendChild(meta);
+
+      const reconcile = document.createElement('button');
+      reconcile.type = 'button';
+      reconcile.className = 'icon-btn ghost profile-row-act';
+      reconcile.dataset.action = 'reconcile';
+      reconcile.dataset.id = a.id;
+      reconcile.title = 'Сверить баланс';
+      reconcile.setAttribute('aria-label', 'Сверить баланс счёта ' + a.name);
+      reconcile.appendChild(iconEl('check'));
+      if (a.archived) reconcile.hidden = true;
 
       const edit = document.createElement('button');
       edit.type = 'button';
@@ -4569,11 +4672,81 @@
 
       row.appendChild(ic);
       row.appendChild(main);
+      row.appendChild(reconcile);
       row.appendChild(edit);
       row.appendChild(arch);
       row.appendChild(del);
       box.appendChild(row);
     });
+  }
+
+  // ============================ Сверка баланса (0.7.11) ============================
+
+  function signedForInput(kopecks) {
+    return kopecks < 0 ? '-' + formatAmountForInput(-kopecks) : formatAmountForInput(kopecks);
+  }
+
+  function showReconcileError(msg) {
+    const el = $('reconcileError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function reconcileErrorText(code) {
+    if (code === 'amount') return 'Введите фактический остаток числом (можно с минусом, до копеек).';
+    if (code === 'not_found') return 'Счёт не найден.';
+    if (code === 'archived') return 'Счёт в архиве — сначала верните его из архива.';
+    if (code === 'rate') return 'Не задан курс для валюты счёта — откройте «Курсы валют» и задайте курс.';
+    return 'Не удалось сверить баланс.';
+  }
+
+  function openReconcileDialog(id) {
+    const acc = accountsNow().find(function (a) { return a.id === id; });
+    if (!acc) return;
+    if (acc.archived) { toast('Счёт в архиве — сначала верните его из архива', 'error'); return; }
+    const bal = M.accountBalances(state.data, getRates());
+    const item = bal.items.find(function (a) { return a.id === id; });
+    if (!item) return;
+    state.reconcileAccountId = id;
+    $('reconcileAccountName').textContent = 'Счёт: ' + item.name +
+      (item.currency !== M.BASE_CURRENCY ? ' · ' + item.currency : '') +
+      (item.kind === 'credit' && item.creditLimit > 0
+        ? ' · лимит ' + M.formatForeign(item.creditLimit, item.currency)
+        : '');
+    $('reconcileNow').textContent = 'Сейчас в приложении: ' + M.formatForeign(item.balance, item.currency);
+    $('reconcileAmountLabel').textContent = 'Фактический остаток, ' + currencyUnit(item.currency);
+    $('reconcileAmountInput').value = signedForInput(item.balance);
+    showReconcileError('');
+    openDialog($('reconcileDialog'), $('reconcileAmountInput'));
+  }
+
+  function submitReconcileDialog(e) {
+    e.preventDefault();
+    const id = state.reconcileAccountId;
+    if (!id) return;
+    const res = M.reconcileAccount(state.data, id, $('reconcileAmountInput').value, {
+      now: Date.now(),
+      today: M.todayStr(),
+      rates: getRates()
+    });
+    if (!res.ok) {
+      showReconcileError(reconcileErrorText(res.error));
+      return;
+    }
+    state.reconcileAccountId = null;
+    closeDialog($('reconcileDialog'));
+    if (!res.tx) {
+      toast('Баланс уже совпадает — изменений нет');
+      return;
+    }
+    state.data = res.data;
+    persist();
+    renderAll();
+    updateDataDialog();
+    if ($('accountsDialog').open) renderAccountsList();
+    const amount = M.formatKopecks(Math.abs(res.delta));
+    toast('Баланс сверен: ' + (res.tx.type === 'income' ? 'доход +' : 'расход −') + amount);
   }
 
   function openAccountsDialog() {
@@ -4598,6 +4771,10 @@
     if (code === 'last') return 'Нельзя оставить профиль без активных счетов — верните счёт из архива или создайте новый.';
     if (code === 'default') return 'Основной счёт нельзя удалить — его можно архивировать, если есть другой счёт.';
     if (code === 'in_use') return 'Счёт используется в операциях или шаблонах — архивируйте его.';
+    if (code === 'group') return 'Группа счёта — до ' + M.MAX_ACCOUNT_GROUP_LEN + ' символов (или оставьте пусто).';
+    if (code === 'creditLimit') return 'Укажите кредитный лимит больше 0 (до копеек) или оставьте поле пустым.';
+    if (code === 'archived') return 'Счёт в архиве — сначала верните его из архива.';
+    if (code === 'rate') return 'Не задан курс для валюты счёта — откройте «Курсы валют» и задайте курс.';
     if (code === 'not_found') return 'Счёт не найден.';
     return 'Не удалось сохранить: хранилище недоступно или переполнено.';
   }
@@ -4613,12 +4790,37 @@
     if (label) label.textContent = 'Начальный остаток, ' + currencyUnit(cur);
     const inp = $('accountInitialInput');
     if (inp) inp.placeholder = cur === M.BASE_CURRENCY ? '0' : '0 (' + cur + ')';
+    const creditLabel = $('accountCreditLimitLabel');
+    if (creditLabel) creditLabel.textContent = 'Кредитный лимит, ' + currencyUnit(cur);
+    const creditInp = $('accountCreditLimitInput');
+    if (creditInp) creditInp.placeholder = cur === M.BASE_CURRENCY ? '0' : '0 (' + cur + ')';
     const hint = $('accountCurrencyHint');
     if (hint) {
       if (inUse) hint.textContent = 'У счёта уже есть операции, переводы, регулярные платежи или шаблоны — валюту менять нельзя. Чтобы сменить валюту, архивируйте счёт и создайте новый.';
       else if (state.accountEditingId) hint.textContent = 'У счёта пока нет записей — валюту можно изменить; остаток и операции будут в новой валюте.';
       else hint.textContent = 'Остаток и операции на счёте — в валюте счёта. Переводы между валютами считаются по курсу из «Курсы валют».';
     }
+  }
+
+  /** Показывает поле кредитного лимита только у «Кредитной карты» (0.7.11). */
+  function updateAccountKindUi() {
+    const wrap = $('accountCreditWrap');
+    if (wrap) wrap.hidden = state.accountKind !== 'credit';
+  }
+
+  /** Подсказки существующих групп счетов в форме счёта (0.7.11). */
+  function renderAccountGroupOptions() {
+    const dl = $('accountGroupList');
+    if (!dl) return;
+    clear(dl);
+    const seen = Object.create(null);
+    accountsNow().forEach(function (a) {
+      if (!a.group || seen[a.group]) return;
+      seen[a.group] = true;
+      const o = document.createElement('option');
+      o.value = a.group;
+      dl.appendChild(o);
+    });
   }
 
   function renderAccountKindChips() {
@@ -4640,6 +4842,7 @@
 
   function suggestAccountKind(name) {
     const n = String(name || '').toLowerCase();
+    if (/кредит/.test(n)) return 'credit';
     if (/налич|кошел|^нал/.test(n)) return 'cash';
     if (/накоп|копил|вклад|депозит|сберсч|сберег/.test(n)) return 'savings';
     if (/сбер|т-банк|тбанк|тинькоф|озон|ozon|халва|карт|альфа|втб|райф|банк/.test(n)) return 'card';
@@ -4657,10 +4860,14 @@
     const inUse = acc ? M.accountInUse(state.data, acc.id) : false;
     $('accountDialogTitle').textContent = acc ? 'Изменить счёт' : 'Новый счёт';
     $('accountNameInput').value = acc ? acc.name : '';
+    $('accountGroupInput').value = acc && acc.group ? acc.group : '';
+    $('accountCreditLimitInput').value = acc && acc.creditLimit ? formatAmountForInput(acc.creditLimit) : '';
     $('accountInitialInput').value = acc && acc.initial ? formatAmountForInput(acc.initial) : '';
     $('accountIncludedCheck').checked = acc ? !acc.excluded : true;
+    renderAccountGroupOptions();
     showAccountError('');
     renderAccountKindChips();
+    updateAccountKindUi();
     updateAccountCurrencyUi(inUse);
     openDialog($('accountDialog'), $('accountNameInput'));
   }
@@ -4670,7 +4877,9 @@
     const input = {
       name: $('accountNameInput').value,
       kind: state.accountKind,
+      group: $('accountGroupInput').value,
       currency: $('accountCurrencySelect').value || state.accountCurrency || M.BASE_CURRENCY,
+      creditLimit: $('accountCreditLimitInput').value,
       initial: $('accountInitialInput').value,
       excluded: !$('accountIncludedCheck').checked
     };
@@ -4681,6 +4890,9 @@
       : M.addAccount(state.data, input, { now: now });
     if (!res.ok) {
       showAccountError(accountErrorText(res.error));
+      if (res.error === 'name') $('accountNameInput').focus();
+      else if (res.error === 'group') $('accountGroupInput').focus();
+      else if (res.error === 'creditLimit') $('accountCreditLimitInput').focus();
       return;
     }
     const accId = res.account.id;
@@ -5708,6 +5920,13 @@
       state.recAccount = e.target.value;
       if (!$('recError').hidden) showRecError('');
     });
+    $('recToSelect').addEventListener('change', function (e) {
+      state.recToAccount = e.target.value;
+      if (!$('recError').hidden) showRecError('');
+    });
+    $('recCommentInput').addEventListener('input', function () {
+      if (!$('recError').hidden) showRecError('');
+    });
 
     // Счета
     $('accountsManageBtn').addEventListener('click', openAccountsDialog);
@@ -5722,8 +5941,21 @@
       const btn = e.target.closest('button[data-action]');
       if (!btn || !btn.dataset.id) return;
       if (btn.dataset.action === 'edit') openAccountDialog(btn.dataset.id, 'manage');
+      else if (btn.dataset.action === 'reconcile') openReconcileDialog(btn.dataset.id);
       else if (btn.dataset.action === 'archive') toggleArchiveAccount(btn.dataset.id);
       else if (btn.dataset.action === 'delete') deleteAccountById(btn.dataset.id);
+    });
+    $('reconcileForm').addEventListener('submit', submitReconcileDialog);
+    $('reconcileCancelBtn').addEventListener('click', function () {
+      state.reconcileAccountId = null;
+      closeDialog($('reconcileDialog'));
+    });
+    $('reconcileCloseBtn').addEventListener('click', function () {
+      state.reconcileAccountId = null;
+      closeDialog($('reconcileDialog'));
+    });
+    $('reconcileAmountInput').addEventListener('input', function () {
+      if (!$('reconcileError').hidden) showReconcileError('');
     });
     $('txAccountsBtn').addEventListener('click', function () { openAccountDialog(null, 'tx'); });
     $('accountForm').addEventListener('submit', submitAccountDialog);
@@ -5734,6 +5966,7 @@
     $('accountCurrencySelect').addEventListener('change', function (e) {
       state.accountCurrency = e.target.value || M.BASE_CURRENCY;
       updateAccountCurrencyUi(false);
+      updateAccountKindUi();
       if (!$('accountError').hidden) showAccountError('');
     });
     $('accountKindChips').addEventListener('click', function (e) {
@@ -5741,8 +5974,11 @@
       if (!btn) return;
       state.accountKind = btn.dataset.kind;
       renderAccountKindChips();
+      updateAccountKindUi();
       if (!$('accountError').hidden) showAccountError('');
     });
+    $('accountGroupInput').addEventListener('input', function () { if (!$('accountError').hidden) showAccountError(''); });
+    $('accountCreditLimitInput').addEventListener('input', function () { if (!$('accountError').hidden) showAccountError(''); });
     $('accountPresets').addEventListener('click', function (e) {
       const btn = e.target.closest('button[data-account-preset]');
       if (!btn) return;
@@ -5945,7 +6181,7 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
       if (d) d.addEventListener('click', function (e) { if (e.target === d) closeDialog(d); });
     });

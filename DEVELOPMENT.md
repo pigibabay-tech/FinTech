@@ -1288,6 +1288,71 @@ ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
 - Версия 0.7.10: `CACHE_NAME = 'fintech-v0.7.10'`, `manifest.version = 0.7.10`,
   подписи в UI/README; exe/APK пересобраны (`versionCode 710`).
 
+## Версия 0.7.11 (minor; счета: сверка, группы, кредитные лимиты, переводы в регулярных)
+
+- **Группы счетов (`model.js`, `app.js`):** у счёта необязательное поле `group`
+  (строка до 30 символов, `MAX_ACCOUNT_GROUP_LEN`, пробелы схлопываются;
+  `normalizeAccountGroup`). `accountBalances()` дополнительно возвращает
+  `groups: [{ name, total, complete, missingRates, accountIds }]` — итог по
+  каждой группе в рублях (внебалансовые и архивные не входят, как и в общий
+  итог; валютный счёт без курса делает группу неполной и попадает в
+  `missingRates`). В UI `renderAccountGroups()` выводит заголовок и итог группы
+  в `#accountsCards` и `#accountsList`; именованные группы идут первыми,
+  «Без группы» — в конце (заголовки показываются, только если группы есть).
+- **Кредитная карта и лимит:** в `ACCOUNT_KINDS` добавлен тип `credit`
+  («Кредитная карта», иконка `percent`). Поле `creditLimit` (копейки > 0, до
+  `MAX_AMOUNT_KOPECKS`, только для `kind === 'credit'`; у остальных типов
+  отбрасывается при нормализации и смене типа). `buildAccount`/`editAccount`
+  принимают `creditLimit`/`creditLimitKopecks` (ошибка `creditLimit`);
+  `normalizeAccount`/`cloneAccount`/`isDefaultAccount` учитывают `group` и
+  `creditLimit`. В элементах `accountBalances().items` — `group`, `creditLimit`,
+  `debt` (`max(0, -balance)` для кредитной карты), `available` (`creditLimit +
+  balance`, если лимит задан, иначе `null`). В форме счёта (`#accountDialog`) —
+  поля «Группа» (`#accountGroupInput` + `datalist #accountGroupList` с
+  существующими группами) и «Кредитный лимит» (`#accountCreditWrap` /
+  `#accountCreditLimitInput`, видимое только для кредитной карты); в списке и
+  плитке — долг/доступно/лимит.
+- **Сверка баланса (`M.reconcileAccount(data, id, actual, opts)`):** принимает
+  фактический остаток строкой (`'-500'`, `'1 200,50'`) или `opts.actualKopecks`;
+  `parseSignedAmountToKopecks` понимает знак минус/плюс, десятые/сотые;
+  ошибки `not_found`, `archived`, `amount`, `rate`. Сравнивает с расчётным
+  балансом счёта (`accountBalances`): `delta = actual − balance`; при `delta = 0`
+  возвращает `{ ok: true, data, tx: null, delta: 0 }`; иначе добавляет через
+  `addTransaction` одну операцию `income`/`expense` с категорией «Другое»,
+  комментарием «Сверка баланса» (или `opts.comment`) и датой `opts.date` /
+  `opts.today` / сегодня; для валютного счёта — с валютой счёта, `fxAmount` и
+  курсом из `opts.rates` (без курса — ошибка `rate`); результат
+  `{ ok, data, tx, delta, balance }`. В UI — кнопка с галочкой
+  (`data-action="reconcile"`) в строке счёта (кроме архивных), диалог
+  `#reconcileDialog` (`openReconcileDialog`/`submitReconcileDialog`, формы —
+  `#reconcileForm`, поле — `#reconcileAmountInput`, подсказки — текущий баланс и
+  валюта; ошибки — `reconcileErrorText`).
+- **Переводы в регулярных платежах:** `type === 'transfer'` в
+  `normalizeRecurring`/`buildRecurring`/`validateRecurringAccount`/`editRecurring`/
+  `applyRecurring`/`recurringForecast`. Обязателен `toAccountId` — существующий
+  счёт, не совпадающий со счётом-источником (`accountId` или `default`), оба
+  счёта рублёвые и не архивные (кроме неизменённого прежнего значения при
+  правке); ошибка `toAccount`. У перевода нет `category`/`tags`. В
+  `applyRecurring` операция создаётся с `type: 'transfer'`, `accountId`,
+  `toAccountId`, id `rec-<id>-<дата>`; в `recurringForecast` перевод не входит в
+  `income`/`expense`, добавляется `toAccountId` у пункта и счётчик `transfers`.
+  `accountInUse`/`removeAccount`/`exportData` учитывают `toAccountId`. В UI —
+  третий тип «Перевод» в `#recTypeSeg` (сегменты, чипы категорий/теги скрыты,
+  показывается «На счёт» — `#recToWrap`/`#recToSelect`, подпись источника «Со
+  счёта»), строка списка — «Счёт A → Счёт B», в прогнозе — «переводы: N», в
+  `errorText` — новые коды (`group`, `creditLimit`, `toAccount`, `rate`,
+  `archived`).
+- **Документация:** README — группы счетов, кредитная карта и лимит, сверка
+  баланса, переводы в регулярных платежах, ограничения; DEVELOPMENT — этот
+  раздел.
+- **Тесты:** 211/211 (0.7.11: `reconcileAccount`/`parseSignedAmountToKopecks`,
+  группы и итоги `accountBalances`, `creditLimit`/`debt`/`available`, правка,
+  нормализация, экспорт/импорт; регулярный перевод — модель, применение,
+  прогноз, правка, нормализация, `accountInUse`/`removeAccount`, экспорт;
+  smoke — разметка, обработчики, стили, доки, версии).
+- Версия 0.7.11: `CACHE_NAME = 'fintech-v0.7.11'`, `manifest.version = 0.7.11`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 711`).
+
 ## Бэклог после 0.7.9 (не блокирует релиз)
 
 - Автополучение операций: импорт Excel `.xlsx` и PDF-выписок; авто-добавление
@@ -1295,8 +1360,6 @@ ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
   уведомлений конкретных банков по шаблонам; iOS; настройка списка банковских
   приложений вручную; удаление записей уведомлений из SharedPreferences.
 
-- Сверка баланса (корректировка на сумму), кредитные лимиты/овердрафт, группы
-  счетов, переводы в регулярных платежах.
 - Планы: календарь по датам, привязка к счёту, отметка «выполнено»/создание
   операции из плана, учёт плана в «свободных деньгах».
 - Валюты (0.7.x, по решению): смена базовой валюты, автообновление курсов в
