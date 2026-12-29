@@ -1942,3 +1942,45 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ============================ Кредитный калькулятор (0.7.21) ============================ */
+
+.calc-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.calc-row { display: flex; justify-content: space-between; gap: 10px; font-size: .86rem; color: var(--muted); }
+.calc-row b { color: var(--text); text-align: right; overflow-wrap: anywhere; }
+.calc-schedule-wrap { margin-top: 10px; }
+.calc-schedule {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow: auto;
+  margin-top: 4px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.calc-sched-row {
+  display: grid;
+  grid-template-columns: 34px 1.7fr 1fr 1fr 1fr;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: .74rem;
+  color: var(--muted);
+}
+.calc-sched-row span { min-width: 0; overflow-wrap: anywhere; }
+.calc-sched-row span:not(:first-child) { text-align: right; }
+.calc-sched-head {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-weight: 650;
+  border-bottom: 1px solid var(--border);
+}

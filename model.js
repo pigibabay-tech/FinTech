@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.20'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.21'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -3932,6 +3932,129 @@
     return { items: items, owe: owe, lend: lend, reminders: reminders };
   }
 
+  // ============================ Кредитный калькулятор (0.7.21) ============================
+
+  const CREDIT_CALC_MAX_MONTHS = 600;
+
+  /**
+   * Кредитный калькулятор (0.7.21): аннуитет или дифференцированный платёж,
+   * досрочное погашение (уменьшить срок или уменьшить платёж). Суммы — в копейках.
+   * input: { amount | amountKopecks, rate | rateBp, months, type: 'annuity'|'differentiated',
+   *   earlyAmount? | earlyAmountKopecks?, earlyMonth? (1..months, по умолчанию 1),
+   *   earlyMode?: 'term'|'payment' (по умолчанию 'term') }.
+   * Возвращает { ok:true, type, amount, rateBp, termMonths, paidMonths, payment, lastPayment,
+   *   total, overpay, schedule: [{ month, payment, interest, principal, early, balance }],
+   *   basePayment, baseTotal, baseOverpay, baseMonths, saved, monthsSaved } или { ok:false, error }.
+   */
+  function calcCredit(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'type' };
+    let amount;
+    if (input.amountKopecks !== undefined) {
+      if (!Number.isSafeInteger(input.amountKopecks) || input.amountKopecks <= 0 || input.amountKopecks > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      amount = input.amountKopecks;
+    } else {
+      amount = parseAmountToKopecks(input.amount);
+      if (amount === null) return { ok: false, error: 'amount' };
+    }
+    let rateBp = 0;
+    if (input.rateBp !== undefined) {
+      if (!Number.isSafeInteger(input.rateBp) || input.rateBp < 0 || input.rateBp > MAX_RATE_BP) return { ok: false, error: 'rate' };
+      rateBp = input.rateBp;
+    } else {
+      const r = parsePercentToBp(input.rate);
+      if (!r.ok) return { ok: false, error: 'rate' };
+      rateBp = r.bp;
+    }
+    const rawMonths = typeof input.months === 'string' ? Number(input.months.trim()) : input.months;
+    if (!Number.isInteger(rawMonths) || rawMonths < 1 || rawMonths > CREDIT_CALC_MAX_MONTHS) return { ok: false, error: 'months' };
+    const termMonths = rawMonths;
+    let type = 'annuity';
+    if (input.type !== undefined && input.type !== null && input.type !== '') {
+      if (input.type !== 'annuity' && input.type !== 'differentiated') return { ok: false, error: 'type' };
+      type = input.type;
+    }
+    let early = 0;
+    if (input.earlyAmountKopecks !== undefined) {
+      const k = input.earlyAmountKopecks;
+      if (!Number.isSafeInteger(k) || k < 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'earlyAmount' };
+      early = k;
+    } else if (input.earlyAmount !== undefined && input.earlyAmount !== null && input.earlyAmount !== '') {
+      const k = parseAmountToKopecks(input.earlyAmount);
+      if (k === null) return { ok: false, error: 'earlyAmount' };
+      early = k;
+    }
+    let earlyMonth = 1;
+    if (input.earlyMonth !== undefined && input.earlyMonth !== null && input.earlyMonth !== '') {
+      const em = typeof input.earlyMonth === 'string' ? Number(input.earlyMonth.trim()) : input.earlyMonth;
+      if (!Number.isInteger(em) || em < 1 || em > termMonths) return { ok: false, error: 'earlyMonth' };
+      earlyMonth = em;
+    }
+    let earlyMode = 'term';
+    if (input.earlyMode !== undefined && input.earlyMode !== null && input.earlyMode !== '') {
+      if (input.earlyMode !== 'term' && input.earlyMode !== 'payment') return { ok: false, error: 'earlyMode' };
+      earlyMode = input.earlyMode;
+    }
+
+    const i = rateBp / 120000; // месячная ставка долей (12,5% годовых = 1250 / 120000)
+    function annuityPayment(principal, n, rate) {
+      if (n <= 0) return principal;
+      if (rate === 0) return Math.round(principal / n);
+      const pow = Math.pow(1 + rate, n);
+      return Math.round(principal * rate * pow / (pow - 1));
+    }
+
+    function build(earlySum, mode) {
+      const schedule = [];
+      let balance = amount;
+      let total = 0;
+      let paymentFixed = type === 'annuity' ? annuityPayment(amount, termMonths, i) : 0;
+      let diffPart = type === 'differentiated' ? Math.round(amount / termMonths) : 0;
+      for (let m = 1; m <= termMonths && balance > 0; m++) {
+        const interest = Math.round(balance * i);
+        let principalPart;
+        if (type === 'differentiated') {
+          principalPart = (m === termMonths || balance <= diffPart) ? balance : diffPart;
+        } else if (m === termMonths || paymentFixed - interest >= balance) {
+          principalPart = balance;
+        } else {
+          principalPart = paymentFixed - interest;
+        }
+        const regular = principalPart + interest;
+        let earlyNow = 0;
+        if (m === earlyMonth && earlySum > 0 && principalPart > 0 && principalPart < balance) {
+          earlyNow = Math.min(earlySum, balance - principalPart);
+        }
+        balance = balance - principalPart - earlyNow;
+        total += regular + earlyNow;
+        schedule.push({ month: m, payment: regular, interest: interest, principal: principalPart, early: earlyNow, balance: balance });
+        if (earlyNow > 0 && mode === 'payment' && balance > 0) {
+          const leftMonths = termMonths - m;
+          if (leftMonths > 0) {
+            if (type === 'annuity') paymentFixed = annuityPayment(balance, leftMonths, i);
+            else diffPart = Math.round(balance / leftMonths);
+          }
+        }
+      }
+      const last = schedule.length ? schedule[schedule.length - 1] : null;
+      return {
+        schedule: schedule, total: total, months: schedule.length,
+        payment: schedule.length ? schedule[0].payment : 0,
+        lastPayment: last ? last.payment : 0
+      };
+    }
+
+    const base = build(0, earlyMode);
+    const res = (early > 0) ? build(early, earlyMode) : base;
+    return {
+      ok: true, type: type, amount: amount, rateBp: rateBp, termMonths: termMonths,
+      paidMonths: res.months, payment: res.payment, lastPayment: res.lastPayment,
+      total: res.total, overpay: res.total - amount, schedule: res.schedule,
+      basePayment: base.payment, baseTotal: base.total, baseOverpay: base.total - amount,
+      baseMonths: base.months, saved: base.total - res.total, monthsSaved: base.months - res.months
+    };
+  }
+
   /**
    * Статус месячных бюджетов для месяца, в который попадает якорь периода view.
    * Возвращает [{ id, category, limit, spent, left, share, over }].
@@ -6000,6 +6123,7 @@
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
     parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtPaymentPreset, debtStatus, debtSummary,
+    CREDIT_CALC_MAX_MONTHS, calcCredit,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData

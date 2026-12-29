@@ -4733,6 +4733,117 @@
     toast((res.tx.type === 'income' ? 'Возврат внесён: доход +' : 'Платёж внесён: расход −') + fmt(res.tx.amount) + (closed ? ' · долг закрыт' : ''));
   }
 
+  // ============================ Кредитный калькулятор (0.7.21) ============================
+
+  let calcType = 'annuity';
+  let calcEarlyMode = 'term';
+
+  function calcRub(kopecks) {
+    return M.formatKopecks(kopecks);
+  }
+
+  function calcErrorText(code) {
+    if (code === 'amount') return 'Введите сумму кредита больше 0. Формат: 1 000 000 или 1000000.';
+    if (code === 'rate') return 'Ставка — число от 0 до 1000 (например, 12,5).';
+    if (code === 'months') return 'Срок — целое число месяцев от 1 до ' + M.CREDIT_CALC_MAX_MONTHS + '.';
+    if (code === 'earlyAmount') return 'Досрочное погашение — сумма от 0 или пустое поле.';
+    if (code === 'earlyMonth') return 'Месяц досрочного погашения — от 1 до срока кредита.';
+    return 'Проверьте поля и попробуйте ещё раз.';
+  }
+
+  function showCalcError(msg) {
+    const el = $('calcError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function renderCalcSegs() {
+    const ts = document.querySelectorAll('#calcTypeSeg button');
+    for (let i = 0; i < ts.length; i++) ts[i].setAttribute('aria-pressed', ts[i].dataset.ctype === calcType ? 'true' : 'false');
+    const es = document.querySelectorAll('#calcEarlyModeSeg button');
+    for (let i = 0; i < es.length; i++) es[i].setAttribute('aria-pressed', es[i].dataset.emode === calcEarlyMode ? 'true' : 'false');
+  }
+
+  function openCreditCalcDialog() {
+    renderCalcSegs();
+    showCalcError('');
+    openDialog($('creditCalcDialog'), $('calcAmountInput'));
+  }
+
+  function renderCreditCalcResult(res) {
+    $('calcPaymentLabel').textContent = res.type === 'differentiated' ? 'Первый платёж' : 'Ежемесячный платёж';
+    $('calcPaymentValue').textContent = calcRub(res.payment);
+    $('calcLastValue').textContent = calcRub(res.lastPayment);
+    $('calcTotalValue').textContent = calcRub(res.total);
+    $('calcOverpayValue').textContent = calcRub(res.overpay);
+    let mt = res.paidMonths + ' мес.';
+    if (res.monthsSaved > 0) mt += ' (вместо ' + res.termMonths + ' мес., короче на ' + res.monthsSaved + ')';
+    $('calcMonthsValue').textContent = mt;
+    const hasEarly = res.schedule.some(function (x) { return x.early > 0; });
+    $('calcSavedRow').hidden = !hasEarly;
+    if (hasEarly) {
+      let sv = 'экономия ' + calcRub(res.saved);
+      if (res.monthsSaved > 0) sv += ', срок короче на ' + res.monthsSaved + ' мес.';
+      else sv += ', платёж ниже';
+      $('calcSavedValue').textContent = sv;
+    }
+    const box = $('calcSchedule');
+    clear(box);
+    const head = document.createElement('div');
+    head.className = 'calc-sched-row calc-sched-head';
+    ['Мес.', 'Платёж', 'Проценты', 'Долг', 'Остаток'].forEach(function (t) {
+      const c = document.createElement('span');
+      c.textContent = t;
+      head.appendChild(c);
+    });
+    box.appendChild(head);
+    res.schedule.forEach(function (p) {
+      const row = document.createElement('div');
+      row.className = 'calc-sched-row';
+      const cells = [
+        String(p.month),
+        calcRub(p.payment + p.early) + (p.early > 0 ? ' (досрочно ' + calcRub(p.early) + ')' : ''),
+        calcRub(p.interest),
+        calcRub(p.principal),
+        calcRub(p.balance)
+      ];
+      cells.forEach(function (t, idx) {
+        const c = document.createElement('span');
+        c.textContent = t;
+        if (idx === 0) c.className = 'calc-sched-m';
+        row.appendChild(c);
+      });
+      box.appendChild(row);
+    });
+    $('calcResult').hidden = false;
+  }
+
+  function submitCreditCalc(e) {
+    e.preventDefault();
+    const earlyRaw = $('calcEarlyInput').value.trim();
+    const earlyMonthRaw = $('calcEarlyMonthInput').value.trim();
+    const res = M.calcCredit({
+      amount: $('calcAmountInput').value,
+      rate: $('calcRateInput').value,
+      months: $('calcTermInput').value,
+      type: calcType,
+      earlyAmount: earlyRaw,
+      earlyMonth: earlyRaw === '' ? undefined : (earlyMonthRaw === '' ? 1 : earlyMonthRaw),
+      earlyMode: calcEarlyMode
+    });
+    if (!res.ok) {
+      $('calcResult').hidden = true;
+      showCalcError(calcErrorText(res.error));
+      const ids = { amount: 'calcAmountInput', rate: 'calcRateInput', months: 'calcTermInput', earlyAmount: 'calcEarlyInput', earlyMonth: 'calcEarlyMonthInput' };
+      const f = $(ids[res.error] || 'calcAmountInput');
+      if (f) f.focus();
+      return;
+    }
+    showCalcError('');
+    renderCreditCalcResult(res);
+  }
+
   function renderAll() {
     if (state.onStart) {
       $('welcome').hidden = true;
@@ -6797,6 +6908,28 @@
     $('debtForgiveCancelBtn').addEventListener('click', cancelDebtForgive);
     $('debtForgiveCloseBtn').addEventListener('click', cancelDebtForgive);
     $('debtForgiveConfirmBtn').addEventListener('click', confirmDebtForgive);
+    // Кредитный калькулятор (0.7.21)
+    $('creditCalcBtn').addEventListener('click', openCreditCalcDialog);
+    $('creditCalcForm').addEventListener('submit', submitCreditCalc);
+    $('creditCalcCancelBtn').addEventListener('click', function () { closeDialog($('creditCalcDialog')); });
+    $('creditCalcCloseBtn').addEventListener('click', function () { closeDialog($('creditCalcDialog')); });
+    $('calcTypeSeg').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-ctype]');
+      if (!btn) return;
+      calcType = btn.dataset.ctype;
+      renderCalcSegs();
+      if (!$('calcResult').hidden) $('creditCalcForm').requestSubmit();
+    });
+    $('calcEarlyModeSeg').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-emode]');
+      if (!btn) return;
+      calcEarlyMode = btn.dataset.emode;
+      renderCalcSegs();
+      if (!$('calcResult').hidden) $('creditCalcForm').requestSubmit();
+    });
+    ['calcAmountInput', 'calcRateInput', 'calcTermInput', 'calcEarlyInput', 'calcEarlyMonthInput'].forEach(function (id) {
+      $(id).addEventListener('input', function () { if (!$('calcError').hidden) showCalcError(''); });
+    });
     $('debtDirSeg').addEventListener('click', function (e) {
       const btn = e.target.closest('button[data-dir]');
       if (!btn) return;
@@ -7185,7 +7318,7 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtForgiveDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtForgiveDialog', 'debtPayDialog', 'creditCalcDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
       if (d) d.addEventListener('click', function (e) {
         if (e.target !== d) return;
