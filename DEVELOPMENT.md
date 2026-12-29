@@ -1,0 +1,1170 @@
+# FinTech — технические заметки
+
+Детали реализации для разработки и поддержки. Пользовательское описание — в
+[README.md](README.md).
+
+Статический сайт без сборки и зависимостей: HTML + CSS + классические JS-скрипты
+(не ES-модули в браузере). Публикуется GitHub Pages из корня ветки `main` по
+адресу https://pigibabay-tech.github.io/FinTech/.
+
+## Состав
+
+| Файл | Назначение |
+|---|---|
+| `index.html` | Разметка одного экрана, SVG-спрайт иконок, диалоги операции и данных |
+| `styles.css` | Fintech Minimal: CSS-переменные тем, адаптив ПК/телефон, safe-area, `prefers-reduced-motion` |
+| `model.js` | Чистая модель учёта (UMD: `window.FinModel` / `module.exports`), без DOM, сети и хранилища |
+| `app.js` | Интерфейс, рендер, события, хранилище, бэкап, регистрация service worker |
+| `model.test.mjs` | Тесты модели на `node --test` |
+| `sw.js` | Service worker: офлайн-кэш оболочки |
+| `manifest.json` | PWA-манифест (`version`, иконки `any`/`maskable`) |
+| `icons/` | `icon-192.png`, `icon-512.png`, `favicon.svg` |
+| `README.md`, `DEVELOPMENT.md`, `LICENSE` | Документация и лицензия MIT |
+| `fintech-receipts` (IndexedDB) | Фото чеков (store `receipts`, ключ `id` — id операции); локально, не в JSON-бэкап |
+| `desktop/` | Windows-обёртка: `Program.cs` (WinForms + WebView2), `app.manifest`, `build.ps1` |
+| `android/` | Android-обёртка: `AndroidManifest.xml`, `src/.../MainActivity.java` (WebView), `build.ps1` |
+
+Внешних библиотек, CDN, шрифтов и сетевых запросов нет.
+
+## Локальный запуск и проверки
+
+```bash
+# любой статический сервер из корня проекта:
+python -m http.server 8080
+# открыть http://localhost:8080/
+```
+
+Для `file://` приложение работает как обычный сайт, но service worker не
+регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
+
+```bash
+node --test model.test.mjs   # 197 тестов: деньги, даты/периоды, валидация,
+                             # нормализация/миграция, импорт/экспорт, хранилище,
+                             # совет «сколько можно тратить», регулярные платежи
+                             # (nextDate), CSV-импорт/экспорт, бюджеты,
+                             # цели, счета и переводы, планы и отчёты, теги,
+                             # подкатегории, оформление категорий, шаблоны
+                             # операций, контракт «M.* из app.js есть в экспорте
+                             # модели», статические инварианты оболочки
+                             # (manifest/SW/иконки/HTML, без внешних ссылок,
+                             # innerHTML, eval)
+node --check app.js
+node --check sw.js
+```
+
+## Модель (`model.js`)
+
+Деньги — **целые копейки** (`amount`), никаких плавающих рублей в расчётах.
+Даты — строки `YYYY-MM-DD` по локальному календарю; функции не используют
+`toISOString` для дат, чтобы не уезжать в UTC.
+
+- `parseAmountToKopecks(str|number)` — строка вида `1 234,56`, `1234.5`, `100`
+  (пробелы, в т.ч. NBSP/NNBSP, как разделители тысяч; не более 2 знаков после
+  разделителя; `> 0`; максимум `MAX_AMOUNT_KOPECKS = 1_000_000_000_000`, т.е.
+  10 млрд ₽). Иначе `null`.
+- `formatKopecks(kopecks)` — `1 234,56 ₽`, `-100,50 ₽`.
+- Даты: `parseDateStr`, `isValidDateStr` (реальные даты, високосные годы),
+  `todayStr(now)`, `daysInMonth`, `addDaysStr`.
+- Периоды: `getPeriod({mode, anchor})` → `{mode, anchor, start, end, days, label,
+  hint}`; `mode` ∈ `PERIOD_MODES = ['day','week','month','year']`. Неделя —
+  с понедельника по воскресенье. `shiftAnchor(view, dir)` сдвигает якорь с
+  сохранением «дня месяца» (31 января → 28/29 февраля). `canGoForward(view,
+  today)` — только если период полностью в прошлом (`end < today`).
+- Транзакции: `buildTransaction(input, opts)` → `{ok:true, tx}` или
+  `{ok:false, error}` (`type|amount|category|subcategory|tags|date|comment`).
+  Лимиты: `MAX_CATEGORY_LEN = 60`, `MAX_COMMENT_LEN = 200`, теги и
+  подкатегории — см. 0.7.0 ниже. `addTransaction`, `editTransaction`
+  (сохраняет `id` и `createdAt`), `removeTransaction` — иммутабельные,
+  возвращают новый `data`.
+- Запросы: `listTransactions(data, {view, type, query, tag})` (сортировка: дата
+  по убыванию, затем `createdAt`, затем `id`; `query` — подстрока в категории,
+  подкатегории, комментарии или тегах по отдельности, поля не склеиваются;
+  `tag` — точное совпадение тега без регистра и ведущих `#`), `computeKpis(txs)` →
+  `{income, expense, balance, count}`, `categoryBreakdown(txs, type)` (доли по
+  категориям, по убыванию суммы), `daysElapsed(view, today)`,
+  `averageDailySpend(txs, view, today)` (расходы / прошедшие дни, округление до
+  копейки), `seriesData(data, view)` — для недели 7 дней, для месяца дни
+  месяца, для года 12 месяцев; для дня `null`.
+- Совет «сколько можно тратить»: `budgetAdvice(txs, view, today)` →
+  `{active: true, income, expense, free, daysLeft, daysTotal, over, perDay}` для
+  текущего периода с доходами (`free = income − expense`, `daysLeft` включает
+  сегодня, `perDay = round(free / daysLeft)` при `free > 0`); иначе
+  `{active: false, reason: 'day'|'no_income'|'not_current'|'period'}` (режим
+  «день» — всегда `day`).
+- Регулярные платежи (ежемесячные): `firstRecurringDate(day, today)` — ближайшая
+  дата с днём `day` (если в этом месяце уже прошло — следующий месяц; день
+  обрезается по числу дней месяца); `buildRecurring` / `addRecurring` /
+  `editRecurring` (можно менять поля и `active`) / `removeRecurring` (операции
+  остаются). Шаблон хранит `startDate` (первое допустимое срабатывание) и
+  `nextDate` (дата следующего срабатывания, изначально = `startDate`).
+  `applyRecurring(data, today, opts)` создаёт операции за даты с `nextDate` по
+  `today` включительно (даты раньше `startDate` пропускаются) и сдвигает
+  `nextDate` на следующую дату, поэтому повторный вызов дублей не делает, а
+  удалённая пользователем операция не создаётся заново. Нижняя граница —
+  `max(startDate, nextDate)`: даты раньше `nextDate` (например, после смены дня
+  шаблона или импорта с `nextDate` посреди месяца) не создаются задним числом.
+  id операции `rec-<id шаблона>-<YYYY-MM-DD>`; лимит 240 месяцев на шаблон.
+  Активность принимает `true/false`, `1/0`, `"true"/"false"`.
+- CSV (0.5.0, расширено в 0.7.0 и 0.7.1): `toCsv(data)` —
+  `Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс`
+  (`;`, суммы `-1234,56`, кавычки и `""` по RFC 4180, сортировка по дате; у
+  перевода `Тип=Перевод`, категория/подкатегория/теги/валюта пустые, сумма
+  положительная, счёт и счёт получателя; у дохода/расхода — имя счёта;
+  подкатегория — после категории, теги — через `, `; у валютной операции
+  «Сумма» в рублях, далее код валюты, сумма в валюте со знаком и курс
+  `formatRate`; у рублёвой — три пустые колонки; старые 9 и 7 колонок без
+  новых полей тоже читаются; «Сумма в валюте»/«Курс» нужны только вместе с
+  «Валютой», иначе строка — в рублях). `parseCsvTransactions(text)`
+  → `{ok, transactions, skipped}` или `{ok:false, error:'empty'|'format'}`:
+  в первых 25 строках ищется строка заголовков (есть колонки «дата»/date и
+  «сумма»/amount/sum; имена колонок короткие, без цифр — строки-значения вида
+  «Дата формирования: 27.12.2026, сумма: 100,00» заголовком не считаются;
+  преамбула банка может быть любой длины), разделитель (`;`, `,`, таб)
+  определяется по этой строке; кавычки и `""` поддержаны; даты
+  `YYYY-MM-DD`, `DD.MM.YYYY`, `DD.MM.YY`, `DD/MM/YYYY`; суммы с пробелами/
+  запятой/точкой/`₽`/RUB, знак `+`/`-`; тип — по колонке «Тип операции»
+  («расход/списание/дебет/debit/expense» или «доход/поступление/кредит/income/
+  credit») или по знаку суммы; колонка «Тип» со значением «Перевод»/transfer
+  даёт перевод; категория по умолчанию «Другое», лимиты 60/200. Колонки
+  подкатегории (`подкатегория`/subcategory) и тегов (`теги`/tags) ищутся по
+  имени среди заголовков (если в заголовке есть только «Подкатегория» без
+  «Категории», она не подменяет категорию); подкатегория чистится до 40
+  символов, теги — терпимо до 8 штук по 30 символов. Колонки счёта
+  (`счет`/account, `счет получателя`) необязательны; если их нет — в строке
+  нет `accountName` (старые тесты и CSV работают как раньше).
+  `importCsvTransactions(data, list, opts)` добавляет операции с id
+  `csv-<хэш>` (одинаковые строки файла получают суффикс `-2`, `-3`; повторный
+  импорт того же файла считает их дублями), возвращает
+  `{data, added, duplicates, skipped}`. Счёт строки: `item.accountId` → имя
+  `item.accountName` (без учёта регистра) → `opts.accountId` → «Основной»;
+  ключ дедупликации для «Основного» прежний (id старых CSV-операций не
+  меняются), для своего счёта/перевода в ключ входит счёт; подкатегория и
+  теги в ключ не входят. Перевод импортируется, только если оба счёта найдены
+  по имени/id и различаются; иначе строка считается в `skipped`.
+- `normalizeData(raw)` принимает новый формат `{version, transactions,
+  recurring}` и старый массив (суммы в рублях → копейки); битые записи и дубли
+  `id` отбрасываются; пустая категория → «Другое». В новом формате битая дата —
+  брак; в старом дата может восстанавливаться из `createdAt`/`ts`. Битые
+  шаблоны регулярных отбрасываются; без `startDate` шаблон получает ближайшую
+  дату, `nextDate` не может быть раньше `startDate`; длинные категория и
+  комментарий обрезаются (60/200).
+- В `importData` в `skipped` входят и отброшенные/дублирующиеся шаблоны
+  `recurring` (наряду с битыми операциями).
+- Категории — стандартные наборы `CATEGORY_SETS` (ключи — русские строки) плюс
+  пользовательские списки из необязательного раздела данных `categories` (см.
+  версию 0.3.0). Интерфейс получает действующий список через
+  `listCategories(data, type)`; у своих категорий иконка `tag`, цвет — по хэшу
+  названия. При импорте возможны произвольные категории — они показываются
+  чипом, даже если их нет в текущем списке.
+
+## Форматы данных и хранилище
+
+`localStorage`:
+
+- `fintech.data.v1` — `{version: 1, transactions: [{id, type, amount, category,
+  date, comment, createdAt}], recurring: [{id, type, amount, category, comment,
+  day, active, startDate, nextDate, createdAt}]}` (`amount` — копейки, `type` —
+  `income|expense`, `day` — 1–31) плюс необязательные непустые `budgets`,
+  `goals`, `categories`, `accounts` (см. версии 0.3.0 и 0.5.0; `categories`
+  хранится, только если список отличается от стандартного; `accounts` — если
+  отличается от одного неявного «Основного»), `plans`, `settings` (0.6.0),
+  `subcategories`, `categoryStyles`, `templates` (0.7.0); у операций
+  дохода/расхода необязательные `subcategory`, `tags`, а с 0.7.1 — `currency`
+  (код ISO 4217 иностранной валюты; нет = рубли), `fxAmount` (копейки валюты) и
+  `rate` (рублей за 1 единицу валюты × `RATE_SCALE = 1e8`, целое); `amount`
+  всегда в копейках рублей и при наличии валюты пересчитывается из
+  `fxAmount × rate` (округление через BigInt). `version` остался `1`: данные и
+  бэкапы версии 1.0 (без `recurring`) читаются, `recurring` становится `[]`;
+  шаблоны без `nextDate` получают `nextDate = startDate`.
+- **Счета и переводы (0.5.0):** `accounts: [{id, name, kind:
+  'cash'|'card'|'savings'|'other', initial (копейки ≥ 0), excluded, archived,
+  createdAt}]` (до `MAX_ACCOUNTS = 20` вместе с «Основным», имя 1–40,
+  уникальность без регистра); неявный счёт `id: 'default'` («Основной», карта,
+  initial 0) не пишется в данные, пока его не изменили. У операции/шаблона —
+  необязательный `accountId` (для `default` не пишется); перевод —
+  `{id, type:'transfer', amount>0, category:'', date, comment, createdAt,
+  toAccountId, accountId?}` (`accountId` — откуда, опущен для «Основного»,
+  `toAccountId` — куда, счета различаются). Неизвестный/битый `accountId` у
+  дохода/расхода при нормализации → «Основной»; битый перевод (нет счёта
+  назначения, счета равны) отбрасывается и считается в `skipped` при импорте.
+  Переводы не входят в доходы/расходы, KPI (`computeKpis`), категории,
+  `seriesData`, бюджеты, средний расход и совет, но меняют остатки счетов;
+  `excluded` исключает счёт только из «Всего на счетах» (`accountBalances`),
+  `archived` — из форм, дашборда и итога; последний активный счёт архивировать
+  нельзя, удалять можно только счёт без операций/шаблонов, `default` не
+  удаляется. `listTransactions` принимает `opts.accountId` (перевод матчится
+  по обоим счетам) и `type:'transfer'`.
+  Функции: `validAccountId`, `listAccounts`, `accountBalances`,
+  `buildAccount`, `addAccount`, `editAccount` (ошибки `name`/`duplicate`/
+  `limit`/`amount`/`kind`/`not_found`/`last`), `removeAccount`
+  (`not_found`/`default`/`in_use`), `DEFAULT_ACCOUNT_ID`,
+  `DEFAULT_ACCOUNT_NAME`, `ACCOUNT_KINDS`, `MAX_ACCOUNTS`,
+  `MAX_ACCOUNT_NAME_LEN`. `buildTransaction`/`addTransaction`/`editTransaction`
+  поддерживают `transfer` и `accountId` (`account`/`toAccount` — нет счёта,
+  архивный для нового выбора; правка старой операции на архивном счёте без
+  смены счёта разрешена). `applyRecurring` переносит `accountId` шаблона в
+  создаваемые операции; `profileHasContent` учитывает `accounts`.
+- **Планы и настройки периода (0.6.0):** `plans: [{id, type:'income'|'expense',
+  amount (копейки > 0), category (1–60), comment (0–200), monthly (bool),
+  month ('' если monthly, иначе 'YYYY-MM'), createdAt}]` (до `MAX_PLANS = 50`;
+  пустой раздел не хранится; битые/дубли id отбрасываются, при импорте — в
+  `skipped`). Модель: `buildPlan`/`addPlan`/`editPlan`/`removePlan` (ошибки
+  `type`, `amount`, `category`, `comment`, `month`, `limit`, `not_found`),
+  `planStatus(data, view)` → `{key, period, items, plannedIncome,
+  plannedExpense, plannedBalance, actualIncome, actualExpense, actualBalance,
+  incomeShare, expenseShare}` (месяц периода с учётом `monthStart`; активны
+  `monthly` или `month === key`; факт — по операциям этого месяца).
+  `settings: {monthStart: 2..28}` (дефолт 1 не хранится; битые игнорируются):
+  `setMonthStart(data, n)` (ошибка `value`), `monthStartOf(data)`;
+  `getPeriod(view, monthStart)`, `shiftAnchor(view, dir, monthStart)`,
+  `canGoForward(view, today, monthStart)`, `daysElapsed(view, today,
+  monthStart)`, `averageDailySpend(txs, view, today, monthStart)`,
+  `budgetAdvice(txs, view, today, monthStart)` принимают `monthStart` (2..28;
+  месяц — с N-го числа по N−1 следующего; `listTransactions`, `seriesData`,
+  `budgetStatus`, `planStatus`, `freeMoney`, `periodReport` берут его из
+  `data.settings`). `freeMoney(data, today, view)` → для текущего периода (не
+  «День»): `{active, balance (Всего на счетах), upcomingIncome/Expense/Net
+  (регулярные с завтра до конца периода), free, daysLeft, perDay, over}`;
+  `periodReport(data, view)` → `{period, previousPeriod, current, previous,
+  delta, categories [{category, amount, prevAmount, delta, share}],
+  subcategories (по категориям, где есть именованные подкатегории), savingsRate}`
+  (предыдущий такой же период; переводы не учитываются).
+- **Детализация трат (0.7.0):** все новые поля и разделы необязательные,
+  пустые не хранятся, старые данные/бэкапы читаются без изменений.
+  - Теги: `tags: string[]` у дохода/расхода (до `MAX_TAGS = 8`, каждый
+    1–`MAX_TAG_LEN = 30`; trim, ведущие `#` убираются, внутренние пробелы
+    схлопываются, дубли без регистра отбрасываются; у перевода игнорируются).
+    `parseTagsInput` (строгий разбор формы: ошибка `tags`), `normalizeStoredTags`
+    (терпимая чистка хранилища/CSV/бэкапа: лишнее отбрасывается молча).
+    `buildTransaction`/`editTransaction` принимают `tags` (массив или строка
+    через запятую). `listTransactions`: `query` ищет и по тегам/подкатегории,
+    фильтр `tag` — точное совпадение без регистра и `#`.
+  - Подкатегории: `subcategories: {expense: {[категория]: string[]}, income:
+    {...}}` (на категорию до `MAX_SUBCATEGORIES_PER_CAT = 30`, имя 1–40
+    символов, trim и схлопывание пробелов, уникальность без регистра, ключи
+    категорий по регистру сводятся к одному написанию при нормализации).
+    `listSubcategories(data, type, category)` (порядок добавления),
+    `addSubcategory` (ошибки `type`, `category`, `name`, `duplicate`, `limit`),
+    `removeSubcategory` (`type`, `category`, `not_found`; возвращает
+    `removed`). `removeCategory` удаляет подкатегории удалённой категории,
+    `resetCategories` очищает раздел. У операции `subcategory` (строка ≤ 40,
+    побайтно после trim/схлопывания; у перевода игнорируется).
+    `subcategoryBreakdown(txs, type, category)` → `[{subcategory, amount,
+    share}]` (пустая подкатегория — `''`, сортировка по сумме, затем по
+    алфавиту); `periodReport` добавляет `subcategories` только для категорий
+    расходов, где есть именованные подкатегории.
+  - Оформление категорий: `categoryStyles: {expense: {[категория]: {icon?,
+    color?}}, income: {...}}` (до `MAX_CATEGORY_STYLES = 100` на тип; иконка —
+    только из `CATEGORY_ICONS`, цвет `#rrggbb`, пустое не хранится).
+    `categoryStyle(data, type, category)` → `{icon, color}` (иконка по
+    умолчанию из `CATEGORY_SETS` без учёта регистра, иначе `tag`; `color:
+    null` — авто-цвет в интерфейсе); `setCategoryStyle(data, type, category,
+    patch)` (`icon`/`color`, `null`/`''` сбрасывает поле; ошибки `type`,
+    `category`, `icon`, `color`; имя категории канонизируется по списку);
+    `listCategories`/`addCategory` возвращают `icon`/`color`. Стиль удалённой
+    категории сохраняется; `resetCategories` стили не трогает. Иконка по
+    умолчанию для любой категории ищется без учёта регистра.
+  - Шаблоны операций: `templates: [{id: 'tpl-…', type: 'income'|'expense',
+    amount > 0, category (1–60), subcategory?, comment (0–200), tags?,
+    accountId?, createdAt}]` (до `MAX_TEMPLATES = 30`, без переводов).
+    `buildTemplate`/`addTemplate` (ошибки `type`, `amount`, `category`,
+    `subcategory`, `comment`, `tags`, `account`, `duplicate`, `limit`),
+    `removeTemplate` (`not_found`), `listTemplates` (копия).
+    `templateSignature` сравнивает шаблоны без учёта регистра
+    категории/подкатегории/тегов и порядка тегов, комментарий — с trim, счёт
+    входит в подпись; одинаковый набор не дублируется (`duplicate`), в том
+    числе при совпадении id. `accountId` в шаблоне необязателен; форма
+    проверяет его среди активных счетов и при отсутствии/архиве берёт счёт по
+    умолчанию. Битые шаблоны в бэкапе считаются в `skipped`.
+  - `composeData(..., more)` — девятый параметр `{subcategories,
+    categoryStyles, templates}`; все мутаторы сохраняют разделы через
+    `extrasOf(base)`/`withExtras(base, patch)`. `exportData`/`importData`
+    переносят разделы (пустые не пишутся), `profileHasContent` учитывает
+    шаблоны, подкатегории и оформление.
+- **Валюты и курсы (0.7.1):** базовая валюта — рубли (`BASE_CURRENCY = 'RUB'`);
+  валютная операция дохода/расхода хранит `currency`, `fxAmount`, `rate`
+  (`amount` — рубли, пересчитывается; у перевода валюта игнорируется). Список
+  валют — `CBR_CURRENCIES` (RUB + 53 валюты ЦБ РФ с русскими названиями; XDR
+  исключён), `isKnownCurrency`, `currencyName`. Функции: `convertFx(kopecks,
+  rate)` (BigInt-округление до копейки), `parseRateInput`/`formatRate`
+  (строка ↔ целое ×1e8, до 8 знаков), `formatForeign(kopecks, code)`,
+  `parseCbrRates(xml)` (разбор `XML_daily.asp`: `Date="ДД.ММ.ГГГГ"`,
+  `CharCode`/`Nominal`/`Value`, курс за 1 единицу; ошибки `empty`/`format`,
+  XDR разбирается), `normalizeRates`, `applyCbrRates(parsed, opts)` (source
+  `cbr`, date, fetchedAt), `setManualRate(current, code, value, opts)`
+  (добавляет/заменяет одну валюту, source `manual`, date — сегодня),
+  `loadRates(storage)`/`saveRates(storage, raw)` — отдельный ключ
+  `fintech.rates.v1` (`{version:1, base:'RUB', source:'cbr'|'manual', date,
+  fetchedAt, rates:{USD: 8197260000, …}}`), в профиль и JSON-бэкап курсы не
+  входят. `buildTransaction`/`editTransaction` для валюты: ошибки `currency`,
+  `fxAmount`, `rate` (и `amount` при пересчёте больше лимита); `editTransaction`
+  пересчитывает рубли при смене курса/суммы валюты, при возврате в рубли
+  оставляет пересчитанную сумму (или `patch.amount`), валютная операция →
+  перевод сохраняет рубли. `normalizeStoredTx` принимает только полную
+  валидную тройку и пересчитывает `amount` (битое молча отбрасывает).
+  CSV: заголовок теперь из 12 колонок
+  `Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс`
+  (старые 9 и 7 колонок читаются); импорт берёт валюту, только если есть все
+  три колонки и значения валидны; дедупликация прежняя (по рублёвой сумме).
+- `fintech.data.v1` и `finspa.transactions.v1` — ключи версий ≤ 0.3.0
+  (`finspa.transactions.v1` — массив с суммами в рублях и полем `ts`).
+  `loadData(storage)` по-прежнему читает оба и возвращает `{data, migrated}`;
+  в 0.4.0 при первом запуске без профилей `migrateLegacyProfile(storage, now)`
+  переносит их в профиль «Основной» и удаляет старые ключи (если удалить не
+  удалось — ставит `migratedLegacy: true`, и после удаления профиля данные не
+  «воскресают»). `loadData`/`saveData`/`clearData` оставлены для совместимости.
+- **Профили (0.4.0):** индекс `fintech.profiles.v1` —
+  `{version: 1, activeId, migratedLegacy, list: [{id, name, createdAt,
+  updatedAt}]}`; данные профиля — отдельный ключ `fintech.data.p.<id>`
+  (`profileKey(id)`) в том же формате, что `fintech.data.v1`. Модель:
+  `PROFILES_KEY`, `PROFILE_KEY_PREFIX`, `MAX_PROFILES = 20`,
+  `MAX_PROFILE_NAME_LEN = 40`; `loadProfiles(storage)` → `{list, activeId,
+  migratedLegacy}` (битый индекс/мусорные записи отбрасываются),
+  `createProfile(storage, name, data, {now, id})` (`name`/`duplicate` по
+  регистронезависимому имени/`limit`/`storage`; делает профиль активным),
+  `renameProfile`, `deleteProfile` (удаляет ключ данных; активным становится
+  первый оставшийся или `null`), `setActiveProfile`, `readProfileData`
+  (битый/отсутствующий ключ → пустые данные), `writeProfileData` (обновляет
+  `updatedAt`; `false`, если профиля нет) / `clearProfileData`,
+  `migrateLegacyProfile(storage, now)` → `{migrated, created, profile}`.
+- `fintech.theme` — `dark|light`; при отсутствии читается старый `finspa.theme`.
+- `fintech.lastBackupAt` — время последнего экспорта JSON/CSV или успешного
+  авто-бэкапа (для напоминания о бэкапе).
+- `fintech.rates.v1` (0.7.1) — курсы валют: `{version: 1, base: 'RUB', source:
+  'cbr'|'manual', date: 'YYYY-MM-DD', fetchedAt, rates: {USD: 8197260000, …}}`
+  (общие для всех профилей, в JSON-бэкап не входят); `fintech.rates.auto` —
+  `'1'`/`'0'` (автообновление курсов при открытии/возврате; отсутствие ключа
+  означает «включено», выключается только явным `'0'`).
+
+Экспорт (`exportData(data, now, profileName)`): `{app: 'fintech', version: 1,
+exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
+`categories`, `accounts`, `plans`, `settings`, `subcategories`,
+`categoryStyles`, `templates`, если они есть, и `profileName` — только если
+передано непустое; у операций сохраняются `accountId`/`toAccountId`,
+`subcategory`, `tags`, а с 0.7.1 — `currency`/`fxAmount`/`rate`, у шаблонов —
+`accountId`, если заданы. Импорт
+(`importData(input)`) принимает строку/объект: формат экспорта,
+`{transactions}` или старый массив (суммы в рублях → копейки); `recurring`,
+`budgets`, `goals`, `categories`, `accounts`, `plans`, `settings`,
+`subcategories`, `categoryStyles`, `templates` переносятся, если есть;
+`profileName` возвращается в результате, только если он валиден. Ошибки:
+`'json'` (не JSON) и `'format'` (не наш формат / чужой `app`). При частично
+битом файле возвращает `{ok: true, data, imported, skipped}` (в `skipped`
+считаются битые/дублирующиеся счета, операции/переводы, шаблоны регулярных,
+бюджеты, цели, планы, категории и шаблоны операций; невалидный список
+категорий заменяется стандартным и
+считается в `skipped` по числу отброшенных записей).
+
+Ошибки `localStorage` (недоступен, переполнен) не роняют приложение:
+`saveData`/`clearData`/`writeProfileData`/`clearProfileData` возвращают `false`.
+При ошибке сохранения `app.js` показывает баннер и работает в памяти; при
+ошибке очистки — не показывает ложный успех, оставляет данные и выводит баннер.
+Изменения в другой вкладке подхватываются по событию `storage`
+(`fintech.profiles.v1`, `fintech.data.p.*`, старые ключи данных или полная
+очистка `key === null`).
+
+## Интерфейс (`app.js`, `index.html`, `styles.css`)
+
+- Один экран; при пустой базе (нет ни операций, ни шаблонов, ни настроенных
+  счетов, ни планов) показывается приветствие `#welcome`, иначе — `#dashboard`
+  (счета, период, KPI, совет, свободные деньги, бюджеты, цели, план на месяц,
+  графики, список, регулярные платежи).
+- Планирование, отчёт и настройки (0.6.0): линия `#freeLine` под советом
+  (`freeMoney`: «На счетах · регулярные до конца периода · свободно до конца
+  периода · можно тратить в день»); секция «План на месяц» (`#planMonthLabel`,
+  `#planSummary`, `#planList`, `#planEmpty`, `#addPlanBtn`) и диалог
+  `#planDialog` (`#planForm`, `#planTypeSeg` доход/расход, `#planAmountInput`,
+  `#planCatChips`, `#planCatsBtn` — «Настроить» категории, `#planMonthlyCheck`
+  «Каждый месяц» (снят — пункт только на месяц выбранного периода,
+  `#planMonthNote`), `#planCommentInput`, `#planError`, `#planDeleteBtn`);
+  кнопка `#reportBtn` в баре периода и диалог `#reportDialog` (`#reportBody`:
+  период и сравнение с предыдущим, карточки доходов/расходов/баланса с
+  изменением и %, доля накоплений, таблица расходов по категориям); в «Данных»
+  кнопка `#settingsBtn` (`#dataSettingsSub`) и диалог `#settingsDialog`
+  (`#settingsForm`, `#monthStartSelect` 1–28, `#settingsSaveBtn`). `renderAll`
+  вызывает `renderFreeLine()` и `renderPlans()`; периоды/совет/средний расход/
+  сдвиг/бюджеты/план/отчёт используют `monthStartValue()` (`M.monthStartOf`).
+  Диалоги `#planDialog`, `#reportDialog`, `#settingsDialog` закрываются по
+  клику на фон; «Настроить» категории из плана синхронизирует чипы плана.
+- Детализация трат (0.7.0): форма операции `#txDialog` — блок шаблонов
+  `#tplBlock`/`#tplChips` (чипы: категория, знак суммы; клик подставляет
+  тип/сумму/категорию/подкатегорию/комментарий/теги/счёт, дата остаётся
+  сегодняшней, `applyTemplate`), поле «Теги» `#txTagsBlock`/`#tagsInput`
+  (через запятую), блок подкатегории `#txSubcatBlock`/`#subcatSelect`
+  («Без подкатегории» + подкатегории выбранной категории; показывается, если
+  список непуст или у операции есть подкатегория; при смене категории/типа
+  сбрасывается; у перевода скрыт), кнопка «В шаблон» `#txSaveTplBtn`
+  (`saveTemplateFromForm`, тост «Шаблон сохранён» / ошибка в `#formError`).
+  Список: `Категория · Подкатегория` и `#теги` в подстроке; иконка/цвет —
+  `catStyle(type, category)` / `categoryColor(type, name)` во всех местах
+  (планы, графики, список, регулярные, бюджеты, категории, шаблоны). Окно
+  категорий `#catDialog`: у строки кнопки «Оформление» (иконка) и
+  «Подкатегории» (ярлык) и удаление; панель `#catPanel` под списком
+  (`buildCatPanel`): сетка иконок `CATEGORY_ICONS`, палитра `CAT_COLORS` +
+  «Авто» + «Сброс» (изменения сохраняются сразу, `applyCategoryStyle`),
+  чипы подкатегорий с удалением + поле и «Добавить» (`addSubcategory`,
+  ошибки в `#catError`); делегирование кликов на весь `#catDialog`. Шаблоны:
+  «Данные» → «Шаблоны операций» (`#dataTemplatesBtn`, `#dataTemplatesSub`) →
+  диалог `#tplDialog` (`#tplList`, `#tplEmpty`, `#tplCount`, удаление
+  `deleteTemplateById`). Отчёт `renderReport`: блок «Подкатегории расходов»
+  под таблицей категорий (`.report-subcats`). `updateDataDialog` разводит
+  «регулярных: N» и «шаблонов: N»; очистка/импорт учитывают новые разделы.
+  Стили новых блоков — «Шаблоны операций (0.7.0)», `.cat-panel`/`.cat-*`,
+  `.report-subcats` в `styles.css`. `syncOpenCatForms` сбрасывает
+  несовместимую подкатегорию в открытой форме после правок категорий.
+- Валюты и курсы (0.7.1): форма операции — `#txCurrencyBlock`/`#currencySelect`
+  (RUB + 53 валюты), при иностранной валюте `#txFxBlock` виден: `#rateInput`
+  («Курс, ₽ за 1 USD», при выборе валюты подставляется сохранённый курс,
+  можно изменить), `#fxPreview` («≈ 9 000,00 ₽» — пересчёт по вводу суммы/курса),
+  `#fxHint` (сохранённый курс/источник/дата или подсказка); поле суммы
+  подписано «Сумма в USD», знак валюты — код; у перевода блоки валюты скрыты;
+  шаблон из валютной операции сохраняется в рублях (пересчёт по текущему
+  курсу), применение шаблона сбрасывает валюту на рубли. Список: сумма в
+  рублях, в подстроке — «100,00 USD × 81,9726». «Данные» → `#dataRatesBtn`
+  (`#dataRatesSub` — источник/дата) → диалог `#ratesDialog` (`#ratesStatus`,
+  `#ratesAutoCheck` — ключ `fintech.rates.auto`, `#ratesUpdateBtn`,
+  `#ratesError`, `#ratesCurrencySelect`, `#ratesRateInput`, `#ratesSaveBtn`,
+  `#ratesList`/`#ratesEmpty`). `renderFxBlock`/`updateFxPreview`/
+  `renderRatesDialog`/`refreshRatesFromCbr`/`maybeAutoUpdateRates`/
+  `applyCbrXml`; запрос курсов: `nativeRatesKind()` → Windows
+  (`chrome.webview.postMessage({type:'fetchRates', requestId})`, ответ
+  `ratesResult`) или Android (`FinTechAndroid.fetchRates(id)`, ответ
+  `window.__finRatesCb(id, ok, data)`), таймаут 20 с; в браузере кнопка
+  показывает подсказку, ручной ввод работает везде. Автообновление: при
+  запуске (`init`) и при возврате на вкладку (`visibilitychange`), если
+  включено и курсам больше 6 часов; офлайн — последний кэш; `storage`-событие
+  по ключам курсов обновляет кэш и открытые диалоги. Стили — блок «Валюты и
+  курсы (0.7.1)» в `styles.css` (`framed` .fx-preview, .rates-*/.rate-*).
+- Счета (0.5.0): секция `#accountsCards` на дашборде (активные счета: иконка
+  типа, имя, остаток; бейдж «вне баланса») и `#accountsTotal` («Всего на
+  счетах»). Диалог `#accountsDialog` (`#accountsList`: изменить, архивировать/
+  вернуть, удалить; «+ Добавить счёт», «Готово») и `#accountDialog`
+  (`#accountForm`, `#accountNameInput` с пресетами `#accountPresets` — Сбер,
+  Т-Банк, Озон, Халва, Наличные, Накопительный; `#accountKindChips` — типы
+  `ACCOUNT_KINDS`; `#accountInitialInput` — начальный остаток; чекбокс
+  `#accountIncludedCheck` — «Учитывать в общем балансе»; ошибка `#accountError`).
+  Пресет подставляет имя и тип (`suggestAccountKind`: наличные/накопления/карта),
+  имя можно ввести любое. Форма операции: выбор счёта `#txAccountSelect` (+
+  «Настроить» `#txAccountsBtn`, открывает `#accountDialog`), вкладка «Перевод»
+  `#txTypeTransferBtn` (видна при ≥ 2 активных счетах), поля `#txFromSelect`/
+  `#txToSelect`, блок категории `#txCategoryBlock` скрыт; для нового перевода
+  «Куда» по умолчанию — не тот же счёт; `#txRepeatBtn` — копия операции с
+  сегодняшней датой (в форме редактирования); при правке архивного счёта он
+  остаётся в списке выбора. Форма регулярного платежа: `#recAccountSelect`.
+  Список операций: фильтр `#accountFilter` («Все счета» + счета), у операций не
+  с основного счёта в подписи — имя счёта, перевод — «Перевод: A → B» с иконкой
+  `swap` и нейтральной суммой (без ±). Импорт CSV — диалог `#csvDialog`
+  (`#csvSummary`, `#csvAccountSelect` — счёт для строк без счёта, «Добавить» /
+  «Отмена»); после успеха передан выбранный счёт. «Данные», подтверждение
+  импорта JSON и «Очистить всё» учитывают счета. Новые иконки спрайта:
+  `i-card`, `i-swap`, `i-repeat`.
+- Профили и стартовый экран (0.4.0): при запуске `loadInitialData` читает
+  индекс; если профилей нет — пробует миграцию старых данных в «Основной»;
+  один профиль открывается сразу (`openProfile`), ноль или несколько —
+  показывается `#startScreen` (карточки `#startProfiles` — последний активный
+  сверху; `#startCreateBtn`, `#startImportBtn`). В шапке — `#profileBtn` с
+  названием (`#profileName`); на стартовом экране кнопки профиля, данных и
+  добавления скрыты. `persist()` пишет в `writeProfileData` активного профиля.
+  Диалог `#profilesDialog` (`#profilesList`: переключить, переименовать,
+  удалить; создать; загрузить из файла; «На стартовый экран»; «Готово»),
+  диалог `#profileDialog` (`#profileForm`, `#profileNameInput`, `#profileError`)
+  — создание/переименование (имя по умолчанию «Личный», при занятом —
+  «Профиль 2»…). `#profileImportInput` (один на приложение) загружает бэкап
+  **как новый профиль**: имя — `profileName` из файла или «Импорт ДД.ММ.ГГГГ»,
+  дубли получают « (2)»; текущий профиль не затирается. Импорт из «Данных»
+  (`#importInput`) по-прежнему заменяет данные текущего профиля. Удаление
+  профиля — с подтверждением; удаление текущего открывает единственный
+  оставшийся или возвращает на стартовый экран. «Очистить все данные» очищает
+  данные текущего профиля (`clearProfileData`), сам профиль остаётся. Экспорт
+  JSON и авто-бэкап передают `profileName`. Иконка спрайта `i-user`; кнопка
+  «Профили» также в диалоге данных (`#dataProfilesBtn`, `#dataProfileSub`).
+- Совет «сколько можно тратить» (`#adviceLine`): показывается для текущего
+  периода в режимах неделя/месяц/год; при доходах > 0 — «Свободно до конца
+  периода · можно тратить в день · осталось N дней» (или «Перерасход»), без
+  доходов — мягкая подсказка «Добавьте доход за период…».
+- Регулярные платежи (`#recurringList`, `#recDialog`): форма «+ Добавить» (тип,
+  сумма, категория, комментарий, день месяца 1–31; по умолчанию — сегодняшнее
+  число). В списке — переключатель `role="switch"` (`aria-checked`) и удаление с
+  подтверждением (созданные операции остаются). Шаблоны применяются
+  `applyDueRecurring` при запуске, при возврате на вкладку (`visibilitychange`),
+  после включения шаблона и при перечитывании данных из другой вкладки.
+- CSV: импорт — `#importCsvInput`, файл читается как `ArrayBuffer` и
+  декодируется как строгий UTF-8, при ошибке — `windows-1251`; перед
+  добавлением — подтверждение с числом новых операций, дублей и пропущенных
+  строк. Экспорт — `#exportCsvBtn`, имя `fintech-ГГГГ-ММ-ДД.csv`, содержимое
+  `toCsv` с BOM `\uFEFF` (`text/csv;charset=utf-8`).
+- Бэкап JSON/CSV доступен и когда операций нет, но есть шаблоны регулярных
+  (экспорт JSON; CSV — только операции). Импорт JSON принимает файл с 0
+  операций и шаблонами (`Импортировано: 0, шаблонов: N`); подтверждение замены
+  показывает число операций и шаблонов.
+- Мосты настольных обёрток: при `window.chrome.webview` (Windows-exe) или
+  `window.FinTechAndroid` (Android) экспорт JSON/CSV идёт не через скачивание, а
+  через `saveTextFile()`: `chrome.webview.postMessage({type:'saveFile', requestId,
+  name, mime, text})` → C# `SaveFileDialog` → ответ `saveFileResult`; для Android
+  `FinTechAndroid.saveFile(name, mime, text)` → `ACTION_CREATE_DOCUMENT` →
+  `window.__finTechSaveResult(ok)`. При отмене диалога отметка о бэкапе и тост не
+  ставятся. `data-platform` на `<html>` = `windows` / `android`.
+- Напоминание о бэкапе: `#backupHint` в футере при ≥ 5 операциях и если бэкапа
+  не было или прошло больше 14 дней (`BACKUP_REMIND_DAYS`); в диалоге данных —
+  `#lastBackupNote` («Последний бэкап: ДД.ММ.ГГГГ ЧЧ:ММ»). Отметка ставится
+  при экспорте JSON/CSV и успешном авто-бэкапе.
+- Ярлык из манифеста `?new=1` — после запуска сразу открывается форма новой
+  операции; на стартовом экране (профилей несколько) запоминается
+  (`state.pendingNew`) и открывается после входа в профиль.
+- Иконки — SVG-спрайт в `index.html` (`<symbol id="i-...">`, использование через
+  `<use href="#i-...">`); динамически создаются `document.createElementNS`.
+  Пользовательские строки выводятся через `textContent` (без `innerHTML`).
+- Кольцо расходов — SVG-окружности с `stroke-dasharray`/`stroke-dashoffset`
+  (`--cat-color` и цвета легенды — палитра `CAT_COLORS` по хэшу названия
+  категории). Столбики динамики — HTML/CSS (`.bar-groups`, высота в % от
+  максимума). Подписи месяцев/дней: `shouldLabel` — 1-е число, кратные 5 (не
+  вплотную к концу) и последний день; для недели/года — все.
+- Диалоги — нативные `<dialog>` (`showModal`), на узком экране — нижние шторки;
+  закрытие по `Esc` и клику по затемнению. В форме операции `Enter` отправляет
+  форму. Горячая клавиша `N`/`Т` (вне полей ввода и при закрытых диалогах) —
+  новая операция.
+- Темы: `data-theme="dark|light"` на `<html>`, по умолчанию тёмная; при
+  переключении обновляются `meta[name=theme-color]` и `fintech.theme`. Цвета
+  текста/акцентов в обеих темах — с контрастом не ниже 4.5:1 (WCAG AA).
+- Тач-таргеты: основные кнопки, поля и шапка — 44 px; на телефоне вторичные
+  (режимы периода, тип операции, фильтры, категории, «Сегодня») тоже 44 px,
+  быстрые даты — 36 px.
+
+### Авто-бэкап в файл (на ПК)
+
+Используется File System Access API (`window.showSaveFilePicker`); если API нет
+(телефоны, Firefox, Safari), кнопка скрыта. Выбранный `FileSystemFileHandle`
+хранится в IndexedDB (`fintech-meta`, store `kv`, ключ `backupHandle`). При
+каждом `persist()` — отложенная запись (200 мс) `exportData` в файл
+(`createWritable` → `write` → `close`). При запуске проверяется
+`queryPermission({mode:'readwrite'})`: если не `granted`, статус `ask` —
+разрешение запрашивается только по кнопке (`requestPermission`). Ошибка записи
+показывается тостом и в диалоге данных, но не блокирует сохранение в
+`localStorage`. «Очистить все данные» записывает пустой экспорт в файл, если
+авто-бэкап включён.
+
+## PWA
+
+- `manifest.json`: `id`/`start_url`/`scope` — `./` (работает на любом
+  подпути), `display: standalone`, `lang: ru`, `version: 0.7.1`, иконки
+  192 и 512 (`any` и `maskable`); `shortcuts` — «Новая операция» (`./?new=1`).
+- `sw.js`: `CACHE_NAME = 'fintech-v0.7.1'`, `APP_SHELL` — 9 файлов (`./`,
+  `index.html`, `styles.css`, `app.js`, `model.js`, `manifest.json`,
+  `icons/favicon.svg`, `icons/icon-192.png`, `icons/icon-512.png`). `install` —
+  `cache.addAll` + `skipWaiting`; `activate` — удаляет старые кэши `fintech-*` +
+  `clients.claim`; навигация — network-first с откатом на `./index.html`;
+  остальные GET того же origin — cache-first с дозаписью в кэш.
+- Регистрация в `app.js` только для `https:` или `localhost`/`127.0.0.1`
+  (`./sw.js`), ошибки игнорируются — сайт продолжает работать без SW.
+- Иконки PNG сгенерированы без зависимостей (Node + zlib): тёмный фон
+  `#0b1020`, скруглённый квадрат с градиентом `#10b981 → #38bdf8`,
+  стрелка графика `#04121f`. `favicon.svg` повторяет рисунок.
+
+## Сборки для Windows (exe) и Android (APK)
+
+Один и тот же веб-код упакован в лёгкие WebView-обёртки; исходники — `desktop/`
+и `android/`. Собранные артефакты в git не входят (`dist/` в `.gitignore`) и
+прикладываются к GitHub Release.
+
+### Windows exe (`desktop/`)
+
+- `desktop/Program.cs` — WinForms + WebView2: окно 1100×780, загружает
+  `https://fintech.local/index.html` через `SetVirtualHostNameToFolderMapping`;
+  веб-файлы встроены в exe ресурсами и распаковываются при каждом запуске в
+  `%LOCALAPPDATA%\FinTech\web`, профиль WebView2 (localStorage) —
+  `%LOCALAPPDATA%\FinTech\WebView2`. Рядом с `FinTech.exe` — три DLL из NuGet
+  `Microsoft.Web.WebView2`: `Microsoft.Web.WebView2.Core.dll`,
+  `Microsoft.Web.WebView2.WinForms.dll`, `WebView2Loader.dll` (x64).
+- Мост сохранения: `OnWebMessage` принимает `saveFile`, показывает
+  `SaveFileDialog`, пишет UTF-8 и отвечает `saveFileResult` (при отмене `ok:
+  false` — тост и отметка бэкапа не появляются). Внешние ссылки открываются в
+  системном браузере.
+- Мост курсов (0.7.1): `OnWebMessage` принимает `fetchRates` → `FetchRatesFromCbr`
+  (HttpWebRequest GET `https://www.cbr.ru/scripts/XML_daily.asp`, таймаут 15 с,
+  декодирование windows-1251) → `BeginInvoke` → `ratesResult {requestId, ok,
+  data, error}`. В `--selftest` добавлена best-effort проверка: нативный запрос
+  → `FinModel.parseCbrRates(xml)` в странице, `nativeRates=ok:N|skip:…`
+  (без сети selftest не падает; есть `hasRates` в JSON).
+- Сборка: `.\desktop\build.ps1 -RunSelfTest` из корня проекта. Нужен Windows с
+  .NET Framework 4.8 (встроенный `csc.exe`
+  `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, .NET SDK не
+  требуется); NuGet `Microsoft.Web.WebView2` (последняя стабильная) качается в
+  `%TEMP%\opencode\fintech-sdk\webview2` и при необходимости кладётся в
+  `%TEMP%\opencode\fintech-build`. Результат — `dist\win-x64\` (FinTech.exe +
+  DLL) и архив `dist\FinTech-<версия>-win64.zip` (файлы в корне архива).
+  `-RunSelfTest` запускает `FinTech.exe --selftest=<файл>` и проверяет
+  загрузку `index.html`, версию, наличие функций модели и
+  `data-platform="windows"`.
+- Требование для пользователя: Microsoft Edge WebView2 Runtime (в Windows
+  10/11 обычно уже установлен; иначе — установить с сайта Microsoft).
+
+### Android APK (`android/`)
+
+- `android/src/ru/pigibabay/fintech/MainActivity.java` — `WebView` на
+  `file:///android_asset/web/index.html`: `setJavaScriptEnabled`,
+  `setDomStorageEnabled(true)`; `onShowFileChooser` (`ACTION_OPEN_DOCUMENT`) для
+  `<input type=file>` (импорт JSON/CSV); JS-мост `FinTechAndroid.saveFile(name,
+  mime, text)` → `ACTION_CREATE_DOCUMENT` → запись UTF-8 → вызов
+  `window.__finTechSaveResult(ok)`; `FinTechAndroid.fetchRates(requestId)` →
+  поток `HttpURLConnection` GET `https://www.cbr.ru/scripts/XML_daily.asp`
+  (таймауты 15 с, windows-1251) → `window.__finRatesCb(id, ok, xml|error)`;
+  тёмные статус-бар/навигация `#0b1020`,
+  `Theme.Material.NoActionBar`. `manifest.json`/SW на `file://` не
+  используются — приложение и так офлайн.
+- Сборка без Gradle: `.\android\build.ps1` (из корня). Нужны Android SDK
+  (`platforms;android-35`, `build-tools;35.0.0`; по умолчанию
+  `%LOCALAPPDATA%\Android\Sdk`) и JDK 17+ (`JAVA_HOME` или Adoptium в
+  `C:\Program Files\Eclipse Adoptium`); в `PATH` может быть старый Java —
+  скрипт сам ставит `JAVA_HOME`/`PATH` для `d8` и `apksigner`. Шаги: `aapt2
+  compile/link` (ресурсы + `assets/web/*` из корня) → `javac -source 8 -target
+  8 -bootclasspath android.jar` → `d8` → `classes.dex` в APK (python zipfile) →
+  `zipalign` → `apksigner` (v2). `minSdk 24`, `targetSdk 35`; `versionCode =
+  major*10000 + minor*100 + patch`; `versionName` — из `manifest.json`.
+- Ключ подписи: `%LOCALAPPDATA%\FinTech\android\fintech.jks` (создаётся
+  `keytool` при первой сборке, в репозиторий не попадает; пароль по умолчанию
+  локальный — `fintech-local`, переопределяется `-KeyStorePass`). При смене
+  ключа APK нужно переустановить. `android:allowBackup="false"` — финансовые
+  данные не уходят в облачный бэкап Android. Результат —
+  `dist\android\FinTech-<версия>-android.apk`.
+- На реальном устройстве/эмуляторе не запускалось (в среде нет adb/эмулятора):
+  проверены `aapt2 dump badging`, состав APK (`classes.dex`, `assets/web/*`,
+  иконка), подпись.
+
+## Релиз
+
+1. Перед релизом: `node --test model.test.mjs`, `node --check app.js`,
+   `node --check sw.js`, живой прогон (ПК/узкий экран, офлайн).
+   Не коммитить `AGENTS.md`, `HANDOFF.md` и временные файлы.
+2. Поднять версию: `CACHE_NAME` в `sw.js`, `version` в `manifest.json` и
+   версию в UI (`index.html` — футер и диалог данных), `README.md`,
+   `DEVELOPMENT.md`. После смены `CACHE_NAME` старый кэш удалится при
+   активации нового SW.
+3. Публикация — GitHub Pages из корня `main` (адрес не меняется). Сборок и
+   zip-архивов нет: сайт — статические файлы.
+4. Ассеты GitHub Release для 1.1.0 и далее: `fintech-v<версия>.zip` (веб-сайт:
+   `index.html`, `styles.css`, `model.js`, `app.js`, `sw.js`, `manifest.json`,
+   `icons/`, `README.md`, `DEVELOPMENT.md`, `LICENSE`),
+   `FinTech-<версия>-win64.zip` (из `desktop\build.ps1`), `FinTech-<версия>-android.apk`
+   (из `android\build.ps1`). Снимок-архив — из тега (`git archive`) в `_archive`.
+
+## Версия 0.2.1 (патч; нумерация 0.x: 1.0.0→0.1.0, 1.1.0→0.2.0, 1.1.1→0.2.1)
+
+С 27.12.2026 версии идут как 0.x (бета): 1.0.0 → **0.1.0**, 1.1.0 → **0.2.0**,
+1.1.1 → **0.2.1**; теги и релизы переименованы.
+
+- Эвристика заголовка CSV: колонка-заголовок — точное имя или начало с имени
+  (без цифр, до 60 символов): преамбула «Выписка: дата, сумма» и значения
+  «Дата формирования: …» не считаются заголовком; длинные имена колонок
+  («Дата совершения операции по банковской карте») распознаются.
+- `applyDueRecurring`/`init` сохраняют сдвинутый `nextDate`, даже если новых
+  операций не появилось.
+- Тесты: округление `perDay`, существующий id в `applyRecurring`, таб в CSV,
+  плюс smoke-инварианты UI/мостов/обёрток (47 тестов); selftest exe сверяет
+  версию из `manifest.json`.
+- Версия 0.2.1: `CACHE_NAME = 'fintech-v0.2.1'`, `manifest.version = 0.2.1`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0201).
+
+## Версия 0.2.2 (minor; импорт банковских выписок, прогноз регулярных платежей)
+
+- Модель: `suggestCategory(type, category, comment)` + таблица `CATEGORY_RULES`
+  (названия категорий СберБанка/Т-Банка/Альфа-Банка и ключевые слова в
+  описании → стандартные категории FinTech; неизвестная категория сохраняется,
+  пустая → «Другое»). `parseCsvTransactions` применяет её к каждой строке,
+  `parseCsvAmount` понимает Unicode-минус `−`/`–`/`—`.
+- Модель: `recurringForecast(data, today, { days })` — прогноз срабатываний
+  активных шаблонов на окно `[today; today+days]` (по умолчанию 30 дней):
+  нижняя граница `max(today, nextDate/startDate)`, день обрезается по числу
+  дней месяца, сортировка по дате/шаблону, итоги `income`/`expense`/`net`.
+- UI: строка прогноза `#recForecast` над списком регулярных платежей; тост
+  экспорта CSV в браузере — «CSV сохранён в папку „Загрузки“: имя» (5 с,
+  `toast-ok`), в exe/APK — «CSV сохранён: имя»; `toast(msg, kind, ms)`.
+- Тесты: 50/50 (новые `suggestCategory`, `parseCsvTransactions` для
+  СберБанка/Т-Банка/Альфа-Банка, `recurringForecast`, smoke 0.2.2).
+- Версия 0.2.2: `CACHE_NAME = 'fintech-v0.2.2'`, `manifest.version = 0.2.2`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0202).
+
+## Версия 0.3.0 (minor; бюджеты по категориям и цели накопления)
+
+- Данные: необязательные разделы `budgets: [{ id, category, limit, createdAt }]`
+  (копейки) и `goals: [{ id, title, target, saved, deadline, createdAt }]`
+  (копейки, `deadline` — `''` или `YYYY-MM-DD`). Пустые разделы в канонический
+  объект не добавляются — старые бэкапы/тесты и форма
+  `{ version, transactions, recurring }` без изменений. Все операции с
+  операциями/регулярными платежами сохраняют `budgets`/`goals` (`composeData`);
+  `exportData`/`importData`/`loadData`/`saveData` их поддерживают, битые
+  записи при импорте считаются в `skipped`. При импорте цель с невалидным
+  сроком отбрасывается (не «чинится» молча).
+- Модель: `buildBudget`, `addBudget` (дубль категории → `error:'duplicate'`),
+  `editBudget`, `removeBudget`, `budgetStatus(data, view)` — расходы месяца
+  якоря по категории: `{ id, category, limit, spent, left, share, over }`.
+  `buildGoal`, `addGoal`, `editGoal`, `removeGoal`, `contributeGoal(data, id,
+  amount, { amountKopecks })`, `goalStatus(data, today)` — `{ left, share (≤1),
+  done, daysLeft, overdue }`; `saved` может быть 0 (в отличие от сумм операций),
+  `share` ограничен 1, `daysLeft` — целые дни до срока (0 если срок прошёл/сегодня).
+- UI: секции «Бюджеты на месяц» и «Цели накопления» под строкой совета —
+  полосы прогресса (`role="progressbar"`), редактирование/удаление, диалоги
+  `#budgetDialog` и `#goalDialog`; превышение бюджета — красная строка
+  «Превышен на …», выполненная цель — зелёная «Цель достигнута», просрочка —
+  «срок истёк». Секции видны и при пустых операциях (hasAny учитывает
+  бюджеты/цели); диалог данных и импорт JSON показывают их количество.
+  Иконки спрайта: `i-target`, `i-edit`, `i-tag`.
+- Свои категории: необязательный раздел
+  `categories: { expense: [названия], income: [названия] }` (хранится, только
+  если хотя бы один список отличается от `CATEGORY_SETS`; пустой/битый список
+  типа при нормализации заменяется стандартным). Модель: `listCategories(data,
+  type)` → `[{ key, icon }]` (у своих — `tag`), `addCategory(data, type, name)`
+  (`duplicate` / `name` / `limit` — до `MAX_CATEGORIES = 40`), `removeCategory`
+  (`not_found` / `last` — последнюю нельзя), `resetCategories(data)`. Удаление
+  категории не меняет операции/бюджеты; `composeData` и все мутаторы сохраняют
+  `categories`; экспорт/импорт/хранение их поддерживают.
+- UI категорий: ссылка «Настроить» рядом с «Категория» в формах операции,
+  регулярного платежа и бюджета открывает `#catDialog` (вкладки Расходы/Доходы,
+  список с удалением, поле «Новая категория» + «Добавить», «Вернуть
+  стандартные»); новая категория сразу выбирается в исходной форме, удалённая —
+  заменяется первой доступной; чипы форм строятся по `listCategories`. Иконка
+  спрайта `i-tag`; диалог данных/импорт/очистка учитывают изменённые категории.
+- Тесты: 56/56 (новые 0.3.0: нормализация/хранение/экспорт/CRUD/статусы,
+  свои категории, smoke 0.3.0).
+- Версия 0.3.0: `CACHE_NAME = 'fintech-v0.3.0'`, `manifest.version = 0.3.0`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0300).
+
+## Версия 0.4.0 (minor; локальные профили и стартовый экран)
+
+- Модель/хранилище: `PROFILES_KEY = 'fintech.profiles.v1'`,
+  `PROFILE_KEY_PREFIX = 'fintech.data.p.'`, `MAX_PROFILES = 20`,
+  `MAX_PROFILE_NAME_LEN = 40`, `profileKey(id)`; `loadProfiles`,
+  `createProfile`, `renameProfile`, `deleteProfile`, `setActiveProfile`,
+  `readProfileData`, `writeProfileData`, `clearProfileData`,
+  `migrateLegacyProfile` (см. «Форматы данных и хранилище»). Имя профиля
+  нормализуется (trim, схлопывание пробелов), уникальность — без учёта
+  регистра; id — `^[A-Za-z0-9_-]{1,48}$`. `exportData(data, now, profileName)`
+  добавляет `profileName`, только если он передан; `importData` возвращает
+  `profileName`, только если он валиден в файле (старые deepEqual-тесты без
+  поля не ломаются).
+- UI: стартовый экран `#startScreen` (пустое состояние — «Создать профиль» /
+  «Загрузить из файла»; есть профили — «Выберите профиль» со списком),
+  кнопка профиля в шапке (`#profileBtn`/`#profileName`), диалоги
+  `#profilesDialog` и `#profileDialog`, скрытый `#profileImportInput`, кнопка
+  «Профили» в диалоге данных (`#dataProfilesBtn`). Умный старт: один профиль
+  открывается сразу, несколько/ноль — стартовый экран. Миграция со старых
+  версий: данные из `fintech.data.v1`/`finspa.transactions.v1` становятся
+  профилем «Основной» (тост «Данные перенесены в профиль «Основной»»), старые
+  ключи удаляются; при удалении профиля они не восстанавливаются
+  (`migratedLegacy`). Импорт бэкапа со стартового экрана/из «Профилей» создаёт
+  новый профиль, импорт из «Данных» заменяет текущий. Стили — блок «Профили и
+  стартовый экран» в `styles.css`, иконка `i-user`.
+- Тесты: 61/61 → 71/71 (новые 0.4.0: создание/список/переименование/дубликаты/лимит/
+  удаление/активный, битый индекс и сбои хранилища, миграция из нового и
+  старого ключей и защита от повторной миграции, `profileName` в экспорте и
+  импорте, smoke 0.4.0; сторожевые тесты границ).
+- Версия 0.4.0: `CACHE_NAME = 'fintech-v0.4.0'`, `manifest.version = 0.4.0`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0400).
+
+## Версия 0.5.0 (minor; счета, кошельки и переводы)
+
+- Модель/хранилище: необязательный раздел `accounts` (свои названия — «Т-Банк»,
+  «Сбер», «Озон», «Халва», «Наличные» и т. п.; типы `ACCOUNT_KINDS`: наличные,
+  карта, накопления, другое; `initial`, `excluded`, `archived`; до 20 счетов,
+  имя 1–40, уникальность без регистра), неявный «Основной» (`default`),
+  `accountId` у операций/шаблонов, перевод `type:'transfer'` (откуда/куда, не
+  доход/расход). Функции: `listAccounts`, `accountBalances` (остатки + «Всего
+  на счетах»), `buildAccount`, `addAccount`, `editAccount`, `removeAccount`,
+  `validAccountId` (см. «Форматы данных и хранилище»). Переводы исключены из
+  KPI, категорий, `seriesData`, бюджетов, среднего расхода и совета; `excluded`
+  — только из «Всего на счетах», `archived` — из форм/итога; последний
+  активный счёт архивировать нельзя, счёт с операциями/шаблонами не удаляется,
+  `default` не удаляется. Правка старой операции на архивном счёте без смены
+  счёта разрешена.
+- CSV: `toCsv` — колонки `Счёт;Счёт получателя` (переводы строкой «Перевод»);
+  `parseCsvTransactions` читает колонки счёта/перевода и тип «Перевод»;
+  `importCsvTransactions(data, list, {accountId})` распределяет строки по
+  счетам (id/имя → выбранный счёт → «Основной»; ключ дедупликации «Основного»
+  прежний), переводы восстанавливает по именам счетов, иначе `skipped`.
+- UI: секция «Счета» на дашборде (`#accountsCards`, `#accountsTotal`,
+  «Настроить»), диалоги `#accountsDialog` и `#accountDialog` (пресеты Сбер /
+  Т-Банк / Озон / Халва / Наличные / Накопительный, тип, начальный остаток,
+  «Учитывать в общем балансе»), выбор счёта в формах операции и регулярного
+  платежа, вкладка «Перевод» (`#txTypeTransferBtn`, `#txFromSelect`,
+  `#txToSelect`), «Повторить» (`#txRepeatBtn`), фильтр `#accountFilter` в
+  списке, подписи счетов/переводов, диалог импорта CSV `#csvDialog` с выбором
+  счёта, счета в «Данных»/импорте/очистке/бэкапе; `?new=1` на стартовом экране
+  запоминается и открывает форму после входа в профиль. Иконки `i-card`,
+  `i-swap`, `i-repeat`; стили — блок «Счета (0.5.0)» в `styles.css`.
+- Тесты: 86/86 (0.5.0: счета CRUD/лимиты/архив/удаление, балансы и переводы,
+  сохранение счетов всеми мутаторами, нормализация, CSV со счетами и
+  переводом, бэкап/импорт, миграция только счетов, smoke 0.5.0; обновлены
+  ожидания CSV-заголовка; сторожевые тесты счетов/архива).
+- Версия 0.5.0: `CACHE_NAME = 'fintech-v0.5.0'`, `manifest.version = 0.5.0`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0500).
+
+## Версия 0.6.0 (minor; планирование и отчёты)
+
+- Модель: `plans` (пункты плана доходов/расходов: `monthly` или конкретный
+  `month` 'YYYY-MM'; до 50; CRUD, нормализация, `skipped`), `planStatus(data,
+  view)` (план/факт/остаток/прогресс за месяц периода), `settings.monthStart`
+  1–28 (`setMonthStart`, `monthStartOf`), `getPeriod`/`shiftAnchor`/
+  `canGoForward`/`daysElapsed`/`averageDailySpend`/`budgetAdvice` с
+  `monthStart` и чтение `monthStart` из данных в `listTransactions`,
+  `seriesData`, `budgetStatus`, `planStatus`, `freeMoney`, `periodReport`;
+  `freeMoney` (остатки + регулярные до конца периода), `periodReport`
+  (текущий/прошлый период, дельта, категории, доля накоплений); сохраняются
+  всеми мутаторами, экспортом/импортом/профилями; старые данные без них не
+  меняются.
+- UI: линия «Свободные деньги» (`#freeLine`), секция «План на месяц» и диалог
+  `#planDialog`, кнопка «Отчёт» и диалог `#reportDialog`, «Настройки периода»
+  в «Данных» (`#settingsDialog`, `#monthStartSelect`); стили — блок «План и
+  отчёт (0.6.0)» в `styles.css`.
+- Тесты: 93/93 (планы CRUD/нормализация/лимит/экспорт, monthStart для
+  периодов/сдвига/бюджетов/совета/рядов, planStatus, freeMoney, periodReport,
+  сохранение планов и настроек мутаторами/бэкапом, smoke 0.6.0).
+- Версия 0.6.0: `CACHE_NAME = 'fintech-v0.6.0'`, `manifest.version = 0.6.0`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0600).
+
+## Версия 0.7.0 (minor; детализация трат)
+
+- Модель: теги операций (`tags`, до 8 по 30 символов), подкатегории
+  (`subcategories`, CRUD, до 30 на категорию, `subcategoryBreakdown`,
+  детализация в `periodReport`), оформление категорий (`categoryStyles`,
+  `categoryStyle`, `setCategoryStyle`, иконки из `CATEGORY_ICONS`, цвет
+  `#rrggbb`), шаблоны частых операций (`templates`, `buildTemplate`,
+  `addTemplate`, `removeTemplate`, `listTemplates`, дубль по подписи без
+  регистра и порядка тегов); `composeData` с девятым параметром `more`
+  (`subcategories`, `categoryStyles`, `templates`), сохранение разделов всеми
+  мутаторами через `extrasOf`/`withExtras`; `listTransactions` ищет по
+  подкатегории/тегам и фильтрует по `tag`; CSV из 9 колонок (подкатегория
+  после категории, теги в конце; разбор по именам колонок, старые 7 колонок
+  читаются); `importData`/`exportData`/`normalizeData` поддерживают новые
+  разделы, битые шаблоны — в `skipped`; `profileHasContent` учитывает новые
+  разделы.
+- UI: шаблоны в форме операции (`#tplChips`, «В шаблон»), поле тегов
+  (`#tagsInput`), подкатегория (`#txSubcatBlock`/`#subcatSelect`); подкатегория
+  и `#теги` в списке; «Оформление» и «Подкатегории» в окне категорий (панель
+  `#catPanel` под списком, сетка иконок, палитра + «Авто»/«Сброс», чипы
+  подкатегорий); «Данные» → «Шаблоны операций» (`#tplDialog`); подкатегории в
+  отчёте; иконка/цвет категории во всех местах; стили в `styles.css`.
+- Тесты: 154/154 (0.7.0: теги, подкатегории, стили, шаблоны, CSV/бэкап,
+  сохранение разделов мутаторами, старые данные без изменений, smoke 0.7.0,
+  статические сторожевые тесты UI/SW).
+- Версия 0.7.0: `CACHE_NAME = 'fintech-v0.7.0'`, `manifest.version = 0.7.0`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0700).
+
+## Версия 0.7.1 (patch; валюты и курсы)
+
+- Модель: валютные операции дохода/расхода (`currency`, `fxAmount`, `rate`;
+  `amount` в рублях пересчитывается через BigInt-округление `convertFx`),
+  список `CBR_CURRENCIES` (RUB + 53 валюты ЦБ РФ), `parseRateInput`/`formatRate`
+  (×1e8), `formatForeign`, `parseCbrRates(xml)` (XML_daily: Date, CharCode,
+  Nominal, Value), `normalizeRates`/`applyCbrRates`/`setManualRate`,
+  `loadRates`/`saveRates` (ключ `fintech.rates.v1`, отдельно от профиля и
+  бэкапа); `buildTransaction`/`editTransaction`/`normalizeStoredTx` с
+  пересчётом рублей и ошибками `currency`/`fxAmount`/`rate`; CSV из 12 колонок
+  (`…;Теги;Валюта;Сумма в валюте;Курс`), старые 9/7 колонок читаются; экспорт/
+  импорт JSON переносят валюту.
+- UI: выбор валюты в форме операции (`#currencySelect`), сумма в валюте, курс
+  (`#rateInput`), превью «≈ … ₽» (`#fxPreview`), подсказка об источнике курса
+  (`#fxHint`); в списке — «100,00 USD × 81,9726», сумма в рублях; «Данные» →
+  «Курсы валют» (`#ratesDialog`: статус, автообновление, «Обновить из ЦБ РФ»,
+  ручной ввод, список курсов); «Данные» → подпись `#dataRatesSub`.
+- Мосты: exe (C# HttpWebRequest к cbr.ru, windows-1251 → `ratesResult`; в
+  `--selftest` best-effort `nativeRates=ok:N`), APK (Java HttpURLConnection →
+  `window.__finRatesCb`); сайт/PWA — ручной ввод (у cbr.ru нет CORS).
+- Тесты: 173/173 (0.7.1: convertFx, parseRateInput/formatRate, formatForeign,
+  CBR_CURRENCIES, parseCbrRates, normalizeRates/applyCbrRates, setManualRate,
+  loadRates/saveRates, buildTransaction/editTransaction/normalizeStoredTx с
+  валютой, CSV/JSON/профили, уточнения контракта, smoke 0.7.1 со статикой
+  мостов и сторожами гонки запроса курсов).
+- Версия 0.7.1: `CACHE_NAME = 'fintech-v0.7.1'`, `manifest.version = 0.7.1`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0701).
+
+## Версия 0.7.2 (patch; чеки, split-операции и мелочи)
+
+- Модель:
+  - **Split-операции** (расход в рублях, `splits: [{category, subcategory?, amount}]`,
+    2..`MAX_SPLITS=10` частей, сумма частей = `amount`): `parseSplitsInput`/
+    `parseStoredSplits`/`storedSplitsToInput`, `normalizeSplitPart`,
+    `txCategoryParts`; `buildTransaction`/`editTransaction` (ошибки `splits`,
+    `splitAmount`; `splits: []`/`null`/`''` снимает разделение; доход и валюта
+    со `splits` → ошибка `splits`; перевод игнорирует `splits`; категория и
+    подкатегория операции — из первой части, подкатегория верхнего уровня не
+    хранится); `normalizeStoredTx` терпимо чистит битые части (операция
+    остаётся обычной); `categoryBreakdown`, `subcategoryBreakdown`,
+    `budgetStatus`, `periodReport.subcategories`, `listTransactions` (поиск,
+    фильтр тега) считают по частям; экспорт/импорт JSON и профили переносят
+    `splits`; `toCsv` выгружает разделённую операцию отдельными строками по
+    частям (теги — в первой), импорт CSV создаёт обычные операции; шаблоны
+    (частые операции) `splits` не хранят.
+  - **Теги регулярных платежей**: `buildRecurring` (ошибка `tags`, `tags: []`
+    удаляется), `normalizeRecurring`, `editRecurring`, `applyRecurring`
+    переносит `tags` шаблона в созданные операции; `removeRecurring` без
+    изменений; экспорт/импорт JSON и профили хранят теги шаблонов.
+- UI:
+  - Форма операции: чекбокс «Разделить по категориям» (`#splitToggle`),
+    редактор частей (`#splitRows`, `.split-row`: категория/подкатегория/сумма/
+    удалить, `#splitAddBtn`, итог `#splitTotal`); в режиме split скрыты поле
+    суммы, категория, валюта и «В шаблон»; снятие чекбокса подставляет сумму
+    частей в поле суммы; правка split-операции открывает редактор; обычная
+    операция при сохранении снимает прежнее разделение (`splits: []`).
+  - Фото чеков: `#receiptBlock` (`#receiptAddBtn`/`#receiptInput`/
+    `#receiptPreview`/`#receiptRemoveBtn`), сжатие до 1280 px по длинной
+    стороне (JPEG 0.72, canvas), хранение в IndexedDB `fintech-receipts`
+    (store `receipts`, ключ `id` = id операции, `{id, dataUrl, addedAt}`), набор
+    `receiptIds` для пометки «чек» в списке; удаление вместе с операцией/очисткой
+    данных; при недоступном IndexedDB — предупреждение и работа без фото; в
+    JSON-бэкап/CSV не входит.
+  - Список: фильтр «Тег в списке» (`#tagFilter`/`#tagFilterWrap`, скрыт, если
+    тегов нет; значения обновляются из операций), в строке split — категории
+    частей через « + » и суммы частей; пометка «чек».
+  - Регулярные платежи: поле `#recTagsInput` в форме, `#теги` в списке
+    шаблонов.
+  - Стили: `.split-rows/.split-row/.split-cat/.split-sub/.split-amount/.
+    split-del/.split-foot/.split-total`, `.receipt-add/.receipt-preview`,
+    `.list-filters`; на узком экране часть суммы переносится на вторую строку.
+- Тесты: 182/182 (0.7.2: split build/edit/normalize/бэкап/профили/разбивки/
+  бюджеты/отчёт/поиск/CSV; теги регулярных; smoke 0.7.2; валидные
+  `splits`/валюта в `normalizeStoredTx` принимаются и без годной
+  суммы в файле, сумма пересчитывается).
+- Версия 0.7.2: `CACHE_NAME = 'fintech-v0.7.2'`, `manifest.version = 0.7.2`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode` 0702).
+
+## Версия 0.7.3 (patch; автополучение операций)
+
+- **Модель (`model.js`):** `parseBankNotification(raw, opts)` — разбор строки или
+  `{id?, title?, text, pkg?, ts?}` в кандидата `{id, type, amountKopecks,
+  category, date, comment, ts, pkg}`; суммы только с валютой (`₽`, `руб…`,
+  `RUB`, `RUR`, `р.`), суммы после «Баланс/Доступно/Остаток/Лимит/Бонус/Балл/
+  Накоплен/Задолжен/Минимальн/Средств на» пропускаются, если в 28-символьном
+  префиксе после слова-пропуска нет отдельной валютной суммы перед словом
+  операции (`bankAmountSkipped`: «Баланс: 10 000 ₽. Покупка 540 ₽» → 540;
+  «Минимальный платёж 500 ₽» и «Доступно к оплате 500 ₽» → пропуск);
+  направление — по знаку
+  `+`/`-` или по ключевым словам (ближайшее слово перед суммой, иначе самое
+  раннее в тексте; «Перевод от/поступил/получен» — доход, «Перевод» и
+  «Перевод выполнен/с карты» — расход); категория — `suggestCategory` по
+  тексту; комментарий — `title: text` (не дублирует заголовок, до 200 знаков);
+  дата из `ts` (локальная), id из `raw.id` или `bn-<hash>`. Ошибки:
+  `empty`, `no_amount`, `not_operation`, `amount` (> `MAX_AMOUNT_KOPECKS`).
+  `collectBankCandidates(notifications, processed, opts)` — отбрасывает битые
+  и уже обработанные id, дедуплицирует по id; `mergeBankProcessed(processed,
+  ids, cap)` — журнал обработанных id (без дублей, последние
+  `MAX_BANK_PROCESSED = 300`). Ключ журнала — `BANK_PROCESSED_KEY =
+  'fintech.banknotes.v1'` (вне профиля).
+- **Android (`android/`):**
+  - `AndroidManifest.xml`: `INTERNET` (нужен для `fetchRates` в нативной части),
+    `launchMode="singleTask"`, intent-filter `ACTION_SEND` (`text/plain`,
+    `text/csv`, `text/comma-separated-values`, `application/csv`,
+    `application/vnd.ms-excel`) и `ACTION_VIEW` (CSV); сервис
+    `.BankNotificationService` с `BIND_NOTIFICATION_LISTENER_SERVICE`.
+  - `MainActivity.java`: `handleShareIntent` (в `onCreate` и `onNewIntent`) —
+    `EXTRA_STREAM` (файл читается через `ContentResolver`, имя из
+    `OpenableColumns.DISPLAY_NAME`, UTF-8 строго / fallback windows-1251,
+    лимит 2 МБ → `{kind:'file'|'text'|'error', name?, title?, text?, error?}`),
+    `takeShared()` (JSON-строка, очищается после чтения), `notificationsGranted()`
+    (проверка `enabled_notification_listeners`), `openNotificationSettings()`
+    (`ACTION_NOTIFICATION_LISTENER_SETTINGS`), `takeBankNotifications()`
+    (JSON-массив из SharedPreferences). При возврате (`onResume`) и
+    `onNewIntent` Java вызывает `window.__finTechResume()` /
+    `window.__finTechShared()`.
+  - `BankNotificationService.java`: `NotificationListenerService`, по
+    `onNotificationPosted` берёт `EXTRA_TITLE/EXTRA_TEXT/EXTRA_BIG_TEXT`,
+    пропускает свои уведомления, оставляет только банковские (`BANK_PKG_RE` по
+    имени пакета или `BANK_WORD_RE` по тексту; `OP_RE` — ключевые слова
+    операций; `CUR_RE` — валюта) и складывает `{id:'nt-<hash>', title, text,
+    ts, pkg}` в `SharedPreferences` `fintech_bank_notes` (ключ `notes`, до
+    `MAX_NOTES = 100`, дубли по id отбрасываются). В сеть не ходит.
+- **Windows exe (`desktop/Program.cs`):** сообщения моста `chooseImportFolder`
+  (`FolderBrowserDialog` → `importFolderResult {ok, path}`) и `scanImportFolder`
+  (`GetFiles("*.csv")` верхнего уровня; до 30 последних,
+  файл ≤ 2 МБ, суммарно ≤ 4 МБ; UTF-8 строго / fallback windows-1251 →
+  `importFolderScan {ok, folder, files:[{name, size, mtime, text}]}`). Helpers
+  `ScanCsvFolder`, `ReadCsvFileText`; `--selftest` проверяет `hasAutomation` и
+  нативный скан временной папки с CSV (`nativeFolder=ok:1`, best-effort).
+- **UI (`app.js`, `index.html`, `styles.css`):**
+  - «Данные»: пункты `#dataCsvHelpBtn` «Где выгрузить выписку»,
+    `#dataBankNotesBtn` «Уведомления банка» (только Android-мост; подпись —
+    сколько найдено / доступ не включён / новых нет), `#dataImportFolderBtn`
+    «Автоимпорт из папки» (только Windows-мост; выбранная папка/не выбрана).
+  - Диалог `#bankNotesDialog`: статус доступа, «Открыть настройки доступа»,
+    список `#bankNotesList` (чекбокс, иконка/цвет категории, тип · категория ·
+    дата, комментарий, сумма), выбор счёта, «Пропустить все», «Отмена»,
+    «Добавить выбранные (N)». При добавлении `M.addTransaction` (счёт, `now + i`),
+    все показанные id помечаются обработанными; неизвестные уведомления
+    повторно не показываются. Кнопка-бар `#bankNotesBar` над списком операций
+    при наличии кандидатов.
+  - «Поделиться» разбирается в JS: если текст — CSV (`parseCsvTransactions`),
+    открывается `#csvDialog` с подписью `Файл «…»`; иначе
+    `parseBankNotification` → `#bankNotesDialog` с одним кандидатом; ошибка —
+    тост. На стартовом экране payload откладывается до открытия профиля.
+  - Автоимпорт папки: `desktopCall` (таймаут 8 с), `chooseImportFolder`,
+    `scanImportFolder`; новые файлы (по `имя+размер+mtime` в
+    `fintech.importseen.v1` c ключом `папка|имя`) разбираются и открывают
+    `#csvDialog` с подписью `Папка «…»: файлы`; файлы помечаются
+    обработанными только после подтверждения импорта (или если операций нет /
+    все уже есть / файл не распознан). Проверка при запуске, возврате
+    (`visibilitychange`) и в `onAutomationResume`; при открытом другом
+    диалоге — тост. Папка хранится в `fintech.importfolder.v1`.
+  - `#csvHelpDialog` «Где выгрузить выписку»: общий путь и ориентиры по
+    СберБанку, Т-Банку, Альфа-Банку, ВТБ, другим банкам; ссылки-кнопки
+    `#dataCsvHelpBtn` и `#csvHelpBtn`.
+  - CSS: `.bank-notes-bar`, `.bank-notes-list`, `.bank-note-row` (на узкой
+    ширине переносится), `.csv-help-body`.
+- **Тесты:** 188/188 (0.7.3: parseBankNotification — суммы/направления/
+  категории/ошибки/id/дата/интеграция с addTransaction; collectBankCandidates/
+  mergeBankProcessed; CSV из папки/шаринга и BOM; smoke 0.7.3 — разметка,
+  обработчики, Java-манифест/классы, C#-мост, стили; баланс перед
+  покупкой, переполнение суммы, стабильный авто-id без ts).
+- Версия 0.7.3: `CACHE_NAME = 'fintech-v0.7.3'`, `manifest.version = 0.7.3`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 0703`).
+
+## Версия 0.7.4 (patch; валютные счета)
+
+- **Модель (`model.js`):**
+  - Счёт: необязательное поле `currency` (код валюты ЦБ); у рублёвого счёта
+    поле не хранится (канон прежний). `buildAccount` проверяет валюту
+    (`currency` — ошибка для неизвестной), `normalizeAccount` неизвестную
+    валюту молча считает рублями (счёт не теряется), `cloneAccount` /
+    `isDefaultAccount` учитывают валюту. `accountCurrencyOf(acc)` и
+    `accountCurrencyFromList(accounts, id)` — внутренние помощники (нет
+    счёта/поля → RUB).
+  - `accountInUse(data, id)` (экспорт) — счёт используется в операциях
+    (источник/получатель перевода), регулярных платежах или шаблонах.
+    `editAccount`: смена валюты занятого счёта → ошибка `currencyInUse`,
+    у неиспользуемого — можно; `removeAccount` по-прежнему смотрит операции и
+    регулярные (шаблон удаление не блокирует, как в 0.7.0).
+  - Операции (доход/расход): на валютном счёте обязательна валютная тройка
+    `currency` = валюте счёта, `fxAmount`, `rate`; иначе `accountCurrency`.
+    На рублёвом счёте — как раньше (рубли или своя валюта с пересчётом).
+    `buildTransaction` остаётся без счетов; согласование выполняет
+    `validateTxAccounts(base, tx, prev, opts)` (также в `addTransaction` /
+    `editTransaction`; `opts.allowArchived` — для импорта). `normalizeStoredTx`:
+    на валютном счёте операция без валидной тройки своей валюты отбрасывается.
+  - Переводы: `currency`/`fxAmount`/`rate` — валюта и сумма списания
+    счёта-источника (у рублёвого не хранятся), `amount` — рублёвый эквивалент
+    списания. Для получателя другой валюты — `toCurrency` (код, для рублей
+    отсутствует) и `toAmount` (копейки валюты получателя); при одинаковой
+    валюте получателя `toAmount`/`toCurrency` не хранятся. `buildTransaction`
+    проверяет тройку источника, `toCurrency`/`toAmount` (`toAmount` обязателен
+    для не-RUB валюты получателя; `toAmount` в рублях у иностранного
+    источника → рублёвый получатель), согласование с валютами счетов —
+    `validateTxAccounts` (`accountCurrency`, `toCurrency`, `toAmount`).
+    `editTransaction` переносит/меняет валютные и to-поля перевода, при
+    превращении операции в перевод валюта операции не переносится.
+    `normalizeStoredTx` для перевода: у валютного источника — валидная тройка
+    его валюты, у валютного получателя — совпадающие `toCurrency`/`toAmount`,
+    у рублёвого получателя при иностранном источнике без `toAmount` —
+    зачисление равно рублёвому эквиваленту; битые переводы отбрасываются,
+    лишние поля у перевода одной валюты чистятся.
+  - `accountBalances(data, rates?)`: `rates` — нормализованный объект курсов
+    (`{rates:{USD:...}}`) или сырая карта; `balance` — в валюте счёта
+    (`fxAmount`/`toAmount` для валютных, `amount` для рублёвых), `balanceRub`
+    — в рублях по курсу (отрицательные остатки тоже; без курса `null`),
+    `total` — сумма `balanceRub` учитываемых счетов, `complete`/`missingRates`
+    — полнота итога. `freeMoney(data, today, view, rates?)` прокидывает курсы
+    и возвращает `complete`/`missingRates`.
+  - Регулярные платежи (`addRecurring`/`editRecurring` →
+    `validateRecurringAccount`) и шаблоны (`addTemplate`) — только для
+    рублёвых счетов, иначе `accountCurrency`; при нормализации из файла
+    регулярные и шаблоны на валютном счёте отбрасываются.
+  - CSV: шапка `…;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю`
+    (14 колонок; старые файлы из 7/9/12 колонок читаются как рубли).
+    У перевода пишутся тройка списания (если источник валютный) и
+    `toCurrency`/`toAmount` (если валюта получателя другая); импорт передаёт их
+    в `buildTransaction`, проверяет `validateTxAccounts` (архивные счета
+    допустимы) и при несовпадении пропускает строку (`skipped`); ключ
+    дедупликации старых рублёвых переводов прежний, у валютных — с
+    валютными полями. JSON-бэкап переносит валюту счетов и `toAmount`/
+    `toCurrency` переводов.
+- **UI (`app.js`, `index.html`, `styles.css`):**
+  - Диалог счёта: `#accountCurrencySelect` (все валюты ЦБ, RUB по умолчанию),
+    `#accountInitialLabel` «Начальный остаток, <₽/код>», `#accountCurrencyHint`;
+    у счёта с записями селект валюты заблокирован с подсказкой
+    архивировать/создать новый. Ошибки `currency`/`currencyInUse`.
+  - Карточки и список счетов: остаток в валюте счёта (`M.formatForeign`),
+    код валюты, в списке — рублёвый эквивалент; «Всего на счетах» — по курсам
+    `getRates()` с припиской «нет курса: …» и классом `is-incomplete`; селекты
+    счетов показывают код валюты; в фильтре и CSV — тоже.
+  - Форма операции: на валютном счёте `#currencySelect` заблокирован и
+    показывает валюту счёта (`#currencyLockNote`), сумма и курс — в валюте
+    счёта, кнопка «В шаблон» скрыта; у рублёвого счёта — как раньше.
+  - Форма перевода: сумма списания — в валюте счёта-источника, для валютного
+    источника показывается курс и «≈ ₽»; для перевода между разными валютами —
+    блок `#toAmountBlock` (`#toAmountInput`, `#toAmountLabel`, `#toAmountCur`,
+    `#toAmountHint`), сумма зачисления подставляется по сохранённому курсу
+    (`suggestTransferToAmount`/`convertRubToFx`), пока пользователь её не
+    поправил; смена счетов/валюты источника перерисовывает блоки.
+  - Список операций: у перевода с валютного счёта сумма — в валюте источника,
+    в подписи «зачислено …» для другой валюты получателя; удаление/подсказки
+    показывают суммы в валюте; свободные деньги — по курсам.
+- **Тесты:** 195/195 (0.7.4: счета с валютой/нормализация/использование;
+  операции на валютном счёте и хранилище; остатки, итог по курсу,
+  `complete`/`missingRates`, свободные деньги; переводы одной валюты и
+  кросс-курс, правка, хранилище, JSON; CSV/импорт кросс-валютных переводов и
+  старые файлы; регулярные/шаблоны; smoke 0.7.4 — разметка, обработчики,
+  стили, README/DEVELOPMENT и версии).
+- Версия 0.7.4: `CACHE_NAME = 'fintech-v0.7.4'`, `manifest.version = 0.7.4`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 0704`).
+
+## Версия 0.7.5 (patch; уведомления банка и авто-курс)
+
+- **Курсы (`app.js`):** `ratesAutoEnabled()` — автообновление курсов ЦБ при
+  открытии и возврате включено по умолчанию: отсутствие `fintech.rates.auto`
+  означает «включено», выключается только явным `'0'`. Подписи в
+  README/DEVELOPMENT обновлены.
+- **Уведомления банка (`BankNotificationService.java`):**
+  - `onListenerConnected()` записывает `KEY_CONNECTED_AT` и обходит уже висящие
+    в шторке уведомления через `getActiveNotifications()` (тот же `handle`);
+    `onListenerDisconnected()` просит `requestRebind` (API 24+).
+  - Текст извлекается из `EXTRA_TEXT`/`EXTRA_BIG_TEXT`/`EXTRA_TEXT_LINES`/
+    `EXTRA_SUB_TEXT` (до 500 символов).
+  - Фильтр: только ключевые слова операции (`OP_RE` расширен: «потрат/трат/
+    операц/получен/пришл» и др.) и валюта `CUR_RE`; список банковских пакетов
+    больше не ограничивает (итоговый разбор — в `parseBankNotification`). Свои
+    уведомления пропускаются, дубли по id отбрасываются.
+  - Счётчики в `fintech_bank_notes`: `connectedAt`, `lastPostAt`, `lastSaveAt`,
+    `seen`, `matched`, `saved`.
+- **Модель (`model.js`):** `BANK_EXPENSE_RE` дополнен `потрат[а-яё]*`,
+  `потрач[а-яё]*` и `трат[а-яё]*` («Вы потратили 549 ₽», «Потрачено 549 ₽»,
+  «Трата 549 ₽» → расход).
+- **Android (`MainActivity.java`):** мост `bankNotificationsInfo()` (JSON:
+  `granted`, `connectedAt`, `lastPostAt`, `lastSaveAt`, `seen`, `matched`,
+  `saved`, `notes`) и `openAppSettings()`
+  (`ACTION_APPLICATION_DETAILS_SETTINGS`).
+- **UI (`app.js`, `index.html`):** кнопка «Настройки приложения»
+  (`#bankNotesAppSettingsBtn`, показывается при отсутствии доступа) открывает
+  страницу приложения в системных настройках, где на Android 13+ для APK не из
+  магазина включается «Разрешить ограниченные настройки» (⋮ → «Разрешить
+  ограниченные настройки», на Xiaomi — «Разрешить запрещённые настройки»).
+  Подсказка в статусе/пустом состоянии различает: нет доступа, служба не
+  подключилась (`connectedAt == 0`), служба подключена, но подходящих
+  уведомлений не было (`saved == 0`). После возврата из настроек и при
+  обновлении списка открытый диалог перерисовывается. Тексты о приватности
+  уточнены: только уведомления с признаками операции и суммой в рублях.
+- **Доки (`README.md`, `DEVELOPMENT.md`):** раздел уведомлений — ограниченные
+  настройки Android 13+, сканирование активных уведомлений, диагностика;
+  авто-курс по умолчанию.
+- **Тесты:** 197/197 (0.7.5: «потратил/трата» в `parseBankNotification`;
+  smoke 0.7.5 — разметка, обработчики, Java-мосты/служба, модель, доки,
+  версии).
+- Версия 0.7.5: `CACHE_NAME = 'fintech-v0.7.5'`, `manifest.version = 0.7.5`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 705`).
+
+## Бэклог после 0.7.5 (не блокирует релиз)
+
+- Автополучение операций: импорт Excel `.xlsx` и PDF-выписок; авто-добавление
+  без подтверждения (сейчас только через экран проверки); распознавание
+  уведомлений конкретных банков по шаблонам; iOS; настройка списка банковских
+  приложений вручную; удаление записей уведомлений из SharedPreferences.
+
+- Сверка баланса (корректировка на сумму), кредитные лимиты/овердрафт, группы
+  счетов, переводы в регулярных платежах.
+- Планы: календарь по датам, привязка к счёту, отметка «выполнено»/создание
+  операции из плана, учёт плана в «свободных деньгах».
+- Валюты (0.7.x, по решению): смена базовой валюты, автообновление курсов в
+  браузере (CORS-источник как опция), переводы валютных счетов в регулярных
+  платежах/шаблонах.
+- Долги и кредиты (0.7.x/0.8.0 — не спешить с номером): долги/займы,
+  напоминания, автозачёт.
+- Реальный запуск `FinTech.exe` и APK на устройствах, нативные диалоги
+  сохранения/выбора файла, установка PWA, iOS/Safari/Firefox, FSA-авто-бэкап.
+- Облачный синк между устройствами (Supabase) — нужен проект/ключи.
+- Большие объёмы и лимит 240 месяцев; отдельный критик на другой модели;
+  расширение автотестов.

@@ -1,0 +1,20 @@
+# собранные файлы
+dist/
+
+# зависимости
+node_modules/
+
+# редакторы и IDE
+.vscode/
+.idea/
+*.swp
+
+# локальные заметки для агента — не публикуем
+AGENTS.md
+HANDOFF.md
+
+# служебный мусор Windows и macOS
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log

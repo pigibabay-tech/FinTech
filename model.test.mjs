@@ -1,0 +1,6541 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import F from './model.js';
+
+// ---------- вспомогательные ----------
+
+function tx(id, type, amount, date, category, comment = '', createdAt = 1000) {
+  return { id, type, amount, category, date, comment, createdAt };
+}
+
+const SAMPLE = {
+  version: 1,
+  transactions: [
+    tx('a', 'income', 12000000, '2026-12-01', 'Зарплата', 'Оклад', 5),
+    tx('b', 'expense', 220000, '2026-12-05', 'Продукты', 'Магазин', 4),
+    tx('c', 'expense', 45000, '2026-12-06', 'Транспорт', 'Метро', 3),
+    tx('d', 'expense', 180000, '2026-11-30', 'Кафе и рестораны', 'Ужин', 2),
+    tx('e', 'income', 1400000, '2026-12-24', 'Фриланс', 'Проект', 1),
+    tx('f', 'expense', 320000, '2026-12-24', 'Связь', 'Тариф', 6),
+    tx('g', 'expense', 50000, '2027-01-02', 'Продукты', 'Новый год', 7),
+    tx('h', 'income', 999, '2025-12-31', 'Проценты', '', 8)
+  ]
+};
+
+function makeStorage(initial = {}) {
+  const map = { ...initial };
+  return {
+    _map: map,
+    getItem(k) {
+      return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null;
+    },
+    setItem(k, v) {
+      map[k] = String(v);
+    },
+    removeItem(k) {
+      delete map[k];
+    }
+  };
+}
+
+// ---------- деньги ----------
+
+test('parseAmountToKopecks: корректные строки и числа', () => {
+  assert.equal(F.parseAmountToKopecks('100'), 10000);
+  assert.equal(F.parseAmountToKopecks('100,5'), 10050);
+  assert.equal(F.parseAmountToKopecks('100.50'), 10050);
+  assert.equal(F.parseAmountToKopecks('1 234,56'), 123456);
+  assert.equal(F.parseAmountToKopecks('1\u00A0234,05'), 123405);
+  assert.equal(F.parseAmountToKopecks('1\u202F234,05'), 123405);
+  assert.equal(F.parseAmountToKopecks(' 0,01 '), 1);
+  assert.equal(F.parseAmountToKopecks('0012,3'), 1230);
+  assert.equal(F.parseAmountToKopecks('1 000'), 100000);
+  assert.equal(F.parseAmountToKopecks('10000000000'), 1000000000000);
+  assert.equal(F.parseAmountToKopecks(12.5), 1250);
+  assert.equal(F.parseAmountToKopecks(0.01), 1);
+  assert.equal(F.parseAmountToKopecks(1e3), 100000);
+});
+
+test('parseAmountToKopecks: невалидные значения → null', () => {
+  for (const bad of ['', ' ', '0', '0,00', '-5', '+100', 'abc', '12,345', '1,2,3', '12 34',
+    '1234 567', '12.', '12,', '.5', '1e3', '10000000000,01']) {
+    assert.equal(F.parseAmountToKopecks(bad), null, `строка ${JSON.stringify(bad)}`);
+  }
+  for (const bad of [0, -1, NaN, Infinity, -Infinity, null, undefined, {}, []]) {
+    assert.equal(F.parseAmountToKopecks(bad), null, `значение ${String(bad)}`);
+  }
+});
+
+test('formatKopecks: целые копейки → рубли', () => {
+  assert.equal(F.formatKopecks(0), '0,00 ₽');
+  assert.equal(F.formatKopecks(5), '0,05 ₽');
+  assert.equal(F.formatKopecks(100), '1,00 ₽');
+  assert.equal(F.formatKopecks(10050), '100,50 ₽');
+  assert.equal(F.formatKopecks(123456), '1 234,56 ₽');
+  assert.equal(F.formatKopecks(123456789), '1 234 567,89 ₽');
+  assert.equal(F.formatKopecks(-10050), '-100,50 ₽');
+  assert.equal(F.formatKopecks(NaN), '0,00 ₽');
+});
+
+// ---------- даты и периоды ----------
+
+test('isValidDateStr: реальные даты и отсев мусора', () => {
+  assert.equal(F.isValidDateStr('2024-02-29'), true);
+  assert.equal(F.isValidDateStr('2026-12-27'), true);
+  assert.equal(F.isValidDateStr('2025-02-29'), false);
+  assert.equal(F.isValidDateStr('2026-02-30'), false);
+  assert.equal(F.isValidDateStr('2026-13-01'), false);
+  assert.equal(F.isValidDateStr('2026-00-10'), false);
+  assert.equal(F.isValidDateStr('2026-1-01'), false);
+  assert.equal(F.isValidDateStr('2026-01-01T00:00:00'), false);
+  assert.equal(F.isValidDateStr(''), false);
+  assert.equal(F.isValidDateStr(null), false);
+});
+
+test('todayStr: локальная дата без уезда в UTC', () => {
+  assert.equal(F.todayStr(new Date(2026, 11, 27, 23, 59)), '2026-12-27');
+  assert.equal(F.todayStr(new Date(2026, 11, 31, 0, 0)), '2026-12-31');
+  assert.equal(F.todayStr(new Date(2027, 0, 1, 0, 30)), '2027-01-01');
+});
+
+test('getPeriod: день, неделя, месяц, год', () => {
+  const day = F.getPeriod({ mode: 'day', anchor: '2026-12-27' });
+  assert.deepEqual(day, {
+    mode: 'day', anchor: '2026-12-27', start: '2026-12-27', end: '2026-12-27',
+    days: 1, label: 'Статистика за 27 декабря 2026', hint: 'за день'
+  });
+
+  const week = F.getPeriod({ mode: 'week', anchor: '2026-12-27' }); // воскресенье
+  assert.equal(week.start, '2026-12-21');
+  assert.equal(week.end, '2026-12-27');
+  assert.equal(week.days, 7);
+  assert.equal(week.label, 'Статистика за 21–27 декабря 2026');
+
+  const weekCrossYear = F.getPeriod({ mode: 'week', anchor: '2026-12-30' });
+  assert.equal(weekCrossYear.start, '2026-12-28');
+  assert.equal(weekCrossYear.end, '2027-01-03');
+  assert.equal(weekCrossYear.label, 'Статистика за 28 декабря 2026 — 3 января 2027');
+
+  const weekCrossMonth = F.getPeriod({ mode: 'week', anchor: '2026-11-30' });
+  assert.equal(weekCrossMonth.start, '2026-11-30');
+  assert.equal(weekCrossMonth.end, '2026-12-06');
+  assert.equal(weekCrossMonth.label, 'Статистика за 30 ноября — 6 декабря 2026');
+
+  const febLeap = F.getPeriod({ mode: 'month', anchor: '2024-02-10' });
+  assert.equal(febLeap.start, '2024-02-01');
+  assert.equal(febLeap.end, '2024-02-29');
+  assert.equal(febLeap.days, 29);
+  assert.equal(febLeap.label, 'Статистика за февраль 2024');
+  assert.equal(febLeap.hint, 'за месяц');
+
+  const dec = F.getPeriod({ mode: 'month', anchor: '2026-12-15' });
+  assert.equal(dec.days, 31);
+  assert.equal(dec.end, '2026-12-31');
+
+  const year = F.getPeriod({ mode: 'year', anchor: '2026-07-04' });
+  assert.equal(year.start, '2026-01-01');
+  assert.equal(year.end, '2026-12-31');
+  assert.equal(year.days, 365);
+  assert.equal(year.label, 'Статистика за 2026 год');
+  assert.equal(year.hint, 'за год');
+
+  assert.equal(F.getPeriod(null), null);
+  assert.equal(F.getPeriod({ mode: 'day', anchor: '2026-02-30' }), null);
+  assert.equal(F.getPeriod({ mode: 'decade', anchor: '2026-12-27' }), null);
+});
+
+test('shiftAnchor: шаги и переходы через границы', () => {
+  const v = (mode, anchor) => ({ mode, anchor });
+  assert.equal(F.shiftAnchor(v('day', '2026-12-31'), 1), '2027-01-01');
+  assert.equal(F.shiftAnchor(v('day', '2026-12-31'), -1), '2026-12-30');
+
+  assert.equal(F.shiftAnchor(v('week', '2026-12-27'), 1), '2027-01-03');
+  assert.equal(F.shiftAnchor(v('week', '2026-12-27'), -1), '2026-12-20');
+
+  assert.equal(F.shiftAnchor(v('month', '2026-01-31'), 1), '2026-02-28');
+  assert.equal(F.shiftAnchor(v('month', '2024-01-31'), 1), '2024-02-29');
+  assert.equal(F.shiftAnchor(v('month', '2026-03-31'), -1), '2026-02-28');
+  assert.equal(F.shiftAnchor(v('month', '2026-12-15'), 1), '2027-01-15');
+  assert.equal(F.shiftAnchor(v('month', '2026-01-15'), -1), '2025-12-15');
+
+  assert.equal(F.shiftAnchor(v('year', '2024-02-29'), 1), '2025-02-28');
+  assert.equal(F.shiftAnchor(v('year', '2026-12-31'), -1), '2025-12-31');
+});
+
+test('canGoForward: вперёд только из полностью прошедших периодов', () => {
+  const today = '2026-12-27';
+  const v = (mode, anchor) => ({ mode, anchor });
+  assert.equal(F.canGoForward(v('day', '2026-12-26'), today), true);
+  assert.equal(F.canGoForward(v('day', '2026-12-27'), today), false);
+  assert.equal(F.canGoForward(v('day', '2026-12-28'), today), false);
+
+  assert.equal(F.canGoForward(v('week', '2026-12-20'), today), true); // 14–20 дек
+  assert.equal(F.canGoForward(v('week', '2026-12-27'), today), false); // 21–27 дек
+  assert.equal(F.canGoForward(v('week', '2026-12-21'), today), false);
+
+  assert.equal(F.canGoForward(v('month', '2026-11-15'), today), true);
+  assert.equal(F.canGoForward(v('month', '2026-12-15'), today), false);
+  assert.equal(F.canGoForward(v('month', '2027-01-15'), today), false);
+
+  assert.equal(F.canGoForward(v('year', '2025-06-01'), today), true);
+  assert.equal(F.canGoForward(v('year', '2026-06-01'), today), false);
+});
+
+// ---------- создание / изменение ----------
+
+test('buildTransaction: собирает и чистит поля', () => {
+  const r = F.buildTransaction(
+    { type: 'expense', amount: '250,50', category: '  Продукты ', date: '2026-12-27', comment: '  Магазин ' },
+    { now: 1700000000000, id: 't1' }
+  );
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.tx, {
+    id: 't1', type: 'expense', amount: 25050, category: 'Продукты',
+    date: '2026-12-27', comment: 'Магазин', createdAt: 1700000000000
+  });
+});
+
+test('buildTransaction: валидация полей и коды ошибок', () => {
+  const base = { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-27' };
+  const err = (patch) => {
+    const r = F.buildTransaction({ ...base, ...patch }, { now: 1, id: 'x' });
+    assert.equal(r.ok, false);
+    return r.error;
+  };
+  assert.equal(err({ type: 'gift' }), 'type');
+  assert.equal(F.buildTransaction(null).error, 'type');
+  assert.equal(err({ amount: '0' }), 'amount');
+  assert.equal(err({ amount: 'abc' }), 'amount');
+  assert.equal(err({ amount: '12,345' }), 'amount');
+  assert.equal(err({ amount: undefined }), 'amount');
+  assert.equal(err({ date: '2026-02-30' }), 'date');
+  assert.equal(err({ date: '' }), 'date');
+  assert.equal(err({ category: '   ' }), 'category');
+  assert.equal(err({ category: 'x'.repeat(61) }), 'category');
+  assert.equal(err({ comment: 'x'.repeat(201) }), 'comment');
+
+  const longOk = F.buildTransaction({ ...base, comment: 'x'.repeat(200) }, { now: 1, id: 'x' });
+  assert.equal(longOk.ok, true);
+  assert.equal(longOk.tx.comment.length, 200);
+
+  const noComment = F.buildTransaction(base, { now: 5, id: 'x' });
+  assert.equal(noComment.tx.comment, '');
+  assert.equal(noComment.tx.createdAt, 5);
+});
+
+test('buildTransaction: amountKopecks и генерация id', () => {
+  const base = { type: 'income', category: 'Зарплата', date: '2026-12-01' };
+  const k = F.buildTransaction({ ...base, amountKopecks: 12345 }, { now: 7 });
+  assert.equal(k.ok, true);
+  assert.equal(k.tx.amount, 12345);
+  assert.equal(k.tx.createdAt, 7);
+  assert.equal(typeof k.tx.id, 'string');
+  assert.ok(k.tx.id.length > 0);
+
+  const k2 = F.buildTransaction({ ...base, amountKopecks: 12345 }, { now: 7 });
+  assert.notEqual(k2.tx.id, k.tx.id);
+
+  for (const bad of [12.5, 0, -5, F.MAX_AMOUNT_KOPECKS + 1, NaN]) {
+    assert.equal(F.buildTransaction({ ...base, amountKopecks: bad }, { now: 1 }).error, 'amount');
+  }
+});
+
+test('addTransaction / editTransaction / removeTransaction: иммутабельность и ошибки', () => {
+  const empty = F.emptyData();
+  let r = F.addTransaction(empty, { type: 'expense', amount: '250', category: 'Продукты', date: '2026-12-27' }, { now: 10, id: 't1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.transactions.length, 1);
+  assert.equal(empty.transactions.length, 0); // исходный объект не изменён
+
+  const added = r.data;
+
+  r = F.editTransaction(added, 't1', { amount: '100', category: 'Транспорт', comment: 'Метро' }, { now: 20 });
+  assert.equal(r.ok, true);
+  assert.equal(r.tx.id, 't1');
+  assert.equal(r.tx.createdAt, 10); // время создания сохранено
+  assert.equal(r.tx.amount, 10000);
+  assert.equal(r.tx.category, 'Транспорт');
+  assert.equal(r.tx.comment, 'Метро');
+  assert.equal(r.tx.date, '2026-12-27');
+  assert.equal(added.transactions[0].amount, 25000); // старые данные не тронуты
+
+  r = F.editTransaction(r.data, 't1', { type: 'income' });
+  assert.equal(r.ok, true);
+  assert.equal(r.tx.type, 'income');
+  assert.equal(r.tx.amount, 10000); // сумма сохранилась без patch.amount
+
+  const used = r.data;
+  assert.equal(F.editTransaction(used, 'nope', { comment: 'x' }).error, 'not_found');
+  assert.equal(F.editTransaction(used, 't1', { amount: '0' }).error, 'amount');
+  assert.equal(F.editTransaction(used, 't1', { date: 'bad' }).error, 'date');
+
+  const removed = F.removeTransaction(used, 't1');
+  assert.equal(removed.ok, true);
+  assert.equal(removed.data.transactions.length, 0);
+  assert.equal(used.transactions.length, 1);
+  assert.equal(F.removeTransaction(used, 'nope').error, 'not_found');
+  assert.equal(F.addTransaction(empty, { type: 'expense', amount: '0', category: 'Продукты', date: '2026-12-27' }).error, 'amount');
+});
+
+// ---------- нормализация и миграция старого формата ----------
+
+test('normalizeData: новый формат, отсев битых и дублей', () => {
+  const raw = {
+    version: 1,
+    transactions: [
+      tx('a', 'income', 100, '2026-01-02', 'Зарплата', 'x', 5),
+      { id: 'b', type: 'bad', amount: 100, category: 'Зарплата', date: '2026-01-02', createdAt: 5 },
+      tx('a', 'expense', 500, '2026-01-03', 'Продукты', 'дубль', 6),
+      { id: 'c', type: 'expense', amount: 10.5, category: 'Продукты', date: '2026-01-02', createdAt: 5 },
+      { id: 'd', type: 'expense', amount: 0, category: 'Продукты', date: '2026-01-02', createdAt: 5 },
+      { id: 'e', type: 'expense', amount: 200, category: '', date: '2026-01-02', createdAt: 5 },
+      { id: 'f', type: 'expense', amount: 300, category: 'Продукты', date: 'плохая', createdAt: 5 }
+    ]
+  };
+  const data = F.normalizeData(raw);
+  assert.equal(data.version, 1);
+  assert.deepEqual(data.transactions.map((t) => t.id), ['a', 'e']);
+  assert.equal(data.transactions[0].amount, 100); // копейки как есть
+  assert.equal(data.transactions[1].category, 'Другое'); // пустая категория
+  assert.equal(data.transactions[1].createdAt, 5);
+});
+
+test('normalizeData: старый массив (рубли → копейки), дата из ts, категория по умолчанию', () => {
+  const ts = new Date(2026, 0, 15, 12, 0, 0, 0).getTime();
+  const legacy = [
+    { id: 'old1', ts, type: 'expense', amount: 1234.56, category: 'Продукты', comment: 'x' },
+    { id: 'old2', type: 'income', amount: 100, date: '2026-01-01', category: '' },
+    { id: 'old2', type: 'income', amount: 100, date: '2026-01-01', category: 'Зарплата' }, // дубль id
+    { id: 'bad', type: 'transfer', amount: 10, date: '2026-01-01', category: 'X' },
+    { id: 'neg', type: 'expense', amount: -5, date: '2026-01-01', category: 'X' }
+  ];
+  const data = F.normalizeData(legacy);
+  assert.equal(data.transactions.length, 2);
+
+  const [a, b] = data.transactions;
+  assert.deepEqual(a, {
+    id: 'old1', type: 'expense', amount: 123456, category: 'Продукты',
+    date: '2026-01-15', comment: 'x', createdAt: ts
+  });
+  assert.deepEqual(b, {
+    id: 'old2', type: 'income', amount: 10000, category: 'Другое',
+    date: '2026-01-01', comment: '', createdAt: F.parseDateStr('2026-01-01').getTime()
+  });
+  assert.equal(b.createdAt, new Date(2026, 0, 1, 12, 0, 0, 0).getTime());
+});
+
+test('normalizeData: непонятный вход → пустые данные', () => {
+  for (const junk of [null, undefined, 'строка', 42, {}, { foo: [] }]) {
+    assert.deepEqual(F.normalizeData(junk), { version: 1, transactions: [], recurring: [] });
+  }
+});
+
+// ---------- запросы и расчёты ----------
+
+test('listTransactions: период, тип, поиск, сортировка', () => {
+  const view = { mode: 'month', anchor: '2026-12-15' };
+  const dec = F.listTransactions(SAMPLE, { view });
+  assert.deepEqual(dec.map((t) => t.id), ['f', 'e', 'c', 'b', 'a']); // новые сначала; f/e за 24-е, f позже создана
+
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, type: 'expense' }).map((t) => t.id), ['f', 'c', 'b']);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, type: 'income' }).map((t) => t.id), ['e', 'a']);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, query: 'магаз' }).map((t) => t.id), ['b']);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, query: 'ПРОЕКТ' }).map((t) => t.id), ['e']);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, query: 'связь' }).map((t) => t.id), ['f']);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, type: 'income', query: 'магаз' }), []);
+  // Поиск — подстрока в категории ИЛИ в комментарии, поля не склеиваются
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, query: 'продукты' }).map((t) => t.id), ['b']);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, query: 'продукты магаз' }), []);
+  assert.deepEqual(F.listTransactions(SAMPLE, { view, query: 'продукты м' }), []);
+
+  const weekCross = F.listTransactions(SAMPLE, { view: { mode: 'week', anchor: '2026-12-31' } });
+  assert.deepEqual(weekCross.map((t) => t.id), ['g']);
+  const year25 = F.listTransactions(SAMPLE, { view: { mode: 'year', anchor: '2025-05-05' } });
+  assert.deepEqual(year25.map((t) => t.id), ['h']);
+  const all = F.listTransactions(SAMPLE, {});
+  assert.equal(all.length, 8);
+  assert.equal(all[0].id, 'g'); // 2027-01-02 — самая новая
+});
+
+test('computeKpis: целые копейки без плавающих ошибок', () => {
+  const dec = F.listTransactions(SAMPLE, { view: { mode: 'month', anchor: '2026-12-15' } });
+  assert.deepEqual(F.computeKpis(dec), {
+    income: 13400000, expense: 585000, balance: 12815000, count: 5
+  });
+  assert.deepEqual(F.computeKpis([]), { income: 0, expense: 0, balance: 0, count: 0 });
+  assert.deepEqual(
+    F.computeKpis([tx('x', 'income', 1, '2026-01-01', 'A'), tx('y', 'expense', 2, '2026-01-01', 'B')]),
+    { income: 1, expense: 2, balance: -1, count: 2 }
+  );
+});
+
+test('categoryBreakdown: доли по категориям, по убыванию', () => {
+  const dec = F.listTransactions(SAMPLE, { view: { mode: 'month', anchor: '2026-12-15' } });
+  const parts = F.categoryBreakdown(dec, 'expense');
+  assert.deepEqual(parts.map((p) => [p.category, p.amount]), [
+    ['Связь', 320000], ['Продукты', 220000], ['Транспорт', 45000]
+  ]);
+  assert.ok(Math.abs(parts[0].share - 320000 / 585000) < 1e-12);
+  assert.ok(Math.abs(parts.reduce((s, p) => s + p.share, 0) - 1) < 1e-12);
+  assert.deepEqual(F.categoryBreakdown([], 'expense'), []);
+
+  const inc = F.categoryBreakdown(dec, 'income');
+  assert.deepEqual(inc.map((p) => [p.category, p.amount]), [['Зарплата', 12000000], ['Фриланс', 1400000]]);
+});
+
+test('daysElapsed и averageDailySpend', () => {
+  const month = { mode: 'month', anchor: '2026-12-15' };
+  assert.equal(F.daysElapsed(month, '2026-11-01'), 0);
+  assert.equal(F.daysElapsed(month, '2026-12-01'), 1);
+  assert.equal(F.daysElapsed(month, '2026-12-10'), 10);
+  assert.equal(F.daysElapsed(month, '2026-12-31'), 31);
+  assert.equal(F.daysElapsed(month, '2027-02-01'), 31);
+
+  const week = { mode: 'week', anchor: '2026-12-27' }; // 21–27 дек
+  assert.equal(F.daysElapsed(week, '2026-12-20'), 0);
+  assert.equal(F.daysElapsed(week, '2026-12-21'), 1);
+  assert.equal(F.daysElapsed(week, '2026-12-24'), 4);
+  assert.equal(F.daysElapsed(week, '2026-12-27'), 7);
+  assert.equal(F.daysElapsed(week, '2026-12-28'), 7);
+
+  const dec = F.listTransactions(SAMPLE, { view: month });
+  assert.equal(F.averageDailySpend(dec, month, '2026-12-10'), 58500); // 585000 / 10
+  assert.equal(F.averageDailySpend(dec, month, '2027-02-01'), Math.round(585000 / 31));
+
+  const nov = { mode: 'month', anchor: '2026-11-15' };
+  const novTx = F.listTransactions(SAMPLE, { view: nov });
+  assert.equal(F.averageDailySpend(novTx, nov, '2026-12-27'), 6000); // 180000 / 30
+  assert.equal(F.averageDailySpend(novTx, nov, '2026-10-01'), 0); // период ещё не начался
+});
+
+test('seriesData: неделя, месяц, год, день', () => {
+  assert.equal(F.seriesData(SAMPLE, { mode: 'day', anchor: '2026-12-24' }), null);
+
+  const week = F.seriesData(SAMPLE, { mode: 'week', anchor: '2026-12-27' });
+  assert.deepEqual(week.labels, ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']);
+  assert.equal(week.income.length, 7);
+  assert.equal(week.expense.length, 7);
+  assert.equal(week.income[3], 1400000); // четверг 24-е — фриланс
+  assert.equal(week.expense[3], 320000); // четверг 24-е — связь
+  assert.equal(week.expense.reduce((a, b) => a + b, 0), 320000);
+
+  const weekCross = F.seriesData(SAMPLE, { mode: 'week', anchor: '2026-12-31' }); // 28 дек – 3 янв
+  assert.equal(weekCross.expense[5], 50000); // суббота 2 января
+
+  const feb = F.seriesData(SAMPLE, { mode: 'month', anchor: '2024-02-10' });
+  assert.equal(feb.labels.length, 29);
+  assert.equal(feb.labels[0], '1');
+  assert.equal(feb.labels[28], '29');
+
+  const dec = F.seriesData(SAMPLE, { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(dec.labels.length, 31);
+  assert.equal(dec.income[0], 12000000); // 1 декабря
+  assert.equal(dec.expense[4], 220000); // 5 декабря
+  assert.equal(dec.income[23], 1400000); // 24 декабря
+  assert.equal(dec.expense[23], 320000);
+  assert.equal(dec.expense[5], 45000); // 6 декабря
+
+  const y26 = F.seriesData(SAMPLE, { mode: 'year', anchor: '2026-06-01' });
+  assert.deepEqual(y26.labels, ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']);
+  assert.equal(y26.income[11], 13400000); // декабрь 2026: зарплата + фриланс
+  assert.equal(y26.expense[10], 180000); // ноябрь
+  assert.equal(y26.expense[11], 585000); // декабрь
+  assert.equal(y26.income.reduce((a, b) => a + b, 0), 13400000); // 2025 и 2027 не попали
+
+  const y25 = F.seriesData(SAMPLE, { mode: 'year', anchor: '2025-06-01' });
+  assert.equal(y25.income[11], 999);
+});
+
+// ---------- экспорт / импорт / хранилище ----------
+
+test('exportData / importData: круговая совместимость', () => {
+  const now = 1700000000000;
+  const exp = F.exportData(SAMPLE, now);
+  assert.equal(exp.app, 'fintech');
+  assert.equal(exp.version, 1);
+  assert.equal(exp.exportedAt, '2023-11-14T22:13:20.000Z');
+  assert.equal(exp.transactions.length, 8);
+
+  const back = F.importData(JSON.stringify(exp));
+  assert.equal(back.ok, true);
+  assert.equal(back.imported, 8);
+  assert.equal(back.skipped, 0);
+  assert.deepEqual(back.data, F.normalizeData(SAMPLE));
+});
+
+test('importData: старый массив, частично битый файл, ошибки', () => {
+  const legacy = F.importData('[{"id":"o1","type":"income","amount":100.5,"date":"2026-01-01","category":"Зарплата"}]');
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.imported, 1);
+  assert.equal(legacy.data.transactions[0].amount, 10050);
+  assert.equal(legacy.data.transactions[0].comment, '');
+
+  const mixed = F.importData({
+    app: 'fintech', version: 1,
+    transactions: [tx('ok', 'expense', 100, '2026-01-01', 'Продукты'), { id: 'bad' }]
+  });
+  assert.equal(mixed.ok, true);
+  assert.equal(mixed.imported, 1);
+  assert.equal(mixed.skipped, 1);
+
+  assert.deepEqual(F.importData('не json'), { ok: false, error: 'json' });
+  assert.deepEqual(F.importData('{}'), { ok: false, error: 'format' });
+  assert.deepEqual(F.importData({ foo: 1 }), { ok: false, error: 'format' });
+  assert.deepEqual(F.importData({ app: 'other', transactions: [] }), { ok: false, error: 'format' });
+  assert.deepEqual(F.importData(null), { ok: false, error: 'format' });
+});
+
+test('loadData / saveData / clearData: новое хранилище, миграция, сбои', () => {
+  // пусто
+  let st = makeStorage();
+  let loaded = F.loadData(st);
+  assert.deepEqual(loaded.data, { version: 1, transactions: [], recurring: [] });
+  assert.equal(loaded.migrated, false);
+
+  // сохранение и чтение
+  const data = F.normalizeData(SAMPLE);
+  assert.equal(F.saveData(st, data), true);
+  assert.ok(st._map[F.STORAGE_KEY]);
+  loaded = F.loadData(st);
+  assert.deepEqual(loaded.data, data);
+  assert.equal(loaded.migrated, false);
+
+  // миграция старого ключа
+  const ts = new Date(2026, 0, 15, 12).getTime();
+  st = makeStorage({
+    [F.LEGACY_STORAGE_KEY]: JSON.stringify([
+      { id: 'old', ts, type: 'expense', amount: 25.5, category: 'Продукты', date: '2026-01-15' }
+    ])
+  });
+  loaded = F.loadData(st);
+  assert.equal(loaded.migrated, true);
+  assert.equal(loaded.data.transactions.length, 1);
+  assert.equal(loaded.data.transactions[0].amount, 2550);
+
+  // битый новый ключ + живой старый → спасаем старое
+  st = makeStorage({
+    [F.STORAGE_KEY]: '{битый json',
+    [F.LEGACY_STORAGE_KEY]: JSON.stringify([{ id: 'o', type: 'income', amount: 10, date: '2026-01-01', category: 'Зарплата' }])
+  });
+  loaded = F.loadData(st);
+  assert.equal(loaded.migrated, true);
+  assert.equal(loaded.data.transactions.length, 1);
+
+  // битый новый ключ без старого → пусто, без падения
+  st = makeStorage({ [F.STORAGE_KEY]: 'не json' });
+  loaded = F.loadData(st);
+  assert.deepEqual(loaded.data, { version: 1, transactions: [], recurring: [] });
+  assert.equal(loaded.migrated, false);
+
+  // очистка обоих ключей
+  st = makeStorage({ [F.STORAGE_KEY]: '[]', [F.LEGACY_STORAGE_KEY]: '[]' });
+  assert.equal(F.clearData(st), true);
+  assert.equal(F.loadData(st).data.transactions.length, 0);
+  assert.equal(st._map[F.STORAGE_KEY], undefined);
+  assert.equal(st._map[F.LEGACY_STORAGE_KEY], undefined);
+
+  // переполнение/недоступное хранилище — false, без исключения
+  const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('quota'); }, removeItem() { throw new Error('denied'); } };
+  assert.equal(F.saveData(broken, data), false);
+  assert.equal(F.saveData(null, data), false);
+  assert.equal(F.clearData(broken), false);
+  assert.equal(F.clearData(null), false);
+  assert.deepEqual(F.loadData(broken).data, { version: 1, transactions: [], recurring: [] });
+});
+
+test('clearData: частичный сбой удаления — возвращает false, второй ключ всё равно чистится', () => {
+  const map = { [F.STORAGE_KEY]: '[]', [F.LEGACY_STORAGE_KEY]: '[]' };
+  const storage = {
+    getItem(k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+    setItem(k, v) { map[k] = v; },
+    removeItem(k) {
+      if (k === F.STORAGE_KEY) throw new Error('SecurityError');
+      delete map[k];
+    }
+  };
+  assert.equal(F.clearData(storage), false);
+  assert.equal(map[F.STORAGE_KEY], '[]'); // новый ключ не удалился
+  assert.equal(map[F.LEGACY_STORAGE_KEY], undefined); // старый удалился, но это не «успех»
+});
+
+test('normalizeData: длинные категория и комментарий обрезаются до лимитов', () => {
+  const raw = {
+    version: 1,
+    transactions: [
+      { id: 'long', type: 'expense', amount: 100, category: 'К'.repeat(80), date: '2026-01-02', comment: 'М'.repeat(260), createdAt: 5 }
+    ]
+  };
+  const data = F.normalizeData(raw);
+  assert.equal(data.transactions.length, 1);
+  assert.equal(data.transactions[0].category, 'К'.repeat(60));
+  assert.equal(data.transactions[0].category.length, F.MAX_CATEGORY_LEN);
+  assert.equal(data.transactions[0].comment, 'М'.repeat(200));
+  assert.equal(data.transactions[0].comment.length, F.MAX_COMMENT_LEN);
+  // После обрезки запись снова проходит строгую валидацию buildTransaction
+  const fixed = F.editTransaction(data, 'long', { comment: 'Ок' });
+  assert.equal(fixed.ok, true);
+});
+
+test('normalizeData: старый формат округляет рубли до копеек, а не отбрасывает дробь', () => {
+  // floor(n * 100) из-за двоичной арифметики дал бы 28/56/114 вместо 29/57/115
+  const legacy = [
+    { id: 'r1', type: 'expense', amount: 0.29, date: '2026-01-01', category: 'Продукты' },
+    { id: 'r2', type: 'expense', amount: 0.57, date: '2026-01-01', category: 'Продукты' },
+    { id: 'r3', type: 'expense', amount: 1.15, date: '2026-01-01', category: 'Продукты' },
+    { id: 'r4', type: 'expense', amount: 0.004, date: '2026-01-01', category: 'Продукты' } // < 1 копейки → брак
+  ];
+  assert.deepEqual(F.normalizeData(legacy).transactions.map((t) => t.amount), [29, 57, 115]);
+});
+
+test('saveData: сырые данные нормализуются перед записью в хранилище', () => {
+  const st = makeStorage();
+  const good = tx('ok', 'income', 100, '2026-01-02', 'Зарплата', 'x', 5);
+  assert.equal(F.saveData(st, { version: 1, transactions: [good, { id: 'bad' }] }), true);
+  const saved = JSON.parse(st._map[F.STORAGE_KEY]);
+  assert.deepEqual(saved, { version: 1, transactions: [good], recurring: [] });
+});
+
+// ---------- дни, границы и контракт экспорта ----------
+
+test('addDaysStr: переходы через месяцы, годы и високосный февраль', () => {
+  assert.equal(F.addDaysStr('2026-12-31', 1), '2027-01-01');
+  assert.equal(F.addDaysStr('2027-01-01', -1), '2026-12-31');
+  assert.equal(F.addDaysStr('2024-03-01', -1), '2024-02-29');
+  assert.equal(F.addDaysStr('2025-03-01', -1), '2025-02-28');
+  assert.equal(F.addDaysStr('2026-12-27', 0), '2026-12-27');
+  assert.equal(F.addDaysStr('2026-12-27', 7), '2027-01-03');
+  assert.equal(F.addDaysStr('2026-12-27', -7), '2026-12-20');
+  assert.equal(F.addDaysStr('битая', 1), 'битая'); // не падает
+});
+
+test('контракт app.js: каждый M.<имя> существует в экспорте модели', () => {
+  // Страховка от бага «в app.js вызвали функцию, забытую в экспорте».
+  const src = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const used = new Set();
+  for (const m of src.matchAll(/\bM\.([A-Za-z_$][\w$]*)/g)) used.add(m[1]);
+  assert.ok(used.size > 10);
+  const missing = [...used].filter((name) => !(name in F));
+  assert.deepEqual(missing, [], 'нет в экспорте model.js: ' + missing.join(', '));
+});
+
+// ---------- статические инварианты оболочки (PWA, HTML, безопасность) ----------
+
+test('статика: manifest, service worker, иконки и index.html согласованы', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+
+  const manifest = JSON.parse(read('manifest.json'));
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.version, '0.7.5');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  for (const icon of manifest.icons) {
+    const buf = readFileSync(new URL(icon.src, base));
+    assert.equal(buf.slice(0, 8).toString('hex'), '89504e470d0a1a0a', 'PNG-сигнатура: ' + icon.src);
+    const w = buf.readUInt32BE(16);
+    const h = buf.readUInt32BE(20);
+    assert.equal(w + 'x' + h, icon.sizes, 'размер PNG: ' + icon.src);
+  }
+
+  const sw = read('sw.js');
+  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+  const shellBlock = /const APP_SHELL = \[([\s\S]*?)\];/.exec(sw);
+  assert.ok(shellBlock, 'в sw.js нет APP_SHELL');
+  const shell = [...shellBlock[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(shell.length >= 9, 'в APP_SHELL мало файлов');
+  for (const rel of shell) {
+    const file = rel === './' ? 'index.html' : rel.replace(/^\.\//, '');
+    assert.ok(existsSync(new URL(file, base)), 'APP_SHELL: нет файла ' + rel);
+  }
+
+  const html = read('index.html');
+  assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
+  for (const m of html.matchAll(/(?:src|href)\s*=\s*"([^"#]+)"/g)) {
+    const ref = m[1];
+    assert.ok(existsSync(new URL(ref, base)), 'index.html ссылается на несуществующий файл: ' + ref);
+  }
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере');
+  assert.ok(read('README.md').includes('Версия: 0.7.5'), 'версия в README');
+
+  // Никаких небезопасных вставок HTML и eval в интерфейсе
+  const app = read('app.js');
+  assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
+  assert.ok(!/\beval\s*\(/.test(app), 'eval в app.js');
+  assert.ok(!/document\.write\s*\(/.test(app), 'document.write в app.js');
+  assert.ok(!/(?:src|href)\s*=\s*["']https?:/.test(app), 'внешние URL в app.js');
+});
+
+// ---------- v1.1: совет «сколько можно тратить», регулярные платежи, CSV ----------
+
+test('budgetAdvice: свободно до конца периода и сколько можно тратить в день', () => {
+  const view = { mode: 'month', anchor: '2026-12-15' };
+  const data = { version: 1, transactions: [
+    tx('i1', 'income', 10000000, '2026-12-01', 'Зарплата', '', 1),
+    tx('e1', 'expense', 4000000, '2026-12-10', 'Продукты', '', 2)
+  ] };
+  const txs = F.listTransactions(data, { view });
+  const r = F.budgetAdvice(txs, view, '2026-12-27');
+  assert.equal(r.active, true);
+  assert.equal(r.free, 6000000);
+  assert.equal(r.daysLeft, 5); // 27..31 включительно
+  assert.equal(r.daysTotal, 31);
+  assert.equal(r.perDay, 1200000);
+  assert.equal(r.over, false);
+
+  const last = F.budgetAdvice(txs, view, '2026-12-31');
+  assert.equal(last.daysLeft, 1);
+  assert.equal(last.perDay, 6000000);
+  // в режиме «День» совет не активен (UI его тоже скрывает)
+  assert.deepEqual(F.budgetAdvice(txs, { mode: 'day', anchor: '2026-12-27' }, '2026-12-27'), { active: false, reason: 'day' });
+
+  const overData = { version: 1, transactions: [
+    tx('i', 'income', 100000, '2026-12-01', 'Зарплата'),
+    tx('e', 'expense', 150000, '2026-12-02', 'Продукты')
+  ] };
+  const over = F.budgetAdvice(F.listTransactions(overData, { view }), view, '2026-12-27');
+  assert.equal(over.active, true);
+  assert.equal(over.over, true);
+  assert.equal(over.free, -50000);
+  assert.equal(over.perDay, 0);
+
+  const noInc = F.budgetAdvice(F.listTransactions({ version: 1, transactions: [tx('e', 'expense', 100, '2026-12-02', 'Продукты')] }, { view }), view, '2026-12-27');
+  assert.deepEqual(noInc, { active: false, reason: 'no_income' });
+
+  // прошедший и будущий периоды — совет не активен
+  assert.equal(F.budgetAdvice(txs, { mode: 'month', anchor: '2026-11-15' }, '2026-12-27').active, false);
+  assert.equal(F.budgetAdvice(txs, view, '2027-01-05').active, false);
+
+  // неделя: сегодня чт 24.12.2026 → осталось 4 дня (24–27)
+  const wv = { mode: 'week', anchor: '2026-12-27' };
+  const wData = { version: 1, transactions: [
+    tx('wi', 'income', 700000, '2026-12-21', 'Зарплата'),
+    tx('we', 'expense', 100000, '2026-12-22', 'Продукты')
+  ] };
+  const w = F.budgetAdvice(F.listTransactions(wData, { view: wv }), wv, '2026-12-24');
+  assert.equal(w.daysLeft, 4);
+  assert.equal(w.free, 600000);
+  assert.equal(w.perDay, 150000);
+
+  // ровно ноль свободных — не перерасход, но и не «в день»
+  const zero = F.budgetAdvice(F.listTransactions({ version: 1, transactions: [
+    tx('i', 'income', 1000, '2026-12-01', 'Зарплата'),
+    tx('e', 'expense', 1000, '2026-12-02', 'Продукты')
+  ] }, { view }), view, '2026-12-27');
+  assert.equal(zero.over, false);
+  assert.equal(zero.perDay, 0);
+
+  // округление perDay вверх/вниз (m19): free 101 копейка, осталось 3 дня (пятница 25.12) → 34, не 33
+  const wv2 = { mode: 'week', anchor: '2026-12-27' };
+  const odd = F.budgetAdvice(F.listTransactions({ version: 1, transactions: [
+    tx('oi', 'income', 202, '2026-12-21', 'Зарплата'),
+    tx('oe', 'expense', 101, '2026-12-22', 'Продукты')
+  ] }, { view: wv2 }), wv2, '2026-12-25');
+  assert.equal(odd.daysLeft, 3);
+  assert.equal(odd.free, 101);
+  assert.equal(odd.perDay, 34);
+});
+
+test('firstRecurringDate: ближайшая дата с днём месяца, переходы и короткий февраль', () => {
+  assert.equal(F.firstRecurringDate(5, '2026-12-27'), '2027-01-05'); // 5-е уже прошло → январь
+  assert.equal(F.firstRecurringDate(30, '2026-12-27'), '2026-12-30'); // ещё не наступило → этот месяц
+  assert.equal(F.firstRecurringDate(27, '2026-12-27'), '2026-12-27'); // сегодня
+  assert.equal(F.firstRecurringDate(31, '2026-01-31'), '2026-01-31');
+  assert.equal(F.firstRecurringDate(31, '2026-02-10'), '2026-02-28'); // clamp февраля
+  assert.equal(F.firstRecurringDate(31, '2024-02-10'), '2024-02-29');
+  assert.equal(F.firstRecurringDate(31, '2026-04-29'), '2026-04-30');
+  assert.equal(F.firstRecurringDate(30, '2026-04-30'), '2026-04-30');
+  // следующий месяц тоже с clamp (m24): 30-е при сегодня 31.01 → 28.02, 29-е → 28.02 (невисокосный)
+  assert.equal(F.firstRecurringDate(30, '2027-01-31'), '2027-02-28');
+  assert.equal(F.firstRecurringDate(29, '2027-01-31'), '2027-02-28');
+  assert.equal(F.firstRecurringDate(31, '2027-01-31'), '2027-01-31');
+});
+
+test('addRecurring/editRecurring/removeRecurring: валидация, включение, удаление', () => {
+  const empty = F.emptyData();
+  assert.deepEqual(empty, { version: 1, transactions: [], recurring: [] });
+
+  let r = F.addRecurring(empty, { type: 'expense', amount: '1 200', category: 'Жильё', comment: 'Аренда', day: 5 }, { now: 100, today: '2026-12-27', id: 'r1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.data.transactions.length, 0);
+  assert.equal(r.data.recurring.length, 1);
+  assert.deepEqual(r.recurring, { id: 'r1', type: 'expense', amount: 120000, category: 'Жильё', comment: 'Аренда', day: 5, active: true, startDate: '2027-01-05', nextDate: '2027-01-05', createdAt: 100 });
+  assert.equal(empty.recurring.length, 0); // исходный объект не изменён
+
+  const bad = (patch) => F.addRecurring(r.data, { type: 'expense', amount: '100', category: 'Жильё', day: 5, ...patch }, { now: 200, today: '2026-12-27' });
+  assert.equal(bad({ type: 'x' }).error, 'type');
+  assert.equal(bad({ amount: '0' }).error, 'amount');
+  assert.equal(bad({ category: ' ' }).error, 'category');
+  assert.equal(bad({ comment: 'x'.repeat(201) }).error, 'comment');
+  assert.equal(bad({ day: 0 }).error, 'day');
+  assert.equal(bad({ day: 32 }).error, 'day');
+  assert.equal(bad({ day: 5.5 }).error, 'day');
+
+  r = F.editRecurring(r.data, 'r1', { active: false }, { now: 300 });
+  assert.equal(r.ok, true);
+  assert.equal(r.recurring.active, false);
+  assert.equal(r.recurring.createdAt, 100);
+  assert.equal(r.data.recurring[0].active, false);
+  r = F.editRecurring(r.data, 'r1', { active: true, amount: '1 300' }, { now: 400 });
+  assert.equal(r.recurring.amount, 130000);
+  assert.equal(r.recurring.startDate, '2027-01-05');
+  assert.equal(r.recurring.createdAt, 100);
+  assert.equal(F.editRecurring(r.data, 'nope', { active: false }).error, 'not_found');
+  assert.equal(F.editRecurring(r.data, 'r1', { day: 99 }).error, 'day');
+
+  const withTx = F.addTransaction(r.data, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-27' }, { now: 500, id: 't1' }).data;
+  const removed = F.removeRecurring(withTx, 'r1');
+  assert.equal(removed.ok, true);
+  assert.equal(removed.data.recurring.length, 0);
+  assert.equal(removed.data.transactions.length, 1); // операции остаются
+  assert.equal(F.removeRecurring(removed.data, 'r1').error, 'not_found');
+});
+
+test('normalizeData/export/import: recurring сохраняется, чистится и переносится', () => {
+  const raw = {
+    version: 1,
+    transactions: [tx('t1', 'expense', 100, '2026-12-27', 'Продукты')],
+    recurring: [
+      { id: 'r1', type: 'expense', amount: 120000, category: 'Жильё', comment: 'Аренда', day: 5, active: true, startDate: '2027-01-05', createdAt: 1 },
+      { id: 'r2', type: 'income', amount: 5000000, category: 'Зарплата', comment: '', day: 10, active: false, startDate: '2026-12-10', createdAt: 2 },
+      { id: 'bad1', type: 'expense', amount: 0, category: 'X', day: 1 },
+      { id: 'bad2', type: 'expense', amount: 100, category: 'X', day: 32 },
+      { id: 'r1', type: 'income', amount: 100, category: 'X', day: 1 }
+    ]
+  };
+  const d = F.normalizeData(raw);
+  assert.deepEqual(d.recurring.map((r) => r.id), ['r1', 'r2']);
+  assert.equal(d.recurring[1].active, false);
+
+  const auto = F.normalizeData({ version: 1, transactions: [], recurring: [{ id: 'a', type: 'expense', amount: 100, category: '', comment: 'x', day: 1 }] });
+  assert.equal(auto.recurring.length, 1);
+  assert.equal(auto.recurring[0].category, 'Другое');
+  assert.equal(auto.recurring[0].startDate, F.firstRecurringDate(1, F.todayStr()));
+
+  const exp = F.exportData(d, 1700000000000);
+  assert.equal(exp.recurring.length, 2);
+  assert.equal(exp.recurring[0].startDate, '2027-01-05');
+  const back = F.importData(JSON.stringify(exp));
+  assert.equal(back.ok, true);
+  assert.deepEqual(back.data.recurring, d.recurring);
+
+  assert.deepEqual(F.importData('[{"id":"o","type":"expense","amount":10,"date":"2026-01-01","category":"X"}]').data.recurring, []);
+  assert.deepEqual(F.importData({ transactions: [] }).data.recurring, []);
+
+  // нормализация при сохранении не теряет шаблоны
+  const st = makeStorage();
+  assert.equal(F.saveData(st, d), true);
+  const loaded = F.loadData(st);
+  assert.deepEqual(loaded.data.recurring, d.recurring);
+});
+
+test('applyRecurring: даты, идемпотентность, active, clamp, сохранение', () => {
+  const data0 = F.addRecurring(F.emptyData(), { type: 'expense', amount: '1 200', category: 'Жильё', comment: 'Аренда', day: 5 }, { now: 10, today: '2026-11-20', id: 'rent' }).data;
+  assert.equal(data0.recurring[0].startDate, '2026-12-05');
+
+  let r = F.applyRecurring(data0, '2026-12-04', { now: 20 });
+  assert.equal(r.added, 0);
+  assert.equal(r.data.transactions.length, 0);
+
+  r = F.applyRecurring(data0, '2026-12-05', { now: 20 });
+  assert.equal(r.added, 1);
+  assert.deepEqual(r.data.transactions.map((t) => [t.id, t.date, t.amount, t.category, t.comment]), [
+    ['rec-rent-2026-12-05', '2026-12-05', 120000, 'Жильё', 'Аренда']
+  ]);
+
+  r = F.applyRecurring(r.data, '2026-12-05', { now: 30 });
+  assert.equal(r.added, 0); // идемпотентно
+
+  const withPhone = F.addRecurring(r.data, { type: 'expense', amount: '500', category: 'Связь', comment: '', day: 31 }, { now: 40, today: '2026-12-01', id: 'phone' }).data;
+  assert.equal(withPhone.recurring[1].startDate, '2026-12-31');
+  r = F.applyRecurring(withPhone, '2027-02-28', { now: 50 });
+  const phoneDates = r.data.transactions.filter((t) => t.id.indexOf('rec-phone-') === 0).map((t) => t.date);
+  assert.deepEqual(phoneDates, ['2026-12-31', '2027-01-31', '2027-02-28']); // clamp февраля
+  const rentDates = r.data.transactions.filter((t) => t.id.indexOf('rec-rent-') === 0).map((t) => t.date);
+  assert.deepEqual(rentDates, ['2026-12-05', '2027-01-05', '2027-02-05']);
+
+  const again = F.applyRecurring(r.data, '2027-02-28', { now: 60 });
+  assert.equal(again.added, 0);
+  assert.equal(again.data.transactions.length, r.data.transactions.length);
+
+  // выключенный шаблон не срабатывает, включённый — догоняет пропущенное
+  const paused = F.editRecurring(r.data, 'phone', { active: false }, { now: 70 }).data;
+  const p = F.applyRecurring(paused, '2027-03-31', { now: 80 });
+  assert.equal(p.data.transactions.filter((t) => t.id.indexOf('rec-phone-') === 0).length, 3);
+  const resumed = F.editRecurring(paused, 'phone', { active: true }, { now: 90 }).data;
+  const res = F.applyRecurring(resumed, '2027-03-31', { now: 100 });
+  assert.deepEqual(res.data.transactions.filter((t) => t.id.indexOf('rec-phone-') === 0).map((t) => t.date), ['2026-12-31', '2027-01-31', '2027-02-28', '2027-03-31']);
+
+  // операции из шаблонов не дублируются при нормализации/сохранении
+  const st = makeStorage();
+  assert.equal(F.saveData(st, res.data), true);
+  const loaded = F.loadData(st);
+  assert.equal(loaded.data.recurring.length, 2);
+  assert.equal(loaded.data.transactions.length, res.data.transactions.length);
+});
+
+test('parseCsvTransactions: выписка с ;, кавычками, DD.MM.YYYY, пробелами и битыми строками', () => {
+  const csv = '\uFEFF' + [
+    'Выписка по счёту',
+    'Дата операции;Дата платежа;Сумма операции;Валюта;Категория;Описание',
+    '27.12.2026;27.12.2026;-1 234,56;RUB;Продукты;"Магазин ""Пятёрочка"""',
+    '26.12.2026;26.12.2026;50 000,00;RUB;Зарплата;"Аванс; бонус"',
+    '"25.12.2026";"25.12.2026";"-99,00";RUB;Транспорт;"Метро; поездка"',
+    'битая дата;x;-10;RUB;X;Y',
+    '24.12.2026;24.12.2026;0;RUB;X;ноль',
+    '23.12.2026;23.12.2026;-100,999;RUB;X;три знака'
+  ].join('\r\n');
+  const r = F.parseCsvTransactions(csv);
+  assert.equal(r.ok, true);
+  assert.equal(r.skipped, 3);
+  assert.equal(r.transactions.length, 3);
+  assert.deepEqual(r.transactions[0], { type: 'expense', amount: 123456, category: 'Продукты', comment: 'Магазин "Пятёрочка"', date: '2026-12-27' });
+  assert.deepEqual(r.transactions[1], { type: 'income', amount: 5000000, category: 'Зарплата', comment: 'Аванс; бонус', date: '2026-12-26' });
+  assert.deepEqual(r.transactions[2], { type: 'expense', amount: 9900, category: 'Транспорт', comment: 'Метро; поездка', date: '2026-12-25' });
+});
+
+test('parseCsvTransactions: запятая, английские заголовки, колонка типа, ошибки', () => {
+  const csv = 'date,amount,category,comment,type\n2026-12-27,-100.50,Кафе,Обед,Расход\n2026-12-26,5000,,Бонус,Доход\n';
+  const r = F.parseCsvTransactions(csv);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.transactions, [
+    { type: 'expense', amount: 10050, category: 'Кафе и рестораны', comment: 'Обед', date: '2026-12-27' },
+    { type: 'income', amount: 500000, category: 'Другое', comment: 'Бонус', date: '2026-12-26' }
+  ]);
+
+  const typed = F.parseCsvTransactions('Дата;Сумма;Тип операции;Категория\n27.12.2026;250;Расход;Продукты\n');
+  assert.deepEqual(typed.transactions[0], { type: 'expense', amount: 25000, category: 'Продукты', comment: '', date: '2026-12-27' });
+
+  const rub = F.parseCsvTransactions('Дата;Сумма\n27.12.2026;-1 000,5 ₽\n');
+  assert.equal(rub.ok, true);
+  assert.deepEqual(rub.transactions[0], { type: 'expense', amount: 100050, category: 'Другое', comment: '', date: '2026-12-27' });
+
+  const bytes = F.parseCsvTransactions('Дата;Сумма\n27.12.2026;-10');
+  assert.equal(bytes.ok, true);
+
+  assert.deepEqual(F.parseCsvTransactions(''), { ok: false, error: 'empty' });
+  assert.deepEqual(F.parseCsvTransactions('   \n  '), { ok: false, error: 'empty' });
+  assert.deepEqual(F.parseCsvTransactions('привет;мир\n1;2'), { ok: false, error: 'format' });
+  assert.deepEqual(F.parseCsvTransactions('Дата;Сумма\nвчера;10'), { ok: false, error: 'empty', skipped: 1 });
+});
+
+test('toCsv и importCsvTransactions: экспорт, разбор обратно, дедупликация', () => {
+  const data = { version: 1, transactions: [
+    tx('a', 'expense', 123456, '2026-12-27', 'Продукты', 'Магазин; "Пятёрочка"', 2),
+    tx('b', 'income', 5000000, '2026-12-26', 'Зарплата', '', 1)
+  ], recurring: [] };
+  const csv = F.toCsv(data);
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю');
+  assert.equal(lines[1], '2026-12-26;Доход;Зарплата;;50000,00;;Основной;;;;;;;');
+  assert.equal(lines[2], '2026-12-27;Расход;Продукты;;-1234,56;"Магазин; ""Пятёрочка""";Основной;;;;;;;');
+
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 2);
+  assert.deepEqual(parsed.transactions[1], { type: 'expense', amount: 123456, category: 'Продукты', comment: 'Магазин; "Пятёрочка"', date: '2026-12-27', accountName: 'Основной' });
+
+  const empty = F.emptyData();
+  const imp = F.importCsvTransactions(empty, parsed.transactions, { now: 100 });
+  assert.equal(imp.added, 2);
+  assert.equal(imp.duplicates, 0);
+  assert.equal(imp.data.transactions.length, 2);
+  assert.ok(imp.data.transactions[0].id.indexOf('csv-') === 0);
+  assert.equal(imp.data.recurring.length, 0);
+
+  const again = F.importCsvTransactions(imp.data, parsed.transactions, { now: 200 });
+  assert.equal(again.added, 0);
+  assert.equal(again.duplicates, 2);
+  assert.equal(again.data.transactions.length, 2);
+
+  // две одинаковые строки в одном файле — обе добавляются (id ...-2)
+  const imp2 = F.importCsvTransactions(empty, [parsed.transactions[1], parsed.transactions[1]], { now: 300 });
+  assert.equal(imp2.added, 2);
+  assert.equal(imp2.data.transactions.length, 2);
+  assert.notEqual(imp2.data.transactions[0].id, imp2.data.transactions[1].id);
+  // повторный импорт этой пары — оба дубли
+  const imp2again = F.importCsvTransactions(imp2.data, [parsed.transactions[1], parsed.transactions[1]], { now: 350 });
+  assert.equal(imp2again.added, 0);
+  assert.equal(imp2again.duplicates, 2);
+
+  // импорт CSV сохраняет recurring
+  const withRec = F.addRecurring(empty, { type: 'expense', amount: '100', category: 'Связь', day: 1 }, { now: 1, today: '2026-12-01', id: 'r' }).data;
+  const imp3 = F.importCsvTransactions(withRec, [parsed.transactions[1]], { now: 400 });
+  assert.equal(imp3.data.recurring.length, 1);
+});
+
+// ---------- регрессии и граничные случаи ----------
+
+test('applyRecurring: удалённая операция шаблона не воскресает', () => {
+  const data0 = F.addRecurring(F.emptyData(), { type: 'expense', amount: '1 200', category: 'Жильё', comment: 'Аренда', day: 5 }, { now: 10, today: '2026-11-20', id: 'rent' }).data;
+  let r = F.applyRecurring(data0, '2026-12-05', { now: 20 });
+  assert.equal(r.added, 1);
+  assert.equal(r.data.transactions[0].id, 'rec-rent-2026-12-05');
+  assert.equal(r.data.recurring[0].nextDate, '2027-01-05');
+
+  // пользователь удаляет созданную операцию
+  const removed = F.removeTransaction(r.data, 'rec-rent-2026-12-05');
+  assert.equal(removed.ok, true);
+  assert.equal(removed.data.transactions.length, 0);
+
+  // повторное применение на ту же дату ничего не воскрешает
+  const again = F.applyRecurring(removed.data, '2026-12-05', { now: 30 });
+  assert.equal(again.added, 0);
+  assert.equal(again.data.transactions.length, 0);
+
+  // в январе создаётся только январь, декабрь не возвращается
+  const jan = F.applyRecurring(removed.data, '2027-01-05', { now: 40 });
+  assert.deepEqual(jan.data.transactions.map((t) => t.id), ['rec-rent-2027-01-05']);
+  assert.equal(F.applyRecurring(jan.data, '2027-01-31', { now: 50 }).added, 0);
+
+  // сохранение/загрузка сохраняют nextDate
+  const st = makeStorage();
+  assert.equal(F.saveData(st, jan.data), true);
+  const loaded = F.loadData(st);
+  assert.equal(loaded.data.recurring[0].nextDate, '2027-02-05');
+});
+
+test('applyRecurring: не создаёт операции раньше startDate (startDate посреди месяца)', () => {
+  // импортированный шаблон: день 5, startDate 20 января (nextDate по умолчанию = startDate)
+  const tpl = { id: 'imp', type: 'expense', amount: 50000, category: 'Связь', comment: '', day: 5, active: true, startDate: '2026-01-20', createdAt: 1 };
+  const data = F.normalizeData({ version: 1, transactions: [], recurring: [tpl] });
+  assert.equal(data.recurring[0].nextDate, '2026-01-20');
+
+  const r = F.applyRecurring(data, '2026-03-10', { now: 100 });
+  assert.deepEqual(r.data.transactions.map((t) => t.date), ['2026-02-05', '2026-03-05']);
+  assert.equal(r.data.recurring[0].nextDate, '2026-04-05');
+
+  // до даты первого срабатывания — ничего
+  assert.equal(F.applyRecurring(data, '2026-02-04', { now: 100 }).added, 0);
+  // наступление февраля — первая операция, 5 января (раньше startDate) не появляется
+  const feb = F.applyRecurring(data, '2026-02-05', { now: 100 });
+  assert.deepEqual(feb.data.transactions.map((t) => t.date), ['2026-02-05']);
+});
+
+test('import/export: бэкап только из шаблонов переносится; битые шаблоны считаются в skipped', () => {
+  const onlyRec = {
+    app: 'fintech', version: 1,
+    transactions: [],
+    recurring: [{ id: 'r1', type: 'expense', amount: 100000, category: 'Жильё', comment: 'Аренда', day: 5, active: true, startDate: '2027-01-05', nextDate: '2027-01-05', createdAt: 1 }]
+  };
+  const imp = F.importData(JSON.stringify(onlyRec));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.imported, 0);
+  assert.equal(imp.skipped, 0);
+  assert.equal(imp.data.transactions.length, 0);
+  assert.equal(imp.data.recurring.length, 1);
+  assert.equal(imp.data.recurring[0].nextDate, '2027-01-05');
+
+  const exp = F.exportData(imp.data, 1700000000000);
+  assert.equal(exp.transactions.length, 0);
+  assert.equal(exp.recurring.length, 1);
+  assert.equal(exp.recurring[0].nextDate, '2027-01-05');
+  assert.deepEqual(F.importData(JSON.stringify(exp)).data, imp.data);
+
+  // битый и дублирующийся шаблоны учитываются в skipped
+  const withBad = F.importData({
+    app: 'fintech', version: 1, transactions: [],
+    recurring: [
+      { id: 'ok', type: 'expense', amount: 100, category: 'X', day: 1, startDate: '2027-01-01', nextDate: '2027-01-01' },
+      { id: 'bad', type: 'expense', amount: 0, category: 'X', day: 1 },
+      { id: 'ok', type: 'income', amount: 50, category: 'Y', day: 2, startDate: '2027-01-02' }
+    ]
+  });
+  assert.equal(withBad.ok, true);
+  assert.equal(withBad.imported, 0);
+  assert.equal(withBad.skipped, 2);
+  assert.equal(withBad.data.recurring.length, 1);
+});
+
+test('normalizeData: длинные поля шаблона обрезаются, active понимает 0/"false", nextDate >= startDate', () => {
+  const d = F.normalizeData({
+    version: 1, transactions: [],
+    recurring: [
+      { id: 'long', type: 'expense', amount: 100, category: 'К'.repeat(80), comment: 'М'.repeat(260), day: 1, active: true, startDate: '2027-01-01' },
+      { id: 'a0', type: 'expense', amount: 100, category: 'X', day: 1, active: 0, startDate: '2027-01-01' },
+      { id: 'af', type: 'expense', amount: 100, category: 'X', day: 1, active: 'false', startDate: '2027-01-01' },
+      { id: 'afalse', type: 'expense', amount: 100, category: 'X', day: 1, active: false, startDate: '2027-01-01' },
+      { id: 'aon', type: 'expense', amount: 100, category: 'X', day: 1, active: 1, startDate: '2027-01-01' }
+    ]
+  });
+  assert.equal(d.recurring.length, 5);
+  assert.equal(d.recurring[0].category, 'К'.repeat(60));
+  assert.equal(d.recurring[0].comment, 'М'.repeat(200));
+  assert.deepEqual(d.recurring.slice(1).map((r) => r.active), [false, false, false, true]);
+
+  const nd = F.normalizeData({ version: 1, transactions: [], recurring: [
+    { id: 'x', type: 'expense', amount: 100, category: 'X', day: 1, startDate: '2027-01-10', nextDate: '2026-12-01' }
+  ] });
+  assert.equal(nd.recurring[0].nextDate, '2027-01-10');
+});
+
+test('parseCsvTransactions: преамбула, максимум, длинные поля, форматы дат/сумм, тип', () => {
+  // заголовок на 16-й строке, преамбула без разделителей
+  const pre = [];
+  for (let i = 1; i <= 15; i++) pre.push('Строка шапки выписки номер ' + i);
+  const csv = pre.join('\n') + '\nДата операции;Сумма операции;Категория;Описание\n27.12.2026;-250,00;Продукты;Хлеб\n';
+  const r = F.parseCsvTransactions(csv);
+  assert.equal(r.ok, true);
+  assert.equal(r.transactions.length, 1);
+  assert.deepEqual(r.transactions[0], { type: 'expense', amount: 25000, category: 'Продукты', comment: 'Хлеб', date: '2026-12-27' });
+
+  // максимум: ровно 10 млрд ₽ — можно, на копейку больше — пропуск
+  const max = F.parseCsvTransactions('Дата;Сумма\n27.12.2026;-10000000000,00\n27.12.2026;-10000000000,01\n');
+  assert.equal(max.ok, true);
+  assert.equal(max.transactions.length, 1);
+  assert.equal(max.transactions[0].amount, F.MAX_AMOUNT_KOPECKS);
+  assert.equal(max.skipped, 1);
+
+  // обрезка категории/комментария
+  const long = F.parseCsvTransactions('Дата;Сумма;Категория;Описание\n27.12.2026;-100;' + 'К'.repeat(80) + ';' + 'М'.repeat(260) + '\n');
+  assert.equal(long.transactions[0].category.length, 60);
+  assert.equal(long.transactions[0].comment.length, 200);
+
+  // плюс, DD.MM.YY, DD/MM/YYYY
+  const plus = F.parseCsvTransactions('Дата;Сумма\n27.12.2026;+500\n27.12.26;-10\n27/12/2026;-20\n');
+  assert.deepEqual(plus.transactions.map((t) => [t.date, t.type, t.amount]), [
+    ['2026-12-27', 'income', 50000],
+    ['2026-12-27', 'expense', 1000],
+    ['2026-12-27', 'expense', 2000]
+  ]);
+
+  // английский тип expense
+  const typed = F.parseCsvTransactions('date;amount;type;category\n2026-12-27;250;expense;Продукты\n');
+  assert.deepEqual(typed.transactions[0], { type: 'expense', amount: 25000, category: 'Продукты', comment: '', date: '2026-12-27' });
+});
+
+test('applyRecurring: nextDate — нижняя граница; смена дня не создаёт операцию задним числом', () => {
+  // импортированный шаблон: nextDate позже 1-го числа, apply не создаёт 01.12 раньше nextDate
+  const data = { version: 1, transactions: [], recurring: [
+    { id: 'x', type: 'expense', amount: 100, category: 'Связь', comment: '', day: 1, active: true, startDate: '2026-10-01', nextDate: '2026-12-20', createdAt: 1 }
+  ] };
+  const r = F.applyRecurring(data, '2026-12-27', { now: 1 });
+  assert.equal(r.added, 0);
+  assert.equal(r.data.transactions.length, 0);
+  assert.equal(r.data.recurring[0].nextDate, '2027-01-01');
+  const jan = F.applyRecurring(r.data, '2027-01-01', { now: 2 });
+  assert.deepEqual(jan.data.transactions.map((t) => t.date), ['2027-01-01']);
+
+  // editRecurring со сменой дня при уже сдвинутом nextDate
+  const withTpl = F.addRecurring(F.emptyData(), { type: 'expense', amount: '100', category: 'Связь', day: 27 }, { now: 1, today: '2026-12-27', id: 'p' }).data;
+  const applied = F.applyRecurring(withTpl, '2026-12-27', { now: 2 });
+  assert.equal(applied.added, 1);
+  assert.equal(applied.data.recurring[0].nextDate, '2027-01-27');
+  const edited = F.editRecurring(applied.data, 'p', { day: 5 }, { now: 3 });
+  assert.equal(edited.recurring.nextDate, '2027-01-27');
+  // 5 января (раньше nextDate 27 января) не создаётся задним числом
+  const mid = F.applyRecurring(edited.data, '2027-01-28', { now: 4 });
+  assert.equal(mid.added, 0);
+  assert.equal(mid.data.recurring[0].nextDate, '2027-02-05');
+  // первая операция по новому дню — 5 февраля (добавлена только она)
+  const feb = F.applyRecurring(mid.data, '2027-02-05', { now: 5 });
+  assert.deepEqual(feb.transactions.map((t) => t.date), ['2027-02-05']);
+  assert.deepEqual(feb.data.transactions.filter((t) => t.id.indexOf('rec-p-') === 0).map((t) => t.date), ['2026-12-27', '2027-02-05']);
+});
+
+test('parseCsvTransactions: шапка со словами «дата/сумма» и разделителями не принимается за заголовок', () => {
+  const csv = 'Дата формирования: 27.12.2026, сумма: 100,00\nДата операции;Сумма операции;Категория;Описание\n27.12.2026;-250,00;Продукты;Хлеб\n';
+  const r = F.parseCsvTransactions(csv);
+  assert.equal(r.ok, true);
+  assert.equal(r.transactions.length, 1);
+  assert.equal(r.transactions[0].amount, 25000);
+  assert.equal(r.transactions[0].category, 'Продукты');
+
+  const en = F.parseCsvTransactions('Report date: 27.12.2026, amount: 100.00\nDate;Amount;Category\n2026-12-27;-250.00;Food\n');
+  assert.equal(en.ok, true);
+  assert.equal(en.transactions.length, 1);
+  assert.equal(en.transactions[0].amount, 25000);
+});
+
+test('1.1.1: существующий id не дублируется (m25), таб-CSV (m65), шапка без цифр и длинные имена колонок', () => {
+  // m25: старый бэкап без nextDate, операция за эту дату уже есть → не дублируем, nextDate сдвигается
+  const legacyData = {
+    version: 1,
+    transactions: [tx('rec-old-2026-12-05', 'expense', 100, '2026-12-05', 'Связь')],
+    recurring: [{ id: 'old', type: 'expense', amount: 100, category: 'Связь', comment: '', day: 5, active: true, startDate: '2026-12-05' }]
+  };
+  const r = F.applyRecurring(legacyData, '2026-12-05', { now: 1 });
+  assert.equal(r.added, 0);
+  assert.equal(r.data.transactions.length, 1);
+  assert.equal(r.data.recurring[0].startDate, '2026-12-05');
+  assert.equal(r.data.recurring[0].nextDate, '2027-01-05');
+
+  // m65: табуляция как разделитель
+  const tsv = F.parseCsvTransactions('Дата\tСумма\tКатегория\tОписание\n27.12.2026\t-100\tПродукты\tХлеб\n');
+  assert.equal(tsv.ok, true);
+  assert.deepEqual(tsv.transactions[0], { type: 'expense', amount: 10000, category: 'Продукты', comment: 'Хлеб', date: '2026-12-27' });
+
+  // преамбула без цифр со словами «дата/сумма» и запятой не становится заголовком
+  const pre = 'Выписка: дата, сумма\nДата операции;Сумма операции;Категория;Описание\n27.12.2026;-100,00;Продукты;Хлеб\n';
+  const p = F.parseCsvTransactions(pre);
+  assert.equal(p.ok, true);
+  assert.equal(p.transactions.length, 1);
+
+  // длинное имя колонки (44 символа) и имя с уточнением в скобках распознаются
+  const longHeader = F.parseCsvTransactions('Дата совершения операции по банковской карте;Сумма операции (руб.);Категория\n27.12.2026;-100,00;Продукты\n');
+  assert.equal(longHeader.ok, true);
+  assert.equal(longHeader.transactions[0].amount, 10000);
+});
+
+test('smoke 1.1.1: элементы UI, мосты, обёртки и защита чужих кэшей на месте', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+
+  const html = read('index.html');
+  for (const id of ['adviceLine', 'recurringList', 'recDialog', 'importCsvInput', 'importCsvBtn', 'exportCsvBtn', 'backupHint', 'lastBackupNote', 'recDaySelect']) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  const app = read('app.js');
+  for (const needle of ['FinTechAndroid', 'chrome.webview', 'saveTextFile', 'data-platform', '__finTechSaveResult']) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  const sw = read('sw.js');
+  assert.ok(sw.includes("key.startsWith('fintech-')"), 'SW должен удалять только свои кэши fintech-*');
+
+  const mf = JSON.parse(read('manifest.json'));
+  assert.ok(Array.isArray(mf.shortcuts) && mf.shortcuts.some((s) => s.url === './?new=1'), 'shortcut новой операции');
+
+  assert.ok(read('android/AndroidManifest.xml').includes('android:allowBackup="false"'), 'allowBackup=false');
+  assert.ok(read('android/build.ps1').includes('KeyStorePass'), 'KeyStorePass в android/build.ps1');
+  assert.ok(read('desktop/Program.cs').includes('saveFileResult'), 'мост exe');
+  assert.ok(read('desktop/build.ps1').includes('win64.zip'), 'zip win64 в desktop/build.ps1');
+});
+
+// ---------- 0.2.2: импорт выписок банков, прогноз регулярных платежей ----------
+
+test('suggestCategory: категории банков и ключевые слова → стандартные категории FinTech', () => {
+  // точное совпадение со стандартной категорией не меняется
+  assert.equal(F.suggestCategory('expense', 'Продукты', 'Пятёрочка'), 'Продукты');
+  assert.equal(F.suggestCategory('income', 'Зарплата', ''), 'Зарплата');
+  // названия категорий Сбербанка / Т-Банка / Альфа-Банка
+  assert.equal(F.suggestCategory('expense', 'Супермаркеты', ''), 'Продукты');
+  assert.equal(F.suggestCategory('expense', 'Рестораны', ''), 'Кафе и рестораны');
+  assert.equal(F.suggestCategory('expense', 'Фастфуд', ''), 'Кафе и рестораны');
+  assert.equal(F.suggestCategory('expense', 'ЖКХ', ''), 'Жильё');
+  assert.equal(F.suggestCategory('expense', 'Мобильная связь', ''), 'Связь');
+  assert.equal(F.suggestCategory('expense', 'Аптеки', ''), 'Здоровье');
+  assert.equal(F.suggestCategory('expense', 'Одежда и аксессуары', ''), 'Покупки');
+  assert.equal(F.suggestCategory('expense', 'Авиабилеты', ''), 'Путешествия');
+  assert.equal(F.suggestCategory('expense', 'Такси', ''), 'Транспорт');
+  // ключевые слова в описании: регистр и ё/е не важны
+  assert.equal(F.suggestCategory('expense', '', 'Магазин ПЯТЁРОЧКА'), 'Продукты');
+  assert.equal(F.suggestCategory('expense', 'Другое', 'АЗС Лукойл, бензин'), 'Транспорт');
+  assert.equal(F.suggestCategory('expense', 'Другое', 'Кофейня у дома'), 'Кафе и рестораны');
+  assert.equal(F.suggestCategory('expense', 'Супермаркеты', 'ООО Пятерочка'), 'Продукты');
+  assert.equal(F.suggestCategory('income', '', 'Зарплата за декабрь'), 'Зарплата');
+  assert.equal(F.suggestCategory('income', 'Другое', 'Кэшбэк по карте'), 'Проценты');
+  assert.equal(F.suggestCategory('income', 'Другое', 'Возврат покупки'), 'Возврат');
+  assert.equal(F.suggestCategory('income', 'Супермаркеты', 'Возврат в Пятёрочка'), 'Возврат');
+  // неизвестная категория сохраняется, пустая → «Другое», длинная обрезается
+  assert.equal(F.suggestCategory('expense', 'Переводы', ''), 'Переводы');
+  assert.equal(F.suggestCategory('expense', '  ', 'непонятный магазин'), 'Другое');
+  assert.equal(F.suggestCategory('expense', 'К'.repeat(80), '').length, 60);
+  // мусорные входы не роняют
+  assert.equal(F.suggestCategory('expense', null, null), 'Другое');
+});
+
+test('parseCsvTransactions: выписки Сбербанка, Т-Банка и Альфа-Банка — шапки, категории, Unicode-минус', () => {
+  const sber = '\uFEFF' + [
+    'Выписка по счёту дебетовой карты',
+    'Дата операции;Дата платежа;Номер карты;Статус операции;Сумма операции;Валюта операции;Сумма платежа;Валюта платежа;Кэшбэк;Категория;MCC;Описание;Бонусы (включая кэшбэк);Ваша выгода;Округление на счете;Сумма операции с округлением',
+    '25.12.2026 19:40;25.12.2026;2202 20** **** 1234;OK;−1 234,56;RUB;1 234,56;RUB;12,35;Супермаркеты;5411;"ООО ""Пятёрочка""";12,35;0,00;0,00;1 234,56',
+    '24.12.2026 09:15;24.12.2026;2202 20** **** 1234;OK;-450,00;RUB;450,00;RUB;0,00;Рестораны;5812;"Кафе ""Пушкин""";0,00;0,00;0,00;450,00',
+    '23.12.2026 10:00;23.12.2026;2202 20** **** 1234;OK;-3 500,00;RUB;3 500,00;RUB;0,00;ЖКХ;4900;"ООО ""УК Жилищник""";0,00;0,00;0,00;3 500,00',
+    '22.12.2026 12:30;22.12.2026;2202 20** **** 1234;OK;+150 000,00;RUB;150 000,00;RUB;0,00;Зарплата;0000;"ООО ""Работа""";0,00;0,00;0,00;150 000,00',
+    '21.12.2026 08:05;21.12.2026;2202 20** **** 1234;OK;-2 000,00;RUB;2 000,00;RUB;0,00;Переводы;0000;Перевод на карту;0,00;0,00;0,00;2 000,00'
+  ].join('\r\n');
+  const r = F.parseCsvTransactions(sber);
+  assert.equal(r.ok, true);
+  assert.equal(r.skipped, 0);
+  assert.equal(r.transactions.length, 5);
+  assert.deepEqual(r.transactions.map((t) => [t.date, t.type, t.amount, t.category, t.comment]), [
+    ['2026-12-25', 'expense', 123456, 'Продукты', 'ООО "Пятёрочка"'],
+    ['2026-12-24', 'expense', 45000, 'Кафе и рестораны', 'Кафе "Пушкин"'],
+    ['2026-12-23', 'expense', 350000, 'Жильё', 'ООО "УК Жилищник"'],
+    ['2026-12-22', 'income', 15000000, 'Зарплата', 'ООО "Работа"'],
+    ['2026-12-21', 'expense', 200000, 'Переводы', 'Перевод на карту']
+  ]);
+
+  const tbank = [
+    'Дата операции;Дата платежа;Номер карты;Статус;Сумма операции;Валюта операции;Сумма платежа;Валюта платежа;Кэшбэк;Категория;MCC;Описание',
+    '20.12.2026 18:22;20.12.2026;*1234;OK;−1 000,00;RUB;1 000,00;RUB;10,00;Супермаркеты;5411;Магнит у дома',
+    '19.12.2026 11:00;19.12.2026;*1234;OK;−2 500,00;RUB;2 500,00;RUB;0,00;Аптеки;5912;Аптека 36,6',
+    '18.12.2026 07:45;18.12.2026;*1234;OK;+50 000,00;RUB;50 000,00;RUB;0,00;Переводы;0000;Перевод от Ивана'
+  ].join('\n');
+  const tb = F.parseCsvTransactions(tbank);
+  assert.equal(tb.ok, true);
+  assert.deepEqual(tb.transactions.map((t) => [t.amount, t.category, t.type]), [
+    [100000, 'Продукты', 'expense'],
+    [250000, 'Здоровье', 'expense'],
+    [5000000, 'Переводы', 'income']
+  ]);
+
+  const alfa = [
+    'Дата операции;Категория;Сумма;Описание',
+    '17.12.2026;Кафе;−300,50;Кофейня',
+    '16.12.2026;Развлечения;-1 200,00;Кинотеатр'
+  ].join('\n');
+  const al = F.parseCsvTransactions(alfa);
+  assert.equal(al.ok, true);
+  assert.deepEqual(al.transactions.map((t) => [t.amount, t.category]), [
+    [30050, 'Кафе и рестораны'],
+    [120000, 'Развлечения']
+  ]);
+});
+
+test('recurringForecast: ближайшие дни по активным шаблонам, clamp, нижняя граница и итоги', () => {
+  const data = F.normalizeData({
+    version: 1, transactions: [],
+    recurring: [
+      { id: 'rent', type: 'expense', amount: 3500000, category: 'Жильё', comment: 'Аренда', day: 5, active: true, startDate: '2027-01-05', nextDate: '2027-01-05', createdAt: 1 },
+      { id: 'salary', type: 'income', amount: 15000000, category: 'Зарплата', comment: '', day: 10, active: true, startDate: '2027-01-10', nextDate: '2027-01-10', createdAt: 2 },
+      { id: 'off', type: 'expense', amount: 99900, category: 'Связь', comment: '', day: 3, active: false, startDate: '2027-01-03', nextDate: '2027-01-03', createdAt: 3 },
+      { id: 'card', type: 'expense', amount: 50000, category: 'Связь', comment: '', day: 31, active: true, startDate: '2027-01-31', nextDate: '2027-01-31', createdAt: 4 }
+    ]
+  });
+
+  const f = F.recurringForecast(data, '2026-12-27', { days: 30 });
+  assert.equal(f.from, '2026-12-27');
+  assert.equal(f.to, '2027-01-26');
+  assert.deepEqual(f.items.map((i) => [i.date, i.templateId, i.type, i.amount, i.category]), [
+    ['2027-01-05', 'rent', 'expense', 3500000, 'Жильё'],
+    ['2027-01-10', 'salary', 'income', 15000000, 'Зарплата']
+  ]);
+  assert.equal(f.expense, 3500000);
+  assert.equal(f.income, 15000000);
+  assert.equal(f.net, 11500000);
+
+  const f2 = F.recurringForecast(data, '2026-12-27', { days: 60 });
+  assert.equal(f2.to, '2027-02-25');
+  assert.deepEqual(f2.items.map((i) => i.date), ['2027-01-05', '2027-01-10', '2027-01-31', '2027-02-05', '2027-02-10']);
+
+  const f3 = F.recurringForecast(data, '2026-12-27', { days: 90 });
+  assert.equal(f3.to, '2027-03-27');
+  assert.deepEqual(f3.items.map((i) => i.date), [
+    '2027-01-05', '2027-01-10', '2027-01-31',
+    '2027-02-05', '2027-02-10', '2027-02-28',
+    '2027-03-05', '2027-03-10'
+  ]);
+
+  // nextDate — нижняя граница: декабрьское 5-е (раньше nextDate 20.12) не показывается
+  const edge = F.normalizeData({ version: 1, transactions: [], recurring: [
+    { id: 'e', type: 'expense', amount: 100, category: 'Связь', day: 5, active: true, startDate: '2026-10-01', nextDate: '2026-12-20', createdAt: 1 }
+  ] });
+  assert.deepEqual(F.recurringForecast(edge, '2026-12-27', { days: 30 }).items.map((i) => i.date), ['2027-01-05']);
+
+  // даты раньше сегодня не показываем (если nextDate не успел сдвинуться)
+  const past = F.normalizeData({ version: 1, transactions: [], recurring: [
+    { id: 'p', type: 'expense', amount: 100, category: 'Связь', day: 5, active: true, startDate: '2026-10-01', nextDate: '2026-12-01', createdAt: 1 }
+  ] });
+  assert.deepEqual(F.recurringForecast(past, '2026-12-27', { days: 30 }).items.map((i) => i.date), ['2027-01-05']);
+
+  // пустые данные / нет активных — пустой прогноз; days по умолчанию 30
+  const empty = F.recurringForecast(F.emptyData(), '2026-12-27');
+  assert.equal(empty.from, '2026-12-27');
+  assert.equal(empty.to, '2027-01-26');
+  assert.equal(empty.days, 30);
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.income, 0);
+  assert.equal(empty.expense, 0);
+  assert.equal(empty.net, 0);
+});
+
+// ---------- 0.3.0: бюджеты по категориям и цели/накопления ----------
+
+function dataWithExtras() {
+  return F.normalizeData({
+    version: 1,
+    transactions: [
+      tx('i1', 'income', 10000000, '2026-12-01', 'Зарплата', '', 1),
+      tx('e1', 'expense', 250000, '2026-12-05', 'Продукты', 'Магазин', 2),
+      tx('e2', 'expense', 620000, '2026-12-10', 'Кафе и рестораны', 'Ужин', 3),
+      tx('e3', 'expense', 99900, '2026-11-10', 'Продукты', 'Ноябрь', 4),
+      tx('e4', 'expense', 50000, '2026-12-11', 'Связь', 'Тариф', 5)
+    ],
+    budgets: [
+      { id: 'b1', category: 'Продукты', limit: 500000, createdAt: 10 },
+      { id: 'b2', category: 'Кафе и рестораны', limit: 500000, createdAt: 11 }
+    ],
+    goals: [
+      { id: 'g1', title: 'Подушка', target: 10000000, saved: 2500000, deadline: '2027-01-06', createdAt: 12 }
+    ]
+  });
+}
+
+test('0.3.0: бюджеты и цели нормализуются, хранятся, экспортируются и сохраняются при операциях', () => {
+  // без бюджетов/целей форма данных прежняя (обратная совместимость)
+  assert.deepEqual(F.normalizeData({ version: 1, transactions: [] }), { version: 1, transactions: [], recurring: [] });
+
+  const d = dataWithExtras();
+  assert.equal(d.budgets.length, 2);
+  assert.equal(d.goals.length, 1);
+
+  const junk = F.normalizeData({
+    version: 1, transactions: [], recurring: [],
+    budgets: [
+      { id: 'b1', category: 'Продукты', limit: 500000, createdAt: 1 },
+      { id: 'b1', category: 'Кафе', limit: 100, createdAt: 2 }, // дубль id
+      { id: 'b2', category: 'Продукты', limit: 300, createdAt: 3 }, // дубль категории
+      { id: 'b3', category: '', limit: 100 }, // нет категории
+      { id: 'b4', category: 'Связь', limit: -5 }, // плохой лимит
+      { id: 'b5', category: 'Связь', limit: 1.5 }, // не целые копейки
+      { id: 'b6', category: 'Связь', limit: 12300, createdAt: 4 }
+    ],
+    goals: [
+      { id: 'g1', title: ' Отпуск ', target: 5000000, saved: 0, deadline: '2027-06-01', createdAt: 1 },
+      { id: 'g1', title: 'Дубль', target: 1000 }, // дубль id
+      { id: 'g2', title: '', target: 1000 }, // нет названия
+      { id: 'g3', title: 'К'.repeat(80), target: 1000, saved: 200, createdAt: 2 },
+      { id: 'g4', title: 'Плохая цель', target: 0 },
+      { id: 'g5', title: 'Плохой срок', target: 1000, deadline: '2027-02-30' }
+    ]
+  });
+  assert.deepEqual(junk.budgets.map((b) => [b.id, b.category, b.limit]), [['b1', 'Продукты', 500000], ['b6', 'Связь', 12300]]);
+  assert.deepEqual(junk.goals.map((g) => [g.id, g.title.length, g.target, g.saved, g.deadline]), [
+    ['g1', 6, 5000000, 0, '2027-06-01'],
+    ['g3', 60, 1000, 200, '']
+  ]);
+
+  // storage roundtrip
+  const st = makeStorage();
+  assert.equal(F.saveData(st, d), true);
+  const loaded = F.loadData(st);
+  assert.deepEqual(loaded.data, d);
+
+  // export/import roundtrip
+  const exp = F.exportData(d, 1700000000000);
+  assert.equal(exp.budgets.length, 2);
+  assert.equal(exp.goals.length, 1);
+  const back = F.importData(JSON.stringify(exp));
+  assert.equal(back.ok, true);
+  assert.deepEqual(back.data, d);
+  // битые бюджеты/цели в импорте считаются пропущенными
+  const partial = F.importData({
+    app: 'fintech', version: 1, transactions: [],
+    budgets: [{ id: 'ok', category: 'Продукты', limit: 1000 }, { id: 'bad', category: 'Продукты', limit: 0 }],
+    goals: [{ id: 'g', title: 'Цель', target: 1000 }, { id: 'bad', title: '', target: 1000 }]
+  });
+  assert.equal(partial.ok, true);
+  assert.equal(partial.data.budgets.length, 1);
+  assert.equal(partial.data.goals.length, 1);
+  assert.equal(partial.skipped, 2);
+
+  // операции и регулярные платежи не теряют бюджеты и цели
+  const added = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-12' }, { now: 20 });
+  assert.equal(added.ok, true);
+  assert.deepEqual(added.data.budgets, d.budgets);
+  assert.deepEqual(added.data.goals, d.goals);
+  const removed = F.removeTransaction(added.data, 'e1');
+  assert.deepEqual(removed.data.budgets, d.budgets);
+  const csv = F.importCsvTransactions(d, [{ type: 'expense', amount: 5000, category: 'Связь', comment: '', date: '2026-12-13' }], { now: 30 });
+  assert.deepEqual(csv.data.budgets, d.budgets);
+  const rec = F.applyRecurring({ ...d, recurring: [{ id: 'r', type: 'expense', amount: 100, category: 'Связь', comment: '', day: 12, active: true, startDate: '2026-12-12', nextDate: '2026-12-12', createdAt: 1 }] }, '2026-12-27', { now: 40 });
+  assert.deepEqual(rec.data.budgets, d.budgets);
+  assert.deepEqual(rec.data.goals, d.goals);
+});
+
+test('0.3.0: CRUD бюджетов и статус расходов за месяц', () => {
+  let r = F.addBudget(F.emptyData(), { category: 'Продукты', limit: '5 000,50' }, { now: 100, id: 'b1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.budget.limit, 500050);
+  assert.equal(F.addBudget(F.emptyData(), { category: '', limit: '100' }).error, 'category');
+  assert.equal(F.addBudget(F.emptyData(), { category: 'Продукты', limit: '0' }).error, 'amount');
+  assert.equal(F.addBudget(r.data, { category: 'Продукты', limit: '100' }).error, 'duplicate');
+  assert.equal(F.addBudget(null, { category: 'Продукты', limit: '100' }, { now: 1, id: 'x' }).ok, true);
+
+  let e = F.editBudget(r.data, 'b1', { limit: '7000' }, { now: 200 });
+  assert.equal(e.ok, true);
+  assert.equal(e.budget.limit, 700000);
+  assert.equal(e.budget.category, 'Продукты');
+  assert.equal(e.budget.createdAt, 100);
+  const r2 = F.addBudget(e.data, { category: 'Связь', limit: '1000' }, { now: 101, id: 'b2' }).data;
+  assert.equal(F.editBudget(r2, 'b2', { category: 'Продукты' }).error, 'duplicate');
+  assert.deepEqual(F.editBudget(r2, 'b2', { category: 'Связь', limit: '1200' }).budget.limit, 120000);
+  assert.equal(F.editBudget(r2, 'nope', { limit: '1' }).error, 'not_found');
+  const rmB = F.removeBudget(r2, 'b1');
+  assert.equal(rmB.ok, true);
+  assert.equal(F.removeBudget(rmB.data, 'b1').error, 'not_found');
+
+  const d = F.normalizeData({
+    version: 1,
+    transactions: [
+      tx('e1', 'expense', 250000, '2026-12-05', 'Продукты', '', 1),
+      tx('e2', 'expense', 620000, '2026-12-10', 'Кафе и рестораны', '', 2),
+      tx('e3', 'expense', 99900, '2026-11-10', 'Продукты', '', 3),
+      tx('e4', 'income', 100000, '2026-12-02', 'Продукты', '', 4),
+      tx('e5', 'expense', 50000, '2026-12-11', 'Связь', '', 5)
+    ],
+    budgets: [
+      { id: 'b1', category: 'Продукты', limit: 500000, createdAt: 1 },
+      { id: 'b2', category: 'Кафе и рестораны', limit: 500000, createdAt: 2 }
+    ]
+  });
+  const st = F.budgetStatus(d, { mode: 'month', anchor: '2026-12-27' });
+  assert.deepEqual(st.map((s) => [s.id, s.category, s.limit, s.spent, s.left, s.over]), [
+    ['b1', 'Продукты', 500000, 250000, 250000, false],
+    ['b2', 'Кафе и рестораны', 500000, 620000, -120000, true]
+  ]);
+  assert.equal(st[0].share, 0.5);
+  assert.ok(Math.abs(st[1].share - 1.24) < 1e-9);
+  // недельный/годовой вид берёт месяц якоря
+  assert.equal(F.budgetStatus(d, { mode: 'week', anchor: '2026-12-27' })[0].spent, 250000);
+  assert.equal(F.budgetStatus(d, { mode: 'month', anchor: '2026-11-15' })[0].spent, 99900);
+  assert.deepEqual(F.budgetStatus(F.emptyData(), { mode: 'month', anchor: '2026-12-27' }), []);
+});
+
+test('0.3.0: CRUD целей, пополнение и прогресс', () => {
+  let r = F.addGoal(F.emptyData(), { title: 'Отпуск', target: '100 000', deadline: '2027-01-06' }, { now: 100, id: 'g1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.goal.target, 10000000);
+  assert.equal(r.goal.saved, 0);
+  assert.equal(r.goal.deadline, '2027-01-06');
+  assert.equal(F.addGoal(F.emptyData(), { title: '', target: '100' }).error, 'title');
+  assert.equal(F.addGoal(F.emptyData(), { title: 'x'.repeat(61), target: '100' }, { now: 1, id: 'g' }).error, 'title');
+  assert.equal(F.addGoal(F.emptyData(), { title: 'Цель', target: '0' }).error, 'target');
+  assert.equal(F.addGoal(F.emptyData(), { title: 'Цель', target: '100', saved: '-1' }).error, 'saved');
+  assert.equal(F.addGoal(F.emptyData(), { title: 'Цель', target: '100', deadline: '2027-02-30' }).error, 'deadline');
+
+  const c = F.contributeGoal(r.data, 'g1', '25 000', { now: 200 });
+  assert.equal(c.ok, true);
+  assert.equal(c.goal.saved, 2500000);
+  assert.equal(c.goal.createdAt, 100);
+  assert.equal(F.contributeGoal(c.data, 'g1', '0', { now: 201 }).error, 'amount');
+  assert.equal(F.contributeGoal(c.data, 'g1', '9999999999', { now: 201 }).error, 'amount');
+  assert.equal(F.contributeGoal(c.data, 'nope', '100').error, 'not_found');
+
+  let e = F.editGoal(c.data, 'g1', { saved: '30000', deadline: '' }, { now: 202 });
+  assert.equal(e.ok, true);
+  assert.equal(e.goal.saved, 3000000);
+  assert.equal(e.goal.deadline, '');
+  assert.equal(F.editGoal(c.data, 'nope', { title: 'x' }).error, 'not_found');
+  assert.equal(F.editGoal(c.data, 'g1', { target: '0' }).error, 'target');
+  const rmG = F.removeGoal(c.data, 'g1');
+  assert.equal(rmG.ok, true);
+  assert.equal(F.removeGoal(rmG.data, 'g1').error, 'not_found');
+
+  const d = F.normalizeData({
+    version: 1, transactions: [],
+    goals: [
+      { id: 'g1', title: 'Подушка', target: 10000000, saved: 2500000, deadline: '2027-01-06', createdAt: 1 },
+      { id: 'g2', title: 'Копилка', target: 100000, saved: 120000, deadline: '2026-12-01', createdAt: 2 },
+      { id: 'g3', title: 'Без срока', target: 100000, saved: 0, createdAt: 3 }
+    ]
+  });
+  const st = F.goalStatus(d, '2026-12-27');
+  assert.deepEqual(st.map((g) => [g.id, g.left, g.done, g.daysLeft, g.overdue]), [
+    ['g1', 7500000, false, 10, false],
+    ['g2', 0, true, 0, false],
+    ['g3', 100000, false, null, false]
+  ]);
+  assert.equal(st[0].share, 0.25);
+  assert.equal(st[1].share, 1);
+  assert.equal(st[2].share, 0);
+  // просроченная незакрытая цель
+  const overdue = F.goalStatus({ version: 1, transactions: [], recurring: [], goals: [
+    { id: 'g4', title: 'Долг', target: 1000, saved: 100, deadline: '2026-12-01', createdAt: 1 }
+  ] }, '2026-12-27');
+  assert.equal(overdue[0].overdue, true);
+  assert.equal(overdue[0].daysLeft, 0);
+  assert.deepEqual(F.goalStatus(F.emptyData(), '2026-12-27'), []);
+});
+
+test('0.3.0: свои категории — добавить, удалить, сбросить и сохранить', () => {
+  const defE = F.CATEGORY_SETS.expense.map((c) => c.key);
+  const defI = F.CATEGORY_SETS.income.map((c) => c.key);
+
+  // по умолчанию — стандартные наборы
+  assert.deepEqual(F.listCategories(F.emptyData(), 'expense').map((c) => c.key), defE);
+  assert.deepEqual(F.listCategories(null, 'income').map((c) => c.key), defI);
+  assert.equal(F.listCategories(F.emptyData(), 'expense').find((c) => c.key === 'Продукты').icon, 'bag');
+  assert.deepEqual(F.listCategories(F.emptyData(), 'other'), []);
+
+  // добавление своей категории
+  let r = F.addCategory(F.emptyData(), 'expense', '  Спорт  ');
+  assert.equal(r.ok, true);
+  assert.equal(r.category.key, 'Спорт');
+  assert.equal(r.category.icon, 'tag');
+  assert.equal(F.listCategories(r.data, 'expense').some((c) => c.key === 'Спорт'), true);
+  assert.equal(F.listCategories(r.data, 'income').some((c) => c.key === 'Спорт'), false);
+  assert.equal(r.data.categories.expense.includes('Спорт'), true);
+  assert.deepEqual(r.data.categories.income, defI);
+  assert.equal(F.addCategory(r.data, 'expense', 'спорт').error, 'duplicate');
+  assert.equal(F.addCategory(r.data, 'expense', '').error, 'name');
+  assert.equal(F.addCategory(r.data, 'expense', 'x'.repeat(61)).error, 'name');
+  assert.equal(F.addCategory(r.data, 'expense', 'x'.repeat(60)).ok, true);
+  assert.equal(F.addCategory(r.data, 'other', 'Спорт').error, 'type');
+  // та же категория в другом типе — отдельный список
+  assert.equal(F.addCategory(r.data, 'income', 'Спорт').ok, true);
+
+  // удаление своей категории возвращает к стандартному набору без ключа categories
+  const rm = F.removeCategory(r.data, 'expense', 'Спорт');
+  assert.equal(rm.ok, true);
+  assert.equal(rm.data.categories, undefined);
+  assert.equal(F.removeCategory(r.data, 'expense', 'Нет такой').error, 'not_found');
+
+  // удаление стандартной категории
+  const rb = F.removeCategory(F.emptyData(), 'expense', 'Другое');
+  assert.equal(rb.ok, true);
+  assert.equal(F.listCategories(rb.data, 'expense').some((c) => c.key === 'Другое'), false);
+  assert.deepEqual(F.listCategories(rb.data, 'income').map((c) => c.key), defI);
+  assert.equal(F.removeCategory(rb.data, 'expense', 'другое').error, 'not_found');
+
+  // нельзя удалить последнюю категорию типа
+  let one = F.emptyData();
+  for (const name of defE.slice(1)) one = F.removeCategory(one, 'expense', name).data;
+  assert.deepEqual(F.listCategories(one, 'expense').map((c) => c.key), ['Продукты']);
+  assert.equal(F.removeCategory(one, 'expense', 'Продукты').error, 'last');
+
+  // сброс к стандартным
+  const reset = F.resetCategories(rb.data);
+  assert.equal(reset.ok, true);
+  assert.deepEqual(F.listCategories(reset.data, 'expense').map((c) => c.key), defE);
+  assert.equal(reset.data.categories, undefined);
+
+  // нормализация categories из импорта/хранилища
+  const norm = F.normalizeData({
+    version: 1, transactions: [], recurring: [],
+    categories: {
+      expense: [' Еда ', 'еда', '', 'Спорт', 5, 'x'.repeat(70), 'Продукты'],
+      income: ['Зарплата', 'Аванс', 'аванс']
+    }
+  });
+  assert.deepEqual(norm.categories, { expense: ['Еда', 'Спорт', 'Продукты'], income: ['Зарплата', 'Аванс'] });
+  // стандартный набор не сохраняется лишним ключом
+  assert.equal(F.normalizeData({ version: 1, transactions: [], categories: { expense: defE, income: defI } }).categories, undefined);
+  assert.equal(F.normalizeData({ version: 1, transactions: [], categories: { expense: [], income: [] } }).categories, undefined);
+  // битый/пустой список одного типа заменяется стандартным
+  const partial = F.normalizeData({ version: 1, transactions: [], categories: { expense: ['Еда'], income: [] } });
+  assert.deepEqual(partial.categories, { expense: ['Еда'], income: defI });
+
+  // хранилище, экспорт и импорт
+  const st = makeStorage();
+  assert.equal(F.saveData(st, rb.data), true);
+  assert.deepEqual(F.loadData(st).data, rb.data);
+  const exp = F.exportData(rb.data, 1700000000000);
+  assert.deepEqual(exp.categories, rb.data.categories);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.deepEqual(imp.data, rb.data);
+  const impPartial = F.importData({ app: 'fintech', version: 1, transactions: [], categories: { expense: ['Еда', 'еда', 'Спорт'] } });
+  assert.deepEqual(impPartial.data.categories.expense, ['Еда', 'Спорт']);
+  assert.deepEqual(impPartial.data.categories.income, defI);
+
+  // операции, регулярные, бюджеты и цели сохраняют свои категории
+  const withCats = F.normalizeData({
+    ...dataWithExtras(),
+    categories: { expense: ['Продукты', 'Спорт'], income: defI }
+  });
+  const added = F.addTransaction(withCats, { type: 'expense', amount: '100', category: 'Спорт', date: '2026-12-12' }, { now: 20 });
+  assert.deepEqual(added.data.categories, withCats.categories);
+  const budget = F.addBudget(withCats, { category: 'Спорт', limit: '1000' }, { now: 21, id: 'b3' });
+  assert.deepEqual(budget.data.categories, withCats.categories);
+  const goal = F.addGoal(withCats, { title: 'Цель', target: '1000' }, { now: 22, id: 'g9' });
+  assert.deepEqual(goal.data.categories, withCats.categories);
+  const rec = F.addRecurring(withCats, { type: 'expense', amount: '100', category: 'Спорт', day: 5 }, { now: 23, today: '2026-12-01' });
+  assert.deepEqual(rec.data.categories, withCats.categories);
+  // бюджет по своей категории считается
+  const stBudget = F.budgetStatus(budget.data, { mode: 'month', anchor: '2026-12-27' });
+  assert.equal(stBudget.length, 3);
+  assert.equal(stBudget.find((b) => b.category === 'Спорт').spent, 0);
+});
+
+// ---------- 0.4.0: локальные профили и стартовый экран ----------
+
+test('0.4.0: профили — создание, список, переименование, удаление, активный', () => {
+  const st = makeStorage();
+  const d1 = F.normalizeData({ version: 1, transactions: [tx('a', 'income', 100000, '2026-12-01', 'Зарплата')] });
+
+  // пустое хранилище и отсутствие storage
+  assert.deepEqual(F.loadProfiles(st), { list: [], activeId: null, migratedLegacy: false });
+  assert.deepEqual(F.loadProfiles(null), { list: [], activeId: null, migratedLegacy: false });
+  assert.equal(F.profileKey('p1'), F.PROFILE_KEY_PREFIX + 'p1');
+
+  // валидация
+  assert.equal(F.createProfile(st, '   ', d1).error, 'name');
+  assert.equal(F.createProfile(st, 'x'.repeat(F.MAX_PROFILE_NAME_LEN + 1), d1).error, 'name');
+  assert.equal(F.createProfile(null, 'Личный', d1).error, 'storage');
+
+  // создание
+  const c1 = F.createProfile(st, '  Личный   бюджет  ', d1, { now: 1000, id: 'p1' });
+  assert.equal(c1.ok, true);
+  assert.equal(c1.profile.id, 'p1');
+  assert.equal(c1.profile.name, 'Личный бюджет');
+  assert.equal(c1.profile.createdAt, 1000);
+  assert.equal(c1.profile.updatedAt, 1000);
+  assert.deepEqual(F.readProfileData(st, 'p1'), d1);
+  assert.equal(st.getItem(F.profileKey('p1')) !== null, true);
+  assert.equal(F.createProfile(st, 'личный бюджет', d1).error, 'duplicate');
+  assert.equal(F.createProfile(st, 'x'.repeat(F.MAX_PROFILE_NAME_LEN), d1, { now: 1500, id: 'p-long' }).ok, true);
+
+  const c2 = F.createProfile(st, 'Семья', F.emptyData(), { now: 2000, id: 'p2' });
+  assert.equal(c2.ok, true);
+  let idx = F.loadProfiles(st);
+  assert.equal(idx.list.length, 3);
+  assert.equal(idx.activeId, 'p2');
+  assert.deepEqual(idx.list.map((p) => p.name), ['Личный бюджет', 'x'.repeat(F.MAX_PROFILE_NAME_LEN), 'Семья']);
+  assert.deepEqual(F.readProfileData(st, 'p2'), F.emptyData());
+  assert.deepEqual(F.readProfileData(st, 'нет-такого'), F.emptyData());
+
+  // переименование
+  assert.equal(F.renameProfile(st, 'p1', '  ').error, 'name');
+  assert.equal(F.renameProfile(st, 'p1', 'Семья').error, 'duplicate');
+  assert.equal(F.renameProfile(st, 'нет-такого', 'Дом').error, 'not_found');
+  const rn = F.renameProfile(st, 'p1', ' Дом ', { now: 3000 });
+  assert.equal(rn.ok, true);
+  assert.equal(rn.profile.name, 'Дом');
+  assert.equal(rn.profile.updatedAt, 3000);
+  // переименование в своё же имя (с другим регистром) разрешено
+  assert.equal(F.renameProfile(st, 'p1', 'дом', { now: 3100 }).ok, true);
+
+  // запись данных профиля обновляет updatedAt и не трогает чужие профили
+  const d1b = F.normalizeData({ ...d1, transactions: [tx('a', 'income', 100000, '2026-12-01', 'Зарплата'), tx('b', 'expense', 5000, '2026-12-02', 'Продукты')] });
+  assert.equal(F.writeProfileData(st, 'p1', d1b, 4000), true);
+  assert.deepEqual(F.readProfileData(st, 'p1'), d1b);
+  assert.deepEqual(F.readProfileData(st, 'p2'), F.emptyData());
+  assert.equal(F.loadProfiles(st).list.find((p) => p.id === 'p1').updatedAt, 4000);
+  assert.equal(F.writeProfileData(st, 'нет-такого', d1, 4000), false);
+  assert.equal(F.writeProfileData(null, 'p1', d1, 4000), false);
+
+  // активный профиль
+  assert.equal(F.setActiveProfile(st, 'p1').ok, true);
+  assert.equal(F.loadProfiles(st).activeId, 'p1');
+  assert.equal(F.setActiveProfile(st, 'нет-такого').error, 'not_found');
+  assert.equal(F.setActiveProfile(null, 'p1').error, 'storage');
+  assert.equal(F.setActiveProfile(st, null).ok, true);
+  assert.equal(F.loadProfiles(st).activeId, null);
+
+  // очистка данных профиля
+  assert.equal(F.clearProfileData(st, 'p2'), true);
+  assert.deepEqual(F.readProfileData(st, 'p2'), F.emptyData());
+  assert.equal(F.clearProfileData(st, 'нет-такого'), false);
+
+  // удаление: активный удалён — активным становится другой; последний — activeId null
+  assert.equal(F.setActiveProfile(st, 'p1').ok, true);
+  assert.equal(F.deleteProfile(st, 'нет-такого').error, 'not_found');
+  const del1 = F.deleteProfile(st, 'p-long', 5000);
+  assert.equal(del1.ok, true);
+  assert.equal(del1.activeId, 'p1');
+  assert.equal(F.deleteProfile(st, 'p1', 5100).ok, true);
+  assert.equal(F.loadProfiles(st).activeId, 'p2');
+  assert.equal(st.getItem(F.profileKey('p1')), null);
+  assert.equal(st.getItem(F.profileKey('p-long')), null);
+  assert.deepEqual(F.loadProfiles(st).list.map((p) => p.id), ['p2']);
+  const delLast = F.deleteProfile(st, 'p2', 5200);
+  assert.equal(delLast.ok, true);
+  assert.equal(delLast.activeId, null);
+  assert.deepEqual(F.loadProfiles(st).list, []);
+  assert.equal(F.loadProfiles(st).activeId, null);
+
+  // лимит профилей
+  for (let i = 0; i < F.MAX_PROFILES; i++) {
+    assert.equal(F.createProfile(st, 'Профиль ' + i, F.emptyData(), { now: 6000 + i, id: 'm' + i }).ok, true);
+  }
+  assert.equal(F.createProfile(st, 'Лишний', F.emptyData()).error, 'limit');
+  assert.equal(F.loadProfiles(st).list.length, F.MAX_PROFILES);
+});
+
+test('0.4.0: при повреждённом индексе профили не роняют приложение', () => {
+  const st = makeStorage({ [F.PROFILES_KEY]: '{битый json' });
+  assert.deepEqual(F.loadProfiles(st), { list: [], activeId: null, migratedLegacy: false });
+  assert.equal(F.createProfile(st, 'Личный', F.emptyData(), { now: 1, id: 'p1' }).ok, true);
+  assert.equal(F.loadProfiles(st).list.length, 1);
+
+  // мусорные записи в списке отбрасываются, дубли id — тоже
+  const st2 = makeStorage({
+    [F.PROFILES_KEY]: JSON.stringify({
+      version: 1,
+      activeId: 'p2',
+      list: [
+        { id: 'p1', name: 'Первый', createdAt: 1, updatedAt: 2 },
+        { id: 'p1', name: 'Дубль', createdAt: 1, updatedAt: 2 },
+        { id: '', name: 'Без id', createdAt: 1, updatedAt: 2 },
+        { id: 'bad id!', name: 'Кривой id', createdAt: 1, updatedAt: 2 },
+        { id: 'p2', name: '   ', createdAt: 1, updatedAt: 2 },
+        { id: 'p3', name: 'Третий', createdAt: 'x', updatedAt: -5 }
+      ]
+    })
+  });
+  const idx = F.loadProfiles(st2);
+  assert.deepEqual(idx.list.map((p) => p.id), ['p1', 'p3']);
+  assert.equal(idx.activeId, null);
+  assert.equal(idx.list[1].createdAt, 0);
+  assert.equal(idx.list[1].updatedAt, 0);
+
+  // сбой записи в хранилище
+  const broken = {
+    getItem() { return null; },
+    setItem() { throw new Error('QuotaExceededError'); },
+    removeItem() { throw new Error('SecurityError'); }
+  };
+  assert.equal(F.createProfile(broken, 'Личный', F.emptyData()).error, 'storage');
+  assert.equal(F.setActiveProfile(broken, null).error, 'storage');
+  assert.equal(F.writeProfileData(broken, 'p1', F.emptyData()), false);
+  assert.equal(F.clearProfileData(broken, 'p1'), false);
+
+  // сбой записи индекса при удалении: профиль и его данные остаются целы
+  const st3 = makeStorage();
+  F.createProfile(st3, 'Рабочий', F.normalizeData({ version: 1, transactions: [tx('a', 'income', 100000, '2026-12-01', 'Зарплата')] }), { now: 1, id: 'p1' });
+  const origSet = st3.setItem;
+  st3.setItem = function () { throw new Error('QuotaExceededError'); };
+  assert.equal(F.deleteProfile(st3, 'p1').error, 'storage');
+  st3.setItem = origSet;
+  assert.equal(F.loadProfiles(st3).list.length, 1);
+  assert.equal(F.readProfileData(st3, 'p1').transactions.length, 1);
+});
+
+test('0.4.0: миграция старых данных в профиль «Основной»', () => {
+  const old = F.normalizeData({
+    version: 1,
+    transactions: [tx('a', 'income', 100000, '2026-12-01', 'Зарплата')],
+    recurring: [{ id: 'r1', type: 'expense', amount: 50000, category: 'Связь', day: 5, active: true, startDate: '2026-12-01', nextDate: '2027-01-05', createdAt: 1 }],
+    budgets: [{ id: 'b1', category: 'Продукты', limit: 300000, createdAt: 1 }],
+    goals: [{ id: 'g1', title: 'Отпуск', target: 1000000, saved: 0, deadline: '', createdAt: 1 }]
+  });
+  const st = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(old) });
+  const m = F.migrateLegacyProfile(st, 5000);
+  assert.equal(m.created, true);
+  assert.equal(m.migrated, false);
+  assert.equal(m.profile.name, 'Основной');
+  assert.deepEqual(F.readProfileData(st, m.profile.id), old);
+  assert.equal(st.getItem(F.STORAGE_KEY), null); // старый ключ убран после переноса
+  const idx = F.loadProfiles(st);
+  assert.equal(idx.list.length, 1);
+  assert.equal(idx.activeId, m.profile.id);
+  assert.equal(idx.migratedLegacy, true);
+  // повторно не мигрирует
+  assert.equal(F.migrateLegacyProfile(st, 6000).created, false);
+  assert.equal(F.loadProfiles(st).list.length, 1);
+
+  // старый формат finspa.transactions.v1 (рубли + ts)
+  const stLegacy = makeStorage({
+    [F.LEGACY_STORAGE_KEY]: JSON.stringify([
+      { id: 'old1', type: 'expense', amount: 150.5, category: 'Продукты', date: '2026-01-02', comment: '', ts: 1000 }
+    ])
+  });
+  const ml = F.migrateLegacyProfile(stLegacy, 7000);
+  assert.equal(ml.created, true);
+  assert.equal(ml.migrated, true);
+  const dLegacy = F.readProfileData(stLegacy, ml.profile.id);
+  assert.equal(dLegacy.transactions.length, 1);
+  assert.equal(dLegacy.transactions[0].amount, 15050);
+  assert.equal(stLegacy.getItem(F.LEGACY_STORAGE_KEY), null);
+
+  // пустые старые данные не создают профиль
+  const stEmpty = makeStorage();
+  assert.equal(F.migrateLegacyProfile(stEmpty, 1000).created, false);
+  assert.equal(stEmpty.getItem(F.PROFILES_KEY), null);
+  const stEmptyData = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(F.emptyData()) });
+  assert.equal(F.migrateLegacyProfile(stEmptyData, 1000).created, false);
+  assert.equal(F.loadProfiles(stEmptyData).list.length, 0);
+
+  // если профили уже есть — старый ключ не трогаем и новый профиль не создаём
+  const stHas = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(old) });
+  F.createProfile(stHas, 'Рабочий', F.emptyData(), { now: 100, id: 'p1' });
+  const mh = F.migrateLegacyProfile(stHas, 9000);
+  assert.equal(mh.created, false);
+  assert.ok(stHas.getItem(F.STORAGE_KEY) !== null);
+  assert.equal(F.loadProfiles(stHas).list.length, 1);
+
+  // даже если старый ключ не удалось удалить, после удаления профиля данные не воскресают
+  const stStuck = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(old) });
+  const origRemove = stStuck.removeItem;
+  stStuck.removeItem = function (k) {
+    if (k === F.STORAGE_KEY) throw new Error('blocked');
+    origRemove.call(stStuck, k);
+  };
+  const ms = F.migrateLegacyProfile(stStuck, 8000);
+  assert.equal(ms.created, true);
+  assert.ok(stStuck.getItem(F.STORAGE_KEY) !== null);
+  assert.equal(F.loadProfiles(stStuck).migratedLegacy, true);
+  assert.equal(F.deleteProfile(stStuck, ms.profile.id).ok, true);
+  assert.equal(F.migrateLegacyProfile(stStuck, 8100).created, false);
+  assert.equal(F.loadProfiles(stStuck).list.length, 0);
+});
+
+test('0.4.0: имя профиля в экспорте и импорте (необязательное)', () => {
+  const exp = F.exportData(SAMPLE, 1700000000000, '  Семья ');
+  assert.equal(exp.profileName, 'Семья');
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.profileName, 'Семья');
+  assert.deepEqual(imp.data, F.importData(JSON.stringify(F.exportData(SAMPLE, 1700000000000))).data);
+
+  const expNo = F.exportData(SAMPLE, 1700000000000);
+  assert.equal('profileName' in expNo, false);
+  assert.equal('profileName' in F.importData(JSON.stringify(expNo)), false);
+  assert.equal('profileName' in F.importData('[{"id":"o","type":"expense","amount":10,"date":"2026-01-01","category":"X"}]'), false);
+
+  assert.equal(F.importData({ app: 'fintech', version: 1, transactions: [], profileName: '  Семья  ' }).profileName, 'Семья');
+  assert.equal(F.importData({ app: 'fintech', version: 1, transactions: [], profileName: 'x'.repeat(50) }).profileName, undefined);
+  assert.equal(F.importData({ app: 'fintech', version: 1, transactions: [], profileName: 123 }).profileName, undefined);
+});
+
+// ---------- граничные случаи и регрессии ----------
+
+test('0.4.0: applyRecurring сохраняет свои категории', () => {
+  const defE = F.CATEGORY_SETS.expense.map((c) => c.key);
+  const defI = F.CATEGORY_SETS.income.map((c) => c.key);
+  const base = F.normalizeData({
+    version: 1,
+    transactions: [],
+    recurring: [
+      { id: 'r', type: 'expense', amount: 10000, category: 'Спортзал', day: 5, active: true, startDate: '2026-12-05', nextDate: '2026-12-05', createdAt: 1 }
+    ],
+    budgets: [{ id: 'b', category: 'Спортзал', limit: 50000, createdAt: 1 }],
+    goals: [{ id: 'g', title: 'Кроссовки', target: 100000, saved: 0, deadline: '', createdAt: 1 }],
+    categories: { expense: defE.concat(['Спортзал']), income: defI }
+  });
+  const res = F.applyRecurring(base, '2026-12-05', { now: 100 });
+  assert.equal(res.added, 1);
+  assert.deepEqual(res.data.categories, base.categories);
+  assert.deepEqual(res.data.budgets, base.budgets);
+  assert.deepEqual(res.data.goals, base.goals);
+  assert.equal(F.listCategories(res.data, 'expense').some((c) => c.key === 'Спортзал'), true);
+  // и при сдвиге nextDate без новых операций (повторный запуск на следующий день)
+  const next = F.applyRecurring(base, '2026-12-06', { now: 101 });
+  assert.deepEqual(next.data.categories, base.categories);
+});
+
+test('0.4.0: операции и импорт CSV сохраняют свои категории', () => {
+  const defI = F.CATEGORY_SETS.income.map((c) => c.key);
+  const base = F.normalizeData({
+    version: 1,
+    transactions: [tx('a', 'expense', 10000, '2026-12-05', 'Спорт', '', 1)],
+    categories: { expense: ['Спорт', 'Продукты'], income: defI }
+  });
+  const added = F.addTransaction(base, { type: 'expense', amount: '100', category: 'Спорт', date: '2026-12-06' }, { now: 2 });
+  assert.deepEqual(added.data.categories, base.categories);
+  const edited = F.editTransaction(base, 'a', { type: 'expense', amount: '200', category: 'Продукты', date: '2026-12-05', comment: '' }, { now: 3 });
+  assert.equal(edited.ok, true);
+  assert.deepEqual(edited.data.categories, base.categories);
+  const removed = F.removeTransaction(base, 'a');
+  assert.deepEqual(removed.data.categories, base.categories);
+  const csv = F.importCsvTransactions(base, [{ type: 'expense', amount: 5000, category: 'Спорт', comment: '', date: '2026-12-07' }], { now: 4 });
+  assert.deepEqual(csv.data.categories, base.categories);
+});
+
+test('0.4.0: бюджет учитывает категорию без учёта регистра', () => {
+  const d = F.normalizeData({
+    version: 1,
+    transactions: [
+      { id: 'e1', type: 'expense', amount: 10000, category: 'продукты', date: '2026-12-05', comment: '', createdAt: 1 },
+      { id: 'e2', type: 'expense', amount: 5000, category: 'ПРОДУКТЫ', date: '2026-12-31', comment: '', createdAt: 2 }
+    ],
+    budgets: [{ id: 'b', category: 'Продукты', limit: 50000, createdAt: 1 }]
+  });
+  const st = F.budgetStatus(d, { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(st.length, 1);
+  assert.equal(st[0].spent, 15000);
+  assert.equal(st[0].left, 35000);
+  assert.equal(st[0].over, false);
+});
+
+test('0.4.0: importData считает битые и дублирующиеся категории в skipped', () => {
+  const r = F.importData({
+    app: 'fintech', version: 1, transactions: [],
+    categories: { expense: ['Еда', '', 5, 'x'.repeat(70), 'еда', 'Спорт'], income: [] }
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.data.categories.expense, ['Еда', 'Спорт']);
+  assert.equal(r.skipped, 4);
+  // стандартные списки — не «пропущенные»
+  const std = F.importData({
+    app: 'fintech', version: 1, transactions: [],
+    categories: { expense: F.CATEGORY_SETS.expense.map((c) => c.key), income: F.CATEGORY_SETS.income.map((c) => c.key) }
+  });
+  assert.equal(std.skipped, 0);
+  assert.equal(std.data.categories, undefined);
+});
+
+test('0.4.0: границы бюджетов, целей и прогноза регулярных', () => {
+  // ровно лимит — не перерасход; расход 31-го числа попадает в месяц
+  const d = F.normalizeData({
+    version: 1,
+    transactions: [tx('e', 'expense', 50000, '2026-12-31', 'Связь', '', 1)],
+    budgets: [{ id: 'b', category: 'Связь', limit: 50000, createdAt: 1 }]
+  });
+  const st = F.budgetStatus(d, { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(st[0].spent, 50000);
+  assert.equal(st[0].left, 0);
+  assert.equal(st[0].over, false);
+
+  // срок «сегодня» — ещё не просрочка
+  const g = F.goalStatus(F.normalizeData({
+    version: 1, transactions: [],
+    goals: [{ id: 'g', title: 'Срок сегодня', target: 1000, saved: 0, deadline: '2026-12-15' }]
+  }), '2026-12-15');
+  assert.equal(g[0].overdue, false);
+  assert.equal(g[0].daysLeft, 0);
+
+  // накоплено «0,00» — это ноль, а не ошибка
+  const g0 = F.addGoal(F.emptyData(), { title: 'С нуля', target: '1000', saved: '0,00' }, { now: 1, id: 'g0' });
+  assert.equal(g0.ok, true);
+  assert.equal(g0.goal.saved, 0);
+
+  // платёж ровно в последний день окна (to) включается; раньше nextDate — нет
+  const f = F.recurringForecast(F.normalizeData({
+    version: 1, transactions: [],
+    recurring: [{ id: 'r', type: 'expense', amount: 1000, category: 'Связь', day: 10, active: true, startDate: '2026-01-10', nextDate: '2027-01-10', createdAt: 1 }]
+  }), '2026-12-27', { days: 14 });
+  assert.equal(f.to, '2027-01-10');
+  assert.deepEqual(f.items.map((i) => i.date), ['2027-01-10']);
+  const f13 = F.recurringForecast(F.normalizeData({
+    version: 1, transactions: [],
+    recurring: [{ id: 'r', type: 'expense', amount: 1000, category: 'Связь', day: 10, active: true, startDate: '2026-01-10', nextDate: '2027-01-10', createdAt: 1 }]
+  }), '2026-12-27', { days: 13 });
+  assert.equal(f13.items.length, 0);
+  // nextDate — нижняя граница: декабрьский платёж (28.12) раньше nextDate (28.01) не показывается
+  const fd = F.recurringForecast(F.normalizeData({
+    version: 1, transactions: [],
+    recurring: [{ id: 'r', type: 'expense', amount: 1000, category: 'Связь', day: 28, active: true, startDate: '2026-01-28', nextDate: '2027-01-28', createdAt: 1 }]
+  }), '2026-12-27', { days: 60 });
+  assert.equal(fd.to, '2027-02-25');
+  assert.deepEqual(fd.items.map((i) => i.date), ['2027-01-28']);
+});
+
+test('0.4.0: лимит своих категорий — 40, 41-я отклоняется', () => {
+  let d = F.emptyData();
+  const defCount = F.listCategories(d, 'expense').length;
+  for (let i = 1; i <= 40 - defCount; i++) {
+    const r = F.addCategory(d, 'expense', 'Своя ' + i);
+    assert.equal(r.ok, true, 'категория ' + i);
+    d = r.data;
+  }
+  assert.equal(F.listCategories(d, 'expense').length, 40);
+  assert.equal(F.addCategory(d, 'expense', 'Лишняя').error, 'limit');
+});
+
+test('0.4.0: CSV — тире «–»/«—», шапка на 25-й строке, «;» в поле без кавычек', () => {
+  const p = F.parseCsvTransactions('Дата;Сумма;Категория;Комментарий\n01.12.2026;–250,50;Продукты;Хлеб\n02.12.2026;—100;Связь;Телефон\n');
+  assert.equal(p.ok, true);
+  assert.equal(p.transactions.length, 2);
+  assert.equal(p.transactions[0].type, 'expense');
+  assert.equal(p.transactions[0].amount, 25050);
+  assert.equal(p.transactions[1].amount, 10000);
+  const pre = Array.from({ length: 24 }, (_, i) => 'мусор ' + i).join('\n') + '\nДата;Сумма;Категория\n05.12.2026;-150;Кафе\n';
+  const p25 = F.parseCsvTransactions(pre);
+  assert.equal(p25.ok, true);
+  assert.equal(p25.transactions.length, 1);
+  const csv = F.toCsv(F.normalizeData({
+    version: 1,
+    transactions: [tx('a', 'expense', 10000, '2026-12-05', 'Продукты', 'Хлеб; молоко')]
+  }));
+  assert.ok(csv.includes('"Хлеб; молоко"'), csv);
+  const back = F.parseCsvTransactions(csv);
+  assert.equal(back.ok, true);
+  assert.equal(back.transactions[0].comment, 'Хлеб; молоко');
+});
+
+test('0.4.0: явные лимиты профилей — 20 профилей и 40 символов имени', () => {
+  assert.equal(F.MAX_PROFILES, 20);
+  assert.equal(F.MAX_PROFILE_NAME_LEN, 40);
+  const st = makeStorage();
+  for (let i = 1; i <= 20; i++) {
+    assert.equal(F.createProfile(st, 'П ' + i, F.emptyData(), { now: i, id: 'p' + i }).ok, true);
+  }
+  assert.equal(F.createProfile(st, 'Двадцать первый', F.emptyData(), { now: 99 }).error, 'limit');
+  const st2 = makeStorage();
+  assert.equal(F.createProfile(st2, 'я'.repeat(40), F.emptyData(), { now: 1, id: 'a' }).ok, true);
+  assert.equal(F.createProfile(st2, 'я'.repeat(41), F.emptyData(), { now: 2, id: 'b' }).error, 'name');
+});
+
+test('0.4.0: откат ключа данных при сбое записи индекса при создании профиля', () => {
+  const st = makeStorage();
+  const origSet = st.setItem;
+  let fail = true;
+  st.setItem = function (k, v) {
+    if (fail && k === F.PROFILES_KEY) throw new Error('QuotaExceededError');
+    return origSet.call(st, k, v);
+  };
+  const r = F.createProfile(st, 'Рабочий', F.emptyData(), { now: 1, id: 'p1' });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'storage');
+  assert.equal(st.getItem(F.PROFILES_KEY), null);
+  assert.equal(st.getItem(F.profileKey('p1')), null);
+  fail = false;
+  assert.equal(F.createProfile(st, 'Рабочий', F.emptyData(), { now: 2, id: 'p2' }).ok, true);
+});
+
+test('0.4.0: миграция данных только со своими категориями', () => {
+  const defI = F.CATEGORY_SETS.income.map((c) => c.key);
+  const old = F.normalizeData({ version: 1, transactions: [], categories: { expense: ['Еда'], income: defI } });
+  const st = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(old) });
+  const m = F.migrateLegacyProfile(st, 1);
+  assert.equal(m.created, true);
+  assert.equal(m.profile.name, 'Основной');
+  assert.deepEqual(F.readProfileData(st, m.profile.id).categories, old.categories);
+});
+
+// ---------- 0.5.0: счета, кошельки и переводы ----------
+
+test('0.5.0: счета — «Основной» по умолчанию, создание, правка, лимиты и архив', () => {
+  const empty = F.emptyData();
+  const list0 = F.listAccounts(empty);
+  assert.equal(list0.length, 1);
+  assert.deepEqual(list0[0], { id: 'default', name: 'Основной', kind: 'card', initial: 0, excluded: false, archived: false, createdAt: 0 });
+  assert.equal(F.DEFAULT_ACCOUNT_ID, 'default');
+  assert.equal(F.DEFAULT_ACCOUNT_NAME, 'Основной');
+  assert.equal(F.MAX_ACCOUNTS, 20);
+  assert.equal(F.MAX_ACCOUNT_NAME_LEN, 40);
+  assert.deepEqual(F.ACCOUNT_KINDS.map((k) => k.key), ['cash', 'card', 'savings', 'other']);
+
+  // свои счета с любыми названиями (Т-Банк, Сбер, Халва, Наличные); имя нормализуется
+  let r = F.addAccount(empty, { name: '  Т-Банк   карта ', kind: 'card', initial: '15 000,50' }, { now: 100, id: 'tbank' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.account, { id: 'tbank', name: 'Т-Банк карта', kind: 'card', initial: 1500050, excluded: false, archived: false, createdAt: 100 });
+  assert.equal(r.data.accounts.length, 1);
+  let d = r.data;
+  assert.deepEqual(F.listAccounts(d).map((a) => a.name), ['Основной', 'Т-Банк карта']);
+  d = F.addAccount(d, { name: 'Сбер', kind: 'savings', initial: '0' }, { now: 101, id: 'sber' }).data;
+  d = F.addAccount(d, { name: 'Халва', kind: 'card' }, { now: 102, id: 'halva' }).data;
+  d = F.addAccount(d, { name: 'Наличные', kind: 'cash', initial: 5000 }, { now: 103, id: 'cash' }).data;
+  assert.deepEqual(F.listAccounts(d).map((a) => a.name), ['Основной', 'Т-Банк карта', 'Сбер', 'Халва', 'Наличные']);
+  // ошибки
+  assert.equal(F.addAccount(d, { name: '', kind: 'card' }).error, 'name');
+  assert.equal(F.addAccount(d, { name: 'x'.repeat(41), kind: 'card' }).error, 'name');
+  assert.equal(F.addAccount(d, { name: 'сбер', kind: 'card' }).error, 'duplicate');
+  assert.equal(F.addAccount(d, { name: 'Новый', kind: 'крипта' }).error, 'kind');
+  assert.equal(F.addAccount(d, { name: 'Новый', kind: 'card', initial: '-1' }).error, 'amount');
+  assert.equal(F.addAccount(d, { name: 'Новый', kind: 'card', initialKopecks: 12.5 }).error, 'amount');
+  assert.equal(F.addAccount(d, { name: 'Основной', kind: 'card' }).error, 'duplicate');
+
+  // правка счёта
+  const e = F.editAccount(d, 'sber', { name: 'Сбер накопления', initial: '10 000', excluded: true }, { now: 200 });
+  assert.equal(e.ok, true);
+  assert.equal(e.account.name, 'Сбер накопления');
+  assert.equal(e.account.initial, 1000000);
+  assert.equal(e.account.excluded, true);
+  assert.equal(e.account.createdAt, 101);
+  assert.equal(F.editAccount(d, 'sber', { name: 'Халва' }).error, 'duplicate');
+  assert.equal(F.editAccount(d, 'nope', { name: 'X' }).error, 'not_found');
+  assert.equal(F.editAccount(d, 'halva', { kind: 'gold' }).error, 'kind');
+
+  // «Основной» тоже редактируется и хранится явно; возврат к умолчанию убирает ключ
+  let def = F.editAccount(F.emptyData(), 'default', { name: 'Кошелёк', initial: '1000' }, { now: 300 });
+  assert.equal(def.ok, true);
+  assert.equal(def.data.accounts.length, 1);
+  assert.equal(def.data.accounts[0].id, 'default');
+  assert.equal(F.listAccounts(def.data)[0].name, 'Кошелёк');
+  assert.equal(F.listAccounts(def.data)[0].initial, 100000);
+  def = F.editAccount(def.data, 'default', { name: 'Основной', kind: 'card', initial: 0 }, { now: 301 });
+  assert.equal(def.data.accounts, undefined);
+
+  // архив/возврат, нельзя архивировать последний активный счёт
+  const arch = F.editAccount(d, 'cash', { archived: true }, { now: 400 });
+  assert.equal(arch.ok, true);
+  assert.equal(F.listAccounts(arch.data).find((a) => a.id === 'cash').archived, true);
+  assert.equal(F.editAccount(arch.data, 'cash', { archived: false }, { now: 401 }).account.archived, false);
+  assert.equal(F.editAccount(F.emptyData(), 'default', { archived: true }).error, 'last');
+
+  // удаление: default нельзя; счёт с операцией/шаблоном нельзя
+  assert.equal(F.removeAccount(d, 'default').error, 'default');
+  assert.equal(F.removeAccount(d, 'nope').error, 'not_found');
+  const rm = F.removeAccount(d, 'halva');
+  assert.equal(rm.ok, true);
+  assert.equal(F.listAccounts(rm.data).some((a) => a.id === 'halva'), false);
+  const used = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01', accountId: 'sber' }, { now: 1 }).data;
+  assert.equal(F.removeAccount(used, 'sber').error, 'in_use');
+  const usedRec = F.addRecurring(d, { type: 'expense', amount: '100', category: 'Связь', day: 5, accountId: 'halva' }, { now: 1, today: '2026-12-01' }).data;
+  assert.equal(F.removeAccount(usedRec, 'halva').error, 'in_use');
+
+  // лимит 20 счетов (вместе с «Основным»)
+  let many = F.emptyData();
+  for (let i = 1; i < 20; i++) many = F.addAccount(many, { name: 'Счёт ' + i, kind: 'other' }, { now: i, id: 'a' + i }).data;
+  assert.equal(F.listAccounts(many).length, 20);
+  assert.equal(F.addAccount(many, { name: 'Двадцать первый', kind: 'card' }, { now: 99 }).error, 'limit');
+});
+
+test('0.5.0: балансы счетов, переводы и «Всего на счетах»', () => {
+  let d = F.emptyData();
+  d = F.addAccount(d, { name: 'Т-Банк', kind: 'card', initial: '10 000' }, { now: 1, id: 'tbank' }).data;
+  d = F.addAccount(d, { name: 'Наличные', kind: 'cash', initial: '2 000' }, { now: 2, id: 'cash' }).data;
+  d = F.addAccount(d, { name: 'Копилка', kind: 'savings', initial: '5 000' }, { now: 3, id: 'save' }).data;
+  d = F.addAccount(d, { name: 'Подотчёт', kind: 'cash', initial: '3 000', excluded: true }, { now: 4, id: 'rep' }).data;
+  d = F.addAccount(d, { name: 'Старая карта', kind: 'card', initial: '7 000', archived: true }, { now: 5, id: 'old' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '50 000', category: 'Зарплата', date: '2026-12-01', accountId: 'tbank' }, { now: 10, id: 'i1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '1 000', category: 'Продукты', date: '2026-12-02', accountId: 'tbank' }, { now: 11, id: 'e1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '500', category: 'Кафе и рестораны', date: '2026-12-03' }, { now: 12, id: 'e2' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '1 500', category: 'Продукты', date: '2026-12-04', accountId: 'rep' }, { now: 13, id: 'e3' }).data;
+  d = F.addTransaction(d, { type: 'transfer', amount: '3 000', date: '2026-12-05', comment: 'Отложил', accountId: 'tbank', toAccountId: 'save' }, { now: 14, id: 't1' }).data;
+  const tr = d.transactions.find((t) => t.id === 't1');
+  assert.equal(tr.type, 'transfer');
+  assert.equal(tr.category, '');
+
+  const bal = F.accountBalances(d);
+  const byId = Object.fromEntries(bal.items.map((a) => [a.id, a.balance]));
+  assert.equal(byId.default, -50000);
+  assert.equal(byId.tbank, 1000000 + 5000000 - 100000 - 300000);
+  assert.equal(byId.cash, 200000);
+  assert.equal(byId.save, 500000 + 300000);
+  assert.equal(byId.rep, 300000 - 150000);
+  assert.equal(byId.old, 700000);
+  // «Всего на счетах»: без excluded («Подотчёт») и архивной «Старой карты»
+  assert.equal(bal.total, -50000 + 5600000 + 200000 + 800000);
+  assert.equal(bal.total, 6550000);
+  assert.equal(bal.items.find((a) => a.id === 'rep').excluded, true);
+  assert.equal(bal.items.find((a) => a.id === 'old').archived, true);
+  assert.equal(d.transactions.length, 5);
+});
+
+test('0.5.0: перевод — проверки, правка, удаление и архивные счета', () => {
+  let d = F.emptyData();
+  d = F.addAccount(d, { name: 'Т-Банк', kind: 'card' }, { now: 1, id: 'tbank' }).data;
+  d = F.addAccount(d, { name: 'Накопительный', kind: 'savings' }, { now: 2, id: 'save' }).data;
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-01', accountId: 'tbank' }, { now: 3 }).error, 'toAccount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-01', accountId: 'tbank', toAccountId: 'tbank' }, { now: 3 }).error, 'toAccount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-01', accountId: 'tbank', toAccountId: 'nope' }, { now: 3 }).error, 'toAccount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '0', date: '2026-12-01', accountId: 'tbank', toAccountId: 'save' }, { now: 3 }).error, 'amount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-01', accountId: 'bad id', toAccountId: 'save' }, { now: 3 }).error, 'account');
+
+  // с «Основного» по умолчанию
+  const r = F.addTransaction(d, { type: 'transfer', amount: '1 500', date: '2026-12-02', comment: 'На отпуск', toAccountId: 'save' }, { now: 4, id: 'tr1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.tx, { id: 'tr1', type: 'transfer', amount: 150000, category: '', date: '2026-12-02', comment: 'На отпуск', createdAt: 4, toAccountId: 'save' });
+  d = r.data;
+  const e = F.editTransaction(d, 'tr1', { amount: '2 000', accountId: 'tbank', toAccountId: 'default' }, { now: 5 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.amount, 200000);
+  assert.equal(e.tx.accountId, 'tbank');
+  assert.equal(e.tx.toAccountId, 'default');
+  assert.equal(F.editTransaction(d, 'tr1', { accountId: 'tbank', toAccountId: 'tbank' }).error, 'toAccount');
+
+  d = F.addTransaction(e.data, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-03', accountId: 'tbank' }, { now: 6, id: 'ex1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '50', category: 'Связь', date: '2026-12-04', accountId: 'tbank' }, { now: 7, id: 'ex2' }).data;
+  const ex = F.editTransaction(d, 'ex1', { accountId: 'default', amount: '200' }, { now: 8 });
+  assert.equal(ex.ok, true);
+  assert.equal(ex.tx.accountId, undefined);
+  assert.equal(ex.tx.amount, 20000);
+  const rm = F.removeTransaction(d, 'tr1');
+  assert.equal(rm.ok, true);
+  assert.equal(rm.data.transactions.some((t) => t.id === 'tr1'), false);
+
+  // архивный счёт: новый выбор запрещён, старую операцию править можно, смена на активный — можно
+  const arch = F.editAccount(d, 'tbank', { archived: true }, { now: 9 }).data;
+  assert.equal(F.addTransaction(arch, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-05', accountId: 'tbank' }, { now: 10 }).error, 'account');
+  assert.equal(F.addTransaction(arch, { type: 'transfer', amount: '100', date: '2026-12-05', accountId: 'tbank', toAccountId: 'save' }, { now: 10 }).error, 'account');
+  assert.equal(F.addTransaction(arch, { type: 'transfer', amount: '100', date: '2026-12-05', accountId: 'save', toAccountId: 'tbank' }, { now: 10 }).error, 'toAccount');
+  assert.equal(F.editTransaction(arch, 'ex2', { amount: '70' }).ok, true);
+  assert.equal(F.editTransaction(arch, 'ex2', { accountId: 'save' }).ok, true);
+  assert.equal(F.addRecurring(arch, { type: 'expense', amount: '10', category: 'Связь', day: 1, accountId: 'tbank' }, { today: '2026-12-01' }).error, 'account');
+});
+
+test('0.5.0: переводы не меняют доходы, расходы, категории, ряды, бюджеты и совет', () => {
+  let d = F.emptyData();
+  d = F.addAccount(d, { name: 'Карта', kind: 'card' }, { now: 1, id: 'card' }).data;
+  d = F.addAccount(d, { name: 'Копилка', kind: 'savings' }, { now: 2, id: 'save' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '50 000', category: 'Зарплата', date: '2026-12-01', accountId: 'card' }, { now: 10, id: 'in' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '10 000', category: 'Продукты', date: '2026-12-05', accountId: 'card' }, { now: 11, id: 'ex' }).data;
+  d = F.addBudget(d, { category: 'Продукты', limit: '15 000' }, { now: 12, id: 'b1' }).data;
+  const view = { mode: 'month', anchor: '2026-12-15' };
+  const before = {
+    kpi: F.computeKpis(F.listTransactions(d, { view })),
+    breakdown: F.categoryBreakdown(d.transactions, 'expense'),
+    series: F.seriesData(d, view),
+    budget: F.budgetStatus(d, view),
+    advice: F.budgetAdvice(d.transactions, view, '2026-12-15')
+  };
+  d = F.addTransaction(d, { type: 'transfer', amount: '20 000', date: '2026-12-06', accountId: 'card', toAccountId: 'save' }, { now: 13, id: 'tr' }).data;
+  const txs = F.listTransactions(d, { view });
+  assert.equal(txs.length, 3);
+  assert.deepEqual(F.computeKpis(txs), before.kpi);
+  assert.equal(F.computeKpis(txs).count, 2);
+  assert.deepEqual(F.categoryBreakdown(d.transactions, 'expense'), before.breakdown);
+  assert.deepEqual(F.seriesData(d, view), before.series);
+  assert.deepEqual(F.budgetStatus(d, view), before.budget);
+  assert.deepEqual(F.budgetAdvice(d.transactions, view, '2026-12-15'), before.advice);
+  assert.equal(F.averageDailySpend(txs, view, '2026-12-15'), Math.round(1000000 / 15));
+  // фильтр типов: перевод только в «all» и в явном type='transfer'
+  assert.equal(F.listTransactions(d, { view, type: 'expense' }).length, 1);
+  assert.equal(F.listTransactions(d, { view, type: 'income' }).length, 1);
+  assert.equal(F.listTransactions(d, { view, type: 'transfer' }).length, 1);
+});
+
+test('0.5.0: фильтр операций по счёту (перевод виден у обоих счетов)', () => {
+  let d = F.emptyData();
+  d = F.addAccount(d, { name: 'Карта', kind: 'card' }, { now: 1, id: 'card' }).data;
+  d = F.addAccount(d, { name: 'Копилка', kind: 'savings' }, { now: 2, id: 'save' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01' }, { now: 10, id: 'def' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '200', category: 'Связь', date: '2026-12-02', accountId: 'card' }, { now: 11, id: 'c1' }).data;
+  d = F.addTransaction(d, { type: 'transfer', amount: '300', date: '2026-12-03', accountId: 'card', toAccountId: 'save' }, { now: 12, id: 'tr' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '400', category: 'Зарплата', date: '2026-12-04', accountId: 'save' }, { now: 13, id: 's1' }).data;
+  const view = { mode: 'month', anchor: '2026-12-15' };
+  assert.deepEqual(F.listTransactions(d, { view, accountId: 'default' }).map((t) => t.id), ['def']);
+  assert.deepEqual(F.listTransactions(d, { view, accountId: 'card' }).map((t) => t.id), ['tr', 'c1']);
+  assert.deepEqual(F.listTransactions(d, { view, accountId: 'save' }).map((t) => t.id), ['s1', 'tr']);
+  assert.deepEqual(F.listTransactions(d, { view, accountId: 'card', type: 'expense' }).map((t) => t.id), ['c1']);
+  assert.equal(F.listTransactions(d, { view, accountId: 'all' }).length, 4);
+});
+
+test('0.5.0: регулярные платежи на счетах', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'card' }).data;
+  const r = F.addRecurring(d, { type: 'expense', amount: '500', category: 'Связь', day: 10, accountId: 'card' }, { now: 2, today: '2026-12-01', id: 'rec1' });
+  assert.equal(r.ok, true);
+  assert.equal(r.recurring.accountId, 'card');
+  assert.equal(F.addRecurring(d, { type: 'expense', amount: '500', category: 'Связь', day: 10, accountId: 'nope' }, { now: 2, today: '2026-12-01' }).error, 'account');
+  assert.equal(F.addRecurring(d, { type: 'expense', amount: '500', category: 'Связь', day: 10, accountId: 'bad id!' }, { now: 2, today: '2026-12-01' }).error, 'account');
+  const r0 = F.addRecurring(d, { type: 'expense', amount: '500', category: 'Связь', day: 10 }, { now: 2, today: '2026-12-01', id: 'rec0' });
+  assert.equal('accountId' in r0.recurring, false);
+
+  // срабатывание кладёт операцию на счёт шаблона
+  const applied = F.applyRecurring(r.data, '2026-12-10', { now: 3 });
+  const made = applied.data.transactions.find((t) => t.id === 'rec-rec1-2026-12-10');
+  assert.equal(made.accountId, 'card');
+  assert.equal(applied.data.recurring[0].accountId, 'card');
+
+  // правка: смена счёта на «Основной» убирает поле
+  const e = F.editRecurring(r.data, 'rec1', { accountId: 'default', day: 15 }, { now: 4, today: '2026-12-01' });
+  assert.equal(e.ok, true);
+  assert.equal('accountId' in e.recurring, false);
+  assert.equal(e.recurring.day, 15);
+  // шаблон на архивном счете: правка без смены счёта разрешена
+  const arch = F.editAccount(r.data, 'card', { archived: true }, { now: 5 }).data;
+  assert.equal(F.editRecurring(arch, 'rec1', { active: false }, { now: 6 }).ok, true);
+  assert.equal(F.editRecurring(arch, 'rec1', { accountId: 'default' }, { now: 6 }).ok, true);
+});
+
+test('0.5.0: счета сохраняются всеми операциями и чистятся при нормализации', () => {
+  let base = F.addAccount(F.emptyData(), { name: 'Т-Банк', kind: 'card' }, { now: 1, id: 'tbank' }).data;
+  base = F.addAccount(base, { name: 'Наличные', kind: 'cash' }, { now: 2, id: 'cash' }).data;
+  const withTx = F.addTransaction(base, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01', accountId: 'tbank' }, { now: 3, id: 'e1' }).data;
+  assert.equal(withTx.accounts.length, 2);
+  assert.equal(F.editTransaction(withTx, 'e1', { amount: '200' }).data.accounts.length, 2);
+  assert.equal(F.removeTransaction(withTx, 'e1').data.accounts.length, 2);
+  assert.equal(F.addBudget(withTx, { category: 'Продукты', limit: '1000' }, { now: 4, id: 'b' }).data.accounts.length, 2);
+  assert.equal(F.addGoal(withTx, { title: 'Цель', target: '1000' }, { now: 5, id: 'g' }).data.accounts.length, 2);
+  assert.equal(F.addCategory(withTx, 'expense', 'Своя').data.accounts.length, 2);
+  assert.equal(F.addRecurring(withTx, { type: 'expense', amount: '10', category: 'Связь', day: 1, accountId: 'tbank' }, { today: '2026-12-01', now: 6, id: 'r' }).data.accounts.length, 2);
+  assert.equal(F.importCsvTransactions(withTx, [{ type: 'expense', amount: 500, category: 'Связь', comment: '', date: '2026-12-02', accountName: 'Наличные' }], { now: 7 }).data.accounts.length, 2);
+
+  // битые счета отбрасываются, дубли id/имён — тоже; неизвестный тип → other
+  const norm = F.normalizeData({
+    version: 1, transactions: [],
+    accounts: [
+      { id: 'a', name: 'Т-Банк', kind: 'card' },
+      { id: 'a', name: 'Дубль id', kind: 'card' },
+      { id: 'b', name: 'т-банк', kind: 'cash' },
+      { id: 'bad id!', name: 'Кривой', kind: 'card' },
+      { id: 'c', name: '', kind: 'card' },
+      { id: 'd', name: 'Отрицательный', kind: 'card', initial: -5 },
+      { id: 'e', name: 'Неизвестный тип', kind: 'крипта', initial: 1000 }
+    ]
+  });
+  assert.deepEqual(norm.accounts.map((a) => [a.id, a.name, a.kind, a.initial]), [
+    ['a', 'Т-Банк', 'card', 0],
+    ['e', 'Неизвестный тип', 'other', 1000]
+  ]);
+  // счета только с умолчанием не хранятся
+  assert.equal(F.normalizeData({ version: 1, transactions: [], accounts: [{ id: 'default', name: 'Основной', kind: 'card', initial: 0 }] }).accounts, undefined);
+  // неизвестный accountId у операции → «Основной», битые переводы отбрасываются
+  const mix = F.normalizeData({
+    version: 1,
+    accounts: [{ id: 'a', name: 'Карта', kind: 'card' }],
+    transactions: [
+      { id: 't1', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', accountId: 'nope' },
+      { id: 't2', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', accountId: 'a' },
+      { id: 'tr1', type: 'transfer', amount: 100, date: '2026-12-02', accountId: 'a', toAccountId: 'a' },
+      { id: 'tr2', type: 'transfer', amount: 100, date: '2026-12-02', accountId: 'a', toAccountId: 'nope' },
+      { id: 'tr3', type: 'transfer', amount: 100, date: '2026-12-02', toAccountId: 'a' }
+    ]
+  });
+  assert.equal(mix.transactions.length, 3);
+  assert.equal(mix.transactions.find((t) => t.id === 't1').accountId, undefined);
+  assert.equal(mix.transactions.find((t) => t.id === 't2').accountId, 'a');
+  assert.equal(mix.transactions.find((t) => t.id === 'tr3').toAccountId, 'a');
+  assert.equal('accountId' in mix.transactions.find((t) => t.id === 'tr3'), false);
+  // старые данные без счетов нормализуются как раньше
+  assert.equal(F.normalizeData({ version: 1, transactions: [tx('x', 'expense', 100, '2026-12-01', 'Продукты')] }).accounts, undefined);
+});
+
+test('0.5.0: CSV со счетами и переводом — экспорт, импорт, дедупликация и пропуски', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Т-Банк', kind: 'card', initial: '1000' }, { now: 1, id: 'tbank' }).data;
+  d = F.addAccount(d, { name: 'Наличные', kind: 'cash' }, { now: 2, id: 'cash' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '250,50', category: 'Продукты', date: '2026-12-01', comment: 'Хлеб', accountId: 'tbank' }, { now: 3, id: 'e1' }).data;
+  d = F.addTransaction(d, { type: 'transfer', amount: '1000', date: '2026-12-02', comment: 'Снять', accountId: 'tbank', toAccountId: 'cash' }, { now: 4, id: 'tr1' }).data;
+  const csv = F.toCsv(d);
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю');
+  assert.equal(lines[1], '2026-12-01;Расход;Продукты;;-250,50;Хлеб;Т-Банк;;;;;;;');
+  assert.equal(lines[2], '2026-12-02;Перевод;;;1000,00;Снять;Т-Банк;Наличные;;;;;;');
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 2);
+  assert.equal(parsed.transactions[1].type, 'transfer');
+  assert.equal(parsed.transactions[1].accountName, 'Т-Банк');
+  assert.equal(parsed.transactions[1].toAccountName, 'Наличные');
+
+  // импорт туда, где счетов нет: обычная строка → «Основной», перевод без счетов → skipped
+  const impNoAcc = F.importCsvTransactions(F.emptyData(), parsed.transactions, { now: 10 });
+  assert.equal(impNoAcc.added, 1);
+  assert.equal(impNoAcc.skipped, 1);
+  assert.equal(impNoAcc.data.transactions[0].accountId, undefined);
+
+  // импорт в профиль с теми же счетами (другие id): сопоставление по имени, перевод восстанавливается
+  let other = F.addAccount(F.emptyData(), { name: 'Т-Банк', kind: 'card' }, { now: 1, id: 'tbank2' }).data;
+  other = F.addAccount(other, { name: 'Наличные', kind: 'cash' }, { now: 2, id: 'cash2' }).data;
+  const imp = F.importCsvTransactions(other, parsed.transactions, { now: 30 });
+  assert.equal(imp.added, 2);
+  assert.equal(imp.duplicates, 0);
+  assert.equal(imp.skipped, 0);
+  const transfer = imp.data.transactions.find((t) => t.type === 'transfer');
+  assert.equal(transfer.accountId, 'tbank2');
+  assert.equal(transfer.toAccountId, 'cash2');
+  // повторный импорт — дубли
+  const again = F.importCsvTransactions(imp.data, parsed.transactions, { now: 40 });
+  assert.equal(again.added, 0);
+  assert.equal(again.duplicates, 2);
+
+  // выбор счёта для обычных строк банковской выписки (без колонки счёта)
+  const bank = F.parseCsvTransactions('Дата операции;Сумма операции;Категория\n05.12.2026;-150;Кафе\n');
+  assert.equal(bank.ok, true);
+  const impBank = F.importCsvTransactions(imp.data, bank.transactions, { now: 50, accountId: 'cash2' });
+  assert.equal(impBank.added, 1);
+  const csvOp = impBank.data.transactions.find((t) => t.id.indexOf('csv-') === 0 && t.date === '2026-12-05');
+  assert.equal(csvOp.accountId, 'cash2');
+});
+
+test('0.5.0: бэкап, импорт и профили со счетами', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Сбер', kind: 'card', initial: '5000', excluded: true }, { now: 1, id: 'sber' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '1000', category: 'Зарплата', date: '2026-12-01', accountId: 'sber' }, { now: 2, id: 'i1' }).data;
+  d = F.addTransaction(d, { type: 'transfer', amount: '500', date: '2026-12-02', accountId: 'sber', toAccountId: 'default' }, { now: 3, id: 't1' }).data;
+  d = F.addRecurring(d, { type: 'expense', amount: '100', category: 'Связь', day: 5, accountId: 'sber' }, { now: 4, today: '2026-12-01', id: 'r1' }).data;
+  const exp = F.exportData(d, 1700000000000);
+  assert.equal(exp.accounts.length, 1);
+  assert.deepEqual(exp.accounts[0], { id: 'sber', name: 'Сбер', kind: 'card', initial: 500000, excluded: true, archived: false, createdAt: 1 });
+  assert.equal(exp.transactions.find((t) => t.id === 'i1').accountId, 'sber');
+  assert.equal(exp.transactions.find((t) => t.id === 't1').toAccountId, 'default');
+  assert.equal(exp.recurring[0].accountId, 'sber');
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.deepEqual(imp.data, d);
+
+  // битые счета и переводы считаются в skipped
+  const bad = F.importData({
+    app: 'fintech', version: 1,
+    accounts: [{ id: 'a', name: 'Карта', kind: 'card' }, { id: 'a', name: 'Дубль', kind: 'card' }, { id: 'bad id!', name: 'Кривой', kind: 'card' }],
+    transactions: [
+      { id: 'ok', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', accountId: 'a' },
+      { id: 'badtr', type: 'transfer', amount: 100, date: '2026-12-01', accountId: 'a', toAccountId: 'nope' },
+      { id: 'todef', type: 'transfer', amount: 100, date: '2026-12-01', accountId: 'a', toAccountId: 'default' }
+    ]
+  });
+  assert.equal(bad.ok, true);
+  assert.equal(bad.skipped, 3); // 2 лишних счёта + 1 битый перевод
+  assert.equal(bad.data.transactions.length, 2);
+  assert.equal(bad.data.accounts.length, 1);
+
+  // профиль с данными только из счетов переносится миграцией
+  const old = F.normalizeData({ version: 1, transactions: [], accounts: [{ id: 'a', name: 'Сбер', kind: 'card' }] });
+  const st = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(old) });
+  const m = F.migrateLegacyProfile(st, 1);
+  assert.equal(m.created, true);
+  assert.deepEqual(F.readProfileData(st, m.profile.id).accounts, old.accounts);
+});
+
+test('0.5.0: лимит 20 счетов с «Основным» и уникальность имени «Основной»', () => {
+  const accounts = Array.from({ length: 25 }, (_, i) => ({ id: 'a' + i, name: 'Счёт ' + i, kind: 'card' }));
+  const n = F.normalizeData({ version: 1, transactions: [], accounts });
+  assert.equal(F.listAccounts(n).length, 20);
+  assert.equal(n.accounts.length, 19);
+  const imp = F.importData({ app: 'fintech', version: 1, transactions: [], accounts });
+  assert.equal(F.listAccounts(imp.data).length, 20);
+  assert.equal(imp.skipped, 6);
+  // явный «Основной» + 19 других = 20
+  const withDef = [{ id: 'default', name: 'Основной', kind: 'card' }].concat(
+    Array.from({ length: 19 }, (_, i) => ({ id: 'b' + i, name: 'Б ' + i, kind: 'card' }))
+  );
+  assert.equal(F.listAccounts(F.normalizeData({ version: 1, transactions: [], accounts: withDef })).length, 20);
+  // имя «Основной» у другого id не дублирует неявный «Основной»
+  const dupName = F.normalizeData({ version: 1, transactions: [], accounts: [{ id: 'a', name: '  основной ', kind: 'cash' }] });
+  assert.deepEqual(F.listAccounts(dupName).map((a) => [a.id, a.name]), [['default', 'Основной']]);
+  assert.equal(dupName.accounts, undefined);
+  // если «Основной» переименован, его прежнее имя свободно для другого счёта
+  const renamed = F.normalizeData({ version: 1, transactions: [], accounts: [
+    { id: 'default', name: 'Кошелёк', kind: 'card' },
+    { id: 'a', name: 'Основной', kind: 'cash' }
+  ] });
+  assert.deepEqual(F.listAccounts(renamed).map((a) => [a.id, a.name]), [['default', 'Кошелёк'], ['a', 'Основной']]);
+});
+
+test('0.5.0: шаблон на архивном «Основном» запрещён, правка старого разрешена', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'card' }).data;
+  d = F.addRecurring(d, { type: 'expense', amount: '100', category: 'Связь', day: 5 }, { now: 2, today: '2026-12-01', id: 'r1' }).data;
+  const arch = F.editAccount(d, 'default', { archived: true }, { now: 3 }).data;
+  assert.equal(F.addRecurring(arch, { type: 'expense', amount: '100', category: 'Связь', day: 5 }, { today: '2026-12-01' }).error, 'account');
+  assert.equal(F.addRecurring(arch, { type: 'expense', amount: '100', category: 'Связь', day: 5, accountId: 'default' }, { today: '2026-12-01' }).error, 'account');
+  assert.equal(F.editRecurring(arch, 'r1', { active: false }, { now: 4 }).ok, true);
+  const withCard = F.addRecurring(d, { type: 'expense', amount: '100', category: 'Связь', day: 6, accountId: 'card' }, { today: '2026-12-01', now: 5, id: 'r2' }).data;
+  const arch2 = F.editAccount(withCard, 'default', { archived: true }, { now: 6 }).data;
+  assert.equal(F.editRecurring(arch2, 'r2', { accountId: 'default' }, { now: 7 }).error, 'account');
+  assert.equal(F.editRecurring(arch2, 'r2', { active: false }, { now: 8 }).ok, true);
+});
+
+test('0.5.0: нельзя удалить последний активный счёт', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'A', kind: 'card' }, { now: 1, id: 'a' }).data;
+  d = F.editAccount(d, 'default', { archived: true }, { now: 2 }).data;
+  assert.equal(F.removeAccount(d, 'a').error, 'last');
+  assert.equal(F.listAccounts(d).filter((a) => !a.archived).length, 1);
+  const back = F.editAccount(d, 'default', { archived: false }, { now: 3 }).data;
+  assert.equal(F.removeAccount(back, 'a').ok, true);
+});
+
+test('0.5.0: границы счетов, архив, ссылки и сохранение accounts', () => {
+  // имя ровно 40 символов допустимо, 41 — нет; пустой начальный остаток = 0
+  const a40 = F.addAccount(F.emptyData(), { name: 'я'.repeat(40), kind: 'card', initial: '' }, { now: 1, id: 'a40' });
+  assert.equal(a40.ok, true);
+  assert.equal(a40.account.initial, 0);
+  assert.equal(F.addAccount(F.emptyData(), { name: 'я'.repeat(41), kind: 'card' }).error, 'name');
+  assert.equal(F.buildAccount({ name: 'Макс', initialKopecks: F.MAX_AMOUNT_KOPECKS }).ok, true);
+  assert.equal(F.buildAccount({ name: 'Перебор', initialKopecks: F.MAX_AMOUNT_KOPECKS + 1 }).error, 'amount');
+
+  // архив: нельзя архивировать последний активный, даже если в списке есть другие архивные
+  let d = F.addAccount(F.emptyData(), { name: 'A', kind: 'card' }, { now: 1, id: 'a' }).data;
+  d = F.addAccount(d, { name: 'B', kind: 'card' }, { now: 2, id: 'b' }).data;
+  let onlyB = F.editAccount(d, 'default', { archived: true }, { now: 3 }).data;
+  onlyB = F.editAccount(onlyB, 'a', { archived: true }, { now: 4 }).data;
+  assert.equal(F.editAccount(onlyB, 'b', { archived: true }).error, 'last');
+  const act = F.editAccount(onlyB, 'a', { archived: false }, { now: 5 }).data;
+
+  // счёт-получатель перевода тоже считается занятым
+  const withTr = F.addTransaction(act, { type: 'transfer', amount: '100', date: '2026-12-01', accountId: 'a', toAccountId: 'b' }, { now: 6, id: 'tr' }).data;
+  assert.equal(F.removeAccount(withTr, 'b').error, 'in_use');
+
+  // правка операции без accountId не сбрасывает её счёт
+  let e = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'card' }).data;
+  e = F.addTransaction(e, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01', accountId: 'card' }, { now: 2, id: 'x1' }).data;
+  const edited = F.editTransaction(e, 'x1', { amount: '200' });
+  assert.equal(edited.tx.accountId, 'card');
+  assert.equal(edited.data.accounts.length, 1);
+  const rec = F.addRecurring(e, { type: 'expense', amount: '50', category: 'Связь', day: 5, accountId: 'card' }, { now: 3, today: '2026-12-01', id: 'r1' }).data;
+  const recEdited = F.editRecurring(rec, 'r1', { day: 6 }, { now: 4, today: '2026-12-01' });
+  assert.equal(recEdited.ok, true);
+  assert.equal(recEdited.recurring.accountId, 'card');
+  assert.equal(recEdited.data.accounts.length, 1);
+  const budgeted = F.addBudget(rec, { category: 'Продукты', limit: '1000' }, { now: 5, id: 'b1' }).data;
+  const budgetEdited = F.editBudget(budgeted, 'b1', { limit: '2000' }, { now: 6 });
+  assert.equal(budgetEdited.ok, true);
+  assert.equal(budgetEdited.data.accounts.length, 1);
+  const applied = F.applyRecurring(recEdited.data, '2026-12-06', { now: 7 });
+  assert.equal(applied.added, 1);
+  assert.equal(applied.data.accounts.length, 1);
+  assert.equal(applied.data.transactions.find((t) => t.id === 'rec-r1-2026-12-06').accountId, 'card');
+
+  // шаблон с accountId=default при нормализации не хранит лишний ключ
+  const normRec = F.normalizeData({ version: 1, transactions: [], recurring: [
+    { id: 'r', type: 'expense', amount: 100, category: 'Связь', day: 5, active: true, startDate: '2026-12-05', accountId: 'default' }
+  ] });
+  assert.equal('accountId' in normRec.recurring[0], false);
+
+  // экспорт сохраняет archived=true у счёта
+  const archived = F.editAccount(e, 'card', { archived: true }, { now: 8 }).data;
+  const exp = F.exportData(archived, 1700000000000);
+  assert.equal(exp.accounts.length, 1);
+  assert.equal(exp.accounts[0].archived, true);
+  assert.equal(exp.accounts[0].id, 'card');
+
+  // дедупликация CSV: одинаковые строки на разных счетах — разные операции
+  const csvItems = [{ type: 'expense', amount: 500, category: 'Связь', comment: '', date: '2026-12-02' }];
+  let two = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'c1' }).data;
+  two = F.addAccount(two, { name: 'Наличные', kind: 'cash' }, { now: 2, id: 'c2' }).data;
+  const impCard = F.importCsvTransactions(two, csvItems, { now: 10, accountId: 'c1' });
+  const impCash = F.importCsvTransactions(impCard.data, csvItems, { now: 20, accountId: 'c2' });
+  assert.equal(impCard.added, 1);
+  assert.equal(impCash.added, 1);
+  assert.equal(impCash.duplicates, 0);
+  assert.equal(impCash.data.transactions.length, 2);
+});
+
+test('0.5.0 model: константы и функции счетов экспортированы', () => {
+  for (const k of ['DEFAULT_ACCOUNT_ID', 'DEFAULT_ACCOUNT_NAME', 'MAX_ACCOUNTS', 'MAX_ACCOUNT_NAME_LEN', 'ACCOUNT_KINDS']) {
+    assert.ok(k in F, k);
+  }
+  for (const k of ['validAccountId', 'listAccounts', 'accountBalances', 'buildAccount', 'addAccount', 'editAccount', 'removeAccount']) {
+    assert.equal(typeof F[k], 'function', k);
+  }
+});
+
+// ---------- 0.6.0: планирование и отчёты ----------
+
+test('0.6.0: планы — CRUD, нормализация, лимит и экспорт/импорт', () => {
+  const r = F.addPlan(F.emptyData(), { type: 'expense', amount: '15 000', category: 'Продукты', comment: 'Еда', monthly: true }, { now: 100, id: 'p1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.plan, { id: 'p1', type: 'expense', amount: 1500000, category: 'Продукты', comment: 'Еда', monthly: true, month: '', createdAt: 100 });
+  const r2 = F.addPlan(r.data, { type: 'income', amount: '50 000', category: 'Зарплата', monthly: false, month: '2026-12' }, { now: 101, id: 'p2' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.plan.month, '2026-12');
+  assert.equal(r2.plan.monthly, false);
+  assert.equal(r2.plan.comment, '');
+  // ошибки
+  assert.equal(F.addPlan(r.data, { type: 'transfer', amount: '100', category: 'X' }).error, 'type');
+  assert.equal(F.addPlan(r.data, { type: 'expense', amount: '0', category: 'X' }).error, 'amount');
+  assert.equal(F.addPlan(r.data, { type: 'expense', amount: '100', category: '' }).error, 'category');
+  assert.equal(F.addPlan(r.data, { type: 'expense', amount: '100', category: 'X', monthly: false }).error, 'month');
+  assert.equal(F.addPlan(r.data, { type: 'expense', amount: '100', category: 'X', monthly: false, month: '2026-13' }).error, 'month');
+  assert.equal(F.addPlan(r.data, { type: 'expense', amount: '100', category: 'X', comment: 'x'.repeat(201) }).error, 'comment');
+  // правка
+  const e = F.editPlan(r2.data, 'p1', { amount: '20 000', monthly: false, month: '2026-11' }, { now: 102 });
+  assert.equal(e.ok, true);
+  assert.equal(e.plan.amount, 2000000);
+  assert.equal(e.plan.month, '2026-11');
+  assert.equal(e.plan.createdAt, 100);
+  // правка суммой в копейках (amountKopecks)
+  const ek = F.editPlan(r2.data, 'p1', { amountKopecks: 123456 }, { now: 103 });
+  assert.equal(ek.ok, true);
+  assert.equal(ek.plan.amount, 123456);
+  assert.equal(ek.plan.id, 'p1');
+  assert.equal(ek.plan.createdAt, 100);
+  assert.equal(F.editPlan(r2.data, 'p1', { amountKopecks: 0 }).error, 'amount');
+  assert.equal(F.editPlan(r2.data, 'p1', { monthly: false }).error, 'month');
+  assert.equal(F.editPlan(r2.data, 'nope', { amount: '1' }).error, 'not_found');
+  const rm = F.removePlan(r2.data, 'p1');
+  assert.equal(rm.ok, true);
+  assert.equal(rm.data.plans.length, 1);
+  assert.equal(F.removePlan(rm.data, 'p1').error, 'not_found');
+  // нормализация: битые и дубли отбрасываются; пустой раздел не хранится
+  const norm = F.normalizeData({ version: 1, transactions: [], plans: [
+    { id: 'a', type: 'expense', amount: 100, category: 'Продукты', monthly: false, month: '2026-12' },
+    { id: 'a', type: 'income', amount: 100, category: 'Зарплата', monthly: true },
+    { id: 'b', type: 'bad', amount: 100, category: 'X' },
+    { id: 'c', type: 'expense', amount: 0, category: 'X' },
+    { id: 'd', type: 'expense', amount: 100, category: '' },
+    { id: 'e', type: 'expense', amount: 100, category: 'X', monthly: false, month: '2026-00' },
+    { id: 'f', type: 'income', amount: 5000, category: 'Зарплата' }
+  ] });
+  assert.deepEqual(norm.plans.map((p) => [p.id, p.type, p.monthly, p.month]), [['a', 'expense', false, '2026-12'], ['f', 'income', true, '']]);
+  assert.equal(F.normalizeData({ version: 1, transactions: [], plans: [] }).plans, undefined);
+  // лимит 50 пунктов
+  let many = F.emptyData();
+  for (let i = 0; i < 50; i++) many = F.addPlan(many, { type: 'expense', amount: '10', category: 'X' }, { now: i, id: 'pl' + i }).data;
+  assert.equal(F.addPlan(many, { type: 'expense', amount: '10', category: 'X' }, { now: 99 }).error, 'limit');
+  // экспорт/импорт и skipped для битых планов
+  const data = e.data;
+  const exp = F.exportData(data, 1700000000000);
+  assert.equal(exp.plans.length, 2);
+  assert.equal(exp.plans.find((p) => p.id === 'p1').month, '2026-11');
+  assert.deepEqual(F.importData(JSON.stringify(exp)).data, data);
+  const bad = F.importData({ app: 'fintech', version: 1, transactions: [], plans: [
+    { id: 'a', type: 'expense', amount: 100, category: 'X' },
+    { id: 'b', type: 'bad', amount: 100, category: 'X' }
+  ] });
+  assert.equal(bad.skipped, 1);
+  assert.equal(bad.data.plans.length, 1);
+});
+
+test('0.6.0: месяц начинается с N-го числа — периоды, сдвиг, бюджеты, ряды', () => {
+  const p = F.getPeriod({ mode: 'month', anchor: '2026-12-10' }, 25);
+  assert.equal(p.start, '2026-11-25');
+  assert.equal(p.end, '2026-12-24');
+  assert.equal(p.days, 30);
+  assert.equal(p.hint, 'месяц с 25-го числа');
+  assert.ok(p.label.indexOf('25 ноября 2026') !== -1);
+  const p2 = F.getPeriod({ mode: 'month', anchor: '2026-11-24' }, 25);
+  assert.equal(p2.start, '2026-10-25');
+  assert.equal(p2.end, '2026-11-24');
+  assert.equal(F.getPeriod({ mode: 'month', anchor: '2026-12-28' }, 25).start, '2026-12-25');
+  assert.equal(F.getPeriod({ mode: 'month', anchor: '2026-12-28' }, 25).end, '2027-01-24');
+  assert.deepEqual(F.getPeriod({ mode: 'month', anchor: '2026-12-28' }), {
+    mode: 'month', anchor: '2026-12-28', start: '2026-12-01', end: '2026-12-31', days: 31,
+    label: 'Статистика за декабрь 2026', hint: 'за месяц'
+  });
+  // сдвиг периода с 25-го
+  assert.equal(F.shiftAnchor({ mode: 'month', anchor: '2026-12-10' }, 1, 25), '2026-12-25');
+  assert.equal(F.shiftAnchor({ mode: 'month', anchor: '2026-12-10' }, -1, 25), '2026-10-25');
+  assert.equal(F.getPeriod({ mode: 'month', anchor: '2027-01-10' }, 25).start, '2026-12-25');
+  assert.equal(F.getPeriod({ mode: 'month', anchor: '2027-01-10' }, 25).end, '2027-01-24');
+  assert.equal(F.canGoForward({ mode: 'month', anchor: '2026-12-10' }, '2026-12-24', 25), false);
+  assert.equal(F.canGoForward({ mode: 'month', anchor: '2026-12-10' }, '2026-12-25', 25), true);
+  assert.equal(F.daysElapsed({ mode: 'month', anchor: '2026-12-10' }, '2026-12-10', 25), 16);
+  // настройка
+  const set = F.setMonthStart(F.emptyData(), 25);
+  assert.equal(set.ok, true);
+  assert.deepEqual(set.data.settings, { monthStart: 25 });
+  assert.equal(F.monthStartOf(set.data), 25);
+  assert.equal(F.setMonthStart(set.data, 1).data.settings, undefined);
+  assert.equal(F.monthStartOf(F.emptyData()), 1);
+  assert.equal(F.setMonthStart(F.emptyData(), 0).error, 'value');
+  assert.equal(F.setMonthStart(F.emptyData(), 29).error, 'value');
+  assert.equal(F.setMonthStart(F.emptyData(), 1.5).error, 'value');
+
+  // данные месяца с 25-го: 25.11–24.12
+  const d = F.normalizeData({
+    version: 1, settings: { monthStart: 25 },
+    transactions: [
+      tx('a', 'expense', 10000, '2026-11-26', 'Продукты', '', 1),
+      tx('b', 'expense', 20000, '2026-12-24', 'Продукты', '', 2),
+      tx('c', 'expense', 40000, '2026-12-25', 'Продукты', '', 3),
+      tx('d', 'expense', 8000, '2026-11-24', 'Продукты', '', 4),
+      tx('i', 'income', 500000, '2026-11-26', 'Зарплата', '', 5)
+    ],
+    budgets: [{ id: 'b1', category: 'Продукты', limit: 50000, createdAt: 1 }]
+  });
+  const view = { mode: 'month', anchor: '2026-12-10' };
+  assert.equal(F.budgetStatus(d, view)[0].spent, 30000);
+  const txs = F.listTransactions(d, { view });
+  assert.deepEqual(txs.map((t) => t.id).sort(), ['a', 'b', 'i']);
+  assert.equal(F.averageDailySpend(txs, view, '2026-12-10', 25), Math.round(30000 / 16));
+  const adv = F.budgetAdvice(txs, view, '2026-12-10', 25);
+  assert.equal(adv.active, true);
+  assert.equal(adv.free, 470000);
+  assert.equal(adv.daysLeft, 15);
+  assert.equal(adv.perDay, Math.round(470000 / 15));
+  const s = F.seriesData(d, view);
+  assert.equal(s.labels.length, 30);
+  assert.equal(s.labels[0], '25');
+  assert.equal(s.labels[5], '30');
+  assert.equal(s.labels[6], '1');
+  assert.equal(s.labels[29], '24');
+  assert.equal(s.expense[1], 10000);
+  assert.equal(s.income[1], 500000);
+  assert.equal(s.expense[29], 20000);
+  assert.equal(s.expense.reduce((x, y) => x + y, 0), 30000);
+});
+
+test('0.6.0: планы и настройки сохраняются мутаторами, бэкапом и нормализацией', () => {
+  let d = F.setMonthStart(F.emptyData(), 25).data;
+  d = F.addPlan(d, { type: 'expense', amount: '1000', category: 'Продукты', monthly: true }, { now: 1, id: 'p1' }).data;
+  d = F.addAccount(d, { name: 'Карта', kind: 'card' }, { now: 2, id: 'card' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01', accountId: 'card' }, { now: 3, id: 't1' }).data;
+  assert.equal(d.plans.length, 1);
+  assert.deepEqual(d.settings, { monthStart: 25 });
+  assert.equal(F.editTransaction(d, 't1', { amount: '200' }).data.plans.length, 1);
+  assert.equal(F.removeTransaction(d, 't1').data.settings.monthStart, 25);
+  const withBudget = F.addBudget(d, { category: 'Продукты', limit: '5000' }, { now: 4, id: 'b1' }).data;
+  assert.equal(withBudget.plans.length, 1);
+  assert.equal(F.editBudget(withBudget, 'b1', { limit: '6000' }).data.settings.monthStart, 25);
+  assert.equal(F.addGoal(d, { title: 'Цель', target: '1000' }, { now: 5, id: 'g1' }).data.plans.length, 1);
+  assert.equal(F.addCategory(d, 'expense', 'Своя').data.settings.monthStart, 25);
+  assert.equal(F.addAccount(d, { name: 'Кэш', kind: 'cash' }, { now: 6, id: 'cash' }).data.plans.length, 1);
+  assert.equal(F.editAccount(d, 'card', { excluded: true }, { now: 7 }).data.plans.length, 1);
+  const withRec = F.addRecurring(d, { type: 'expense', amount: '50', category: 'Связь', day: 5, accountId: 'card' }, { today: '2026-12-01', now: 8, id: 'r1' }).data;
+  assert.equal(withRec.settings.monthStart, 25);
+  assert.equal(F.editRecurring(withRec, 'r1', { active: false }, { now: 9 }).data.settings.monthStart, 25);
+  assert.equal(F.applyRecurring(withRec, '2026-12-05', { now: 10 }).data.plans.length, 1);
+  assert.equal(F.importCsvTransactions(d, [{ type: 'expense', amount: 500, category: 'Связь', comment: '', date: '2026-12-02', accountName: 'Карта' }], { now: 11 }).data.plans.length, 1);
+  const exp = F.exportData(d, 1700000000000);
+  assert.deepEqual(exp.settings, { monthStart: 25 });
+  assert.equal(exp.plans.length, 1);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.deepEqual(imp.data, d);
+  // невалидные/дефолтные настройки не хранятся
+  assert.equal(F.normalizeData({ version: 1, transactions: [], settings: { monthStart: 1 } }).settings, undefined);
+  assert.equal(F.normalizeData({ version: 1, transactions: [], settings: { monthStart: 31 } }).settings, undefined);
+  assert.equal(F.normalizeData({ version: 1, transactions: [], settings: { monthStart: 10 } }).settings.monthStart, 10);
+  // профиль только с планами переносится миграцией
+  const old = F.normalizeData({ version: 1, transactions: [], plans: [{ id: 'p', type: 'expense', amount: 100, category: 'X' }] });
+  const st = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(old) });
+  const m = F.migrateLegacyProfile(st, 1);
+  assert.equal(m.created, true);
+  assert.equal(F.readProfileData(st, m.profile.id).plans.length, 1);
+  // профиль только с настройкой периода тоже переносится
+  const oldSet = F.normalizeData({ version: 1, transactions: [], settings: { monthStart: 25 } });
+  const stSet = makeStorage({ [F.STORAGE_KEY]: JSON.stringify(oldSet) });
+  const mSet = F.migrateLegacyProfile(stSet, 2);
+  assert.equal(mSet.created, true);
+  assert.deepEqual(F.readProfileData(stSet, mSet.profile.id).settings, { monthStart: 25 });
+});
+
+test('0.6.0: planStatus — план на месяц и факт, месячные и конкретный месяц', () => {
+  let d = F.setMonthStart(F.emptyData(), 25).data;
+  d = F.addPlan(d, { type: 'income', amount: '50 000', category: 'Зарплата', monthly: true }, { now: 1, id: 'inc' }).data;
+  d = F.addPlan(d, { type: 'expense', amount: '20 000', category: 'Продукты', monthly: true }, { now: 2, id: 'exp' }).data;
+  d = F.addPlan(d, { type: 'expense', amount: '5 000', category: 'Продукты', monthly: false, month: '2026-12' }, { now: 3, id: 'dec' }).data;
+  d = F.addPlan(d, { type: 'expense', amount: '9 000', category: 'Продукты', monthly: false, month: '2026-11' }, { now: 4, id: 'nov' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '50 000', category: 'Зарплата', date: '2026-12-05' }, { now: 5, id: 'i1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '12 000', category: 'Продукты', date: '2026-12-10' }, { now: 6, id: 'e1' }).data;
+  const s = F.planStatus(d, { mode: 'month', anchor: '2026-12-10' });
+  assert.equal(s.key, '2026-11');
+  assert.equal(s.plannedIncome, 5000000);
+  assert.equal(s.plannedExpense, 2900000);
+  assert.equal(s.plannedBalance, 2100000);
+  assert.equal(s.actualIncome, 5000000);
+  assert.equal(s.actualExpense, 1200000);
+  assert.equal(s.actualBalance, 3800000);
+  assert.equal(s.incomeShare, 1);
+  assert.equal(s.expenseShare, 1200000 / 2900000);
+  assert.deepEqual(s.items.map((p) => p.id).sort(), ['exp', 'inc', 'nov']);
+  assert.equal(s.period.start, '2026-11-25');
+  const s2 = F.planStatus(d, { mode: 'month', anchor: '2026-12-28' });
+  assert.equal(s2.key, '2026-12');
+  assert.equal(s2.plannedExpense, 2500000);
+  assert.equal(s2.actualExpense, 0);
+  assert.deepEqual(s2.items.map((p) => p.id).sort(), ['dec', 'exp', 'inc']);
+  const s3 = F.planStatus(d, { mode: 'month', anchor: '2027-02-10' });
+  assert.equal(s3.key, '2027-01');
+  assert.equal(s3.plannedExpense, 2000000);
+  // без планов — нули
+  const empty = F.planStatus(F.emptyData(), { mode: 'month', anchor: '2026-12-10' });
+  assert.equal(empty.plannedIncome, 0);
+  assert.equal(empty.expenseShare, 0);
+});
+
+test('0.6.0: freeMoney — остатки на счетах плюс регулярные до конца периода', () => {
+  let d = F.emptyData();
+  d = F.addAccount(d, { name: 'Карта', kind: 'card', initial: '100 000' }, { now: 1, id: 'card' }).data;
+  d = F.addAccount(d, { name: 'Подотчёт', kind: 'cash', initial: '50 000', excluded: true }, { now: 2, id: 'rep' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '10 000', category: 'Продукты', date: '2026-12-01', accountId: 'card' }, { now: 3, id: 'e1' }).data;
+  d = F.addRecurring(d, { type: 'expense', amount: '1 000', category: 'Связь', day: 10, accountId: 'card' }, { today: '2026-12-01', now: 4, id: 'r1' }).data;
+  d = F.addRecurring(d, { type: 'income', amount: '5 000', category: 'Зарплата', day: 15, accountId: 'card' }, { today: '2026-12-01', now: 5, id: 'r2' }).data;
+  d = F.addTransaction(d, { type: 'transfer', amount: '20 000', date: '2026-12-02', accountId: 'card', toAccountId: 'rep' }, { now: 6, id: 'tr' }).data;
+  const f = F.freeMoney(d, '2026-12-07', { mode: 'month', anchor: '2026-12-07' });
+  assert.equal(f.active, true);
+  assert.equal(f.balance, 7000000); // 100 000 − 10 000 − 20 000; «Подотчёт» вне баланса
+  assert.equal(f.upcomingIncome, 500000);
+  assert.equal(f.upcomingExpense, 100000);
+  assert.equal(f.upcomingNet, 400000);
+  assert.equal(f.free, 7400000);
+  assert.equal(f.daysLeft, 25);
+  assert.equal(f.perDay, Math.round(7400000 / 25));
+  assert.equal(f.over, false);
+  // месяц с 25-го: 25.12–24.01, сегодня 28.12 → впереди 10.01 и 15.01
+  const d25 = F.setMonthStart(d, 25).data;
+  const f2 = F.freeMoney(d25, '2026-12-28', { mode: 'month', anchor: '2026-12-28' });
+  assert.equal(f2.balance, 7000000);
+  assert.equal(f2.upcomingIncome, 500000);
+  assert.equal(f2.upcomingExpense, 100000);
+  assert.equal(f2.free, 7400000);
+  assert.equal(f2.daysLeft, 28);
+  // не текущий период / день
+  assert.equal(F.freeMoney(d, '2026-12-07', { mode: 'month', anchor: '2026-11-15' }).active, false);
+  assert.equal(F.freeMoney(d, '2026-12-07', { mode: 'month', anchor: '2026-11-15' }).reason, 'not_current');
+  assert.equal(F.freeMoney(d, '2026-12-07', { mode: 'month', anchor: '2027-01-15' }).reason, 'not_current');
+  assert.equal(F.freeMoney(d, '2026-12-07', { mode: 'day', anchor: '2026-12-07' }).reason, 'day');
+  // перерасход
+  let neg = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card', initial: '0' }, { now: 1, id: 'c' }).data;
+  neg = F.addTransaction(neg, { type: 'expense', amount: '100', category: 'X', date: '2026-12-01', accountId: 'c' }, { now: 2, id: 'e' }).data;
+  const fn = F.freeMoney(neg, '2026-12-15', { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(fn.free, -10000);
+  assert.equal(fn.perDay, 0);
+  assert.equal(fn.over, true);
+});
+
+test('0.6.0: periodReport — текущий и прошлый период, категории, накопления, monthStart', () => {
+  const d = F.normalizeData({
+    version: 1,
+    accounts: [{ id: 'a', name: 'Карта', kind: 'card' }, { id: 'b', name: 'Копилка', kind: 'savings' }],
+    transactions: [
+      tx('i1', 'income', 10000000, '2026-12-01', 'Зарплата', '', 1),
+      tx('e1', 'expense', 200000, '2026-12-05', 'Продукты', '', 2),
+      tx('e2', 'expense', 100000, '2026-12-06', 'Кафе и рестораны', '', 3),
+      { id: 't1', type: 'transfer', amount: 50000, category: '', date: '2026-12-07', comment: '', createdAt: 4, accountId: 'a', toAccountId: 'b' },
+      tx('i0', 'income', 8000000, '2026-11-01', 'Зарплата', '', 5),
+      tx('e0', 'expense', 150000, '2026-11-10', 'Продукты', '', 6),
+      tx('e00', 'expense', 50000, '2026-11-11', 'Связь', '', 7)
+    ]
+  });
+  const r = F.periodReport(d, { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(r.period.label, 'Статистика за декабрь 2026');
+  assert.equal(r.previousPeriod.label, 'Статистика за ноябрь 2026');
+  assert.deepEqual(r.current, { income: 10000000, expense: 300000, balance: 9700000, count: 3 });
+  assert.deepEqual(r.previous, { income: 8000000, expense: 200000, balance: 7800000, count: 3 });
+  assert.deepEqual(r.delta, { income: 2000000, expense: 100000, balance: 1900000 });
+  assert.equal(r.savingsRate, 0.97);
+  assert.deepEqual(r.categories, [
+    { category: 'Продукты', amount: 200000, prevAmount: 150000, delta: 50000, share: 200000 / 300000 },
+    { category: 'Кафе и рестораны', amount: 100000, prevAmount: 0, delta: 100000, share: 100000 / 300000 },
+    { category: 'Связь', amount: 0, prevAmount: 50000, delta: -50000, share: 0 }
+  ]);
+  const r0 = F.periodReport(F.normalizeData({ version: 1, transactions: [tx('e', 'expense', 100, '2026-12-01', 'X')] }), { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(r0.savingsRate, 0);
+  const ry = F.periodReport(d, { mode: 'year', anchor: '2026-12-15' });
+  assert.equal(ry.period.start, '2026-01-01');
+  assert.equal(ry.previousPeriod.start, '2025-01-01');
+  const d25 = F.setMonthStart(d, 25).data;
+  const r25 = F.periodReport(d25, { mode: 'month', anchor: '2026-12-10' });
+  assert.equal(r25.period.start, '2026-11-25');
+  assert.equal(r25.period.end, '2026-12-24');
+  assert.equal(r25.previousPeriod.start, '2026-10-25');
+  assert.equal(r25.previousPeriod.end, '2026-11-24');
+  assert.equal(r25.current.expense, 300000);
+  assert.equal(r25.previous.expense, 200000);
+});
+
+test('smoke 0.2.2: прогноз регулярных и заметный тост CSV на месте', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  assert.ok(html.includes('id="recForecast"'), 'нет строки прогноза #recForecast');
+  const app = read('app.js');
+  assert.ok(app.includes('M.recurringForecast'), 'прогноз не выводится в UI');
+  assert.ok(app.includes('CSV сохранён в папку «Загрузки»'), 'нет заметного тоста CSV');
+  assert.ok(/function toast\(msg, kind, ms\)/.test(app), 'toast не поддерживает длительность');
+  assert.ok(/const duration = [^;]*\? ms : \d+;/.test(app), 'тост должен учитывать переданную длительность');
+});
+
+test('smoke 0.3.0: бюджеты и цели в UI и обработчики на месте', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  for (const id of [
+    'addBudgetBtn', 'budgetList', 'budgetEmpty', 'addGoalBtn', 'goalList', 'goalEmpty',
+    'budgetDialog', 'budgetForm', 'budgetAmountInput', 'budgetCatChips', 'budgetError',
+    'goalDialog', 'goalForm', 'goalTitleInput', 'goalTargetInput', 'goalSavedInput', 'goalDeadlineInput', 'goalError',
+    'catDialog', 'catTypeSeg', 'catList', 'catAddForm', 'catNewInput', 'catAddBtn', 'catResetBtn', 'catDoneBtn', 'catError',
+    'txCatsBtn', 'recCatsBtn', 'budgetCatsBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  const sprite = read('index.html');
+  for (const sym of ['i-target', 'i-edit', 'i-tag']) {
+    assert.ok(sprite.includes('id="' + sym + '"'), 'нет иконки #' + sym);
+  }
+  const app = read('app.js');
+  for (const needle of [
+    'M.budgetStatus', 'M.addBudget', 'M.editBudget', 'M.removeBudget',
+    'M.goalStatus', 'M.addGoal', 'M.editGoal', 'M.removeGoal',
+    'M.listCategories', 'M.addCategory', 'M.removeCategory', 'M.resetCategories'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+});
+
+test('smoke 0.4.0: стартовый экран, профили и версия 0.4.0 на месте', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  for (const id of [
+    'profileBtn', 'profileName', 'startScreen', 'startTitle', 'startSub', 'startProfilesWrap', 'startProfiles',
+    'startCreateBtn', 'startImportBtn', 'profilesDialog', 'profilesCloseBtn', 'profilesList',
+    'profilesCreateBtn', 'profilesImportBtn', 'profilesStartBtn', 'profilesDoneBtn',
+    'profileDialog', 'profileForm', 'profileDialogTitle', 'profileDialogCloseBtn', 'profileNameInput',
+    'profileError', 'profileCancelBtn', 'profileSaveBtn', 'profileImportInput', 'dataProfilesBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  assert.ok(html.includes('id="i-user"'), 'нет иконки #i-user');
+  const app = read('app.js');
+  for (const needle of [
+    'M.migrateLegacyProfile', 'M.loadProfiles', 'M.createProfile', 'M.renameProfile', 'M.deleteProfile',
+    'M.setActiveProfile', 'M.readProfileData', 'M.writeProfileData', 'M.clearProfileData',
+    'M.PROFILES_KEY', 'M.PROFILE_KEY_PREFIX'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+});
+
+test('smoke 0.5.0: счета, переводы, фильтр, «Повторить» и версия 0.5.0 на месте', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  for (const id of [
+    'accountsManageBtn', 'accountsCards', 'accountsTotal', 'accountFilter',
+    'txTypeTransferBtn', 'txAccountBlock', 'txAccountSelect', 'txAccountsBtn', 'txTransferBlock',
+    'txFromSelect', 'txToSelect', 'txCategoryBlock', 'txRepeatBtn',
+    'recAccountSelect', 'accountsDialog', 'accountsList', 'accountsAddBtn', 'accountsDoneBtn',
+    'accountsCloseBtn', 'accountDialog', 'accountForm', 'accountDialogTitle', 'accountNameInput',
+    'accountPresets', 'accountKindChips', 'accountInitialInput', 'accountIncludedCheck', 'accountError',
+    'accountCancelBtn', 'accountSaveBtn', 'accountCloseBtn',
+    'csvDialog', 'csvForm', 'csvSummary', 'csvAccountSelect', 'csvImportConfirmBtn', 'csvCancelBtn', 'csvCloseBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  for (const sym of ['i-card', 'i-swap', 'i-repeat']) {
+    assert.ok(html.includes('id="' + sym + '"'), 'нет иконки #' + sym);
+  }
+  assert.ok(html.includes('Сбер') && html.includes('Т-Банк') && html.includes('Озон') && html.includes('Халва'), 'пресеты счетов');
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных');
+  const app = read('app.js');
+  for (const needle of [
+    'M.listAccounts', 'M.accountBalances', 'M.addAccount', 'M.editAccount', 'M.removeAccount',
+    'M.DEFAULT_ACCOUNT_ID', 'M.DEFAULT_ACCOUNT_NAME', 'M.ACCOUNT_KINDS',
+    'M.importCsvTransactions', 'state.pendingNew', 'function repeatEditing', 'txTypeTransferBtn'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+});
+
+test('smoke 0.6.0: план, отчёт, свободные деньги, настройки месяца и версия 0.6.0', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  for (const id of [
+    'freeLine', 'reportBtn', 'reportDialog', 'reportBody', 'reportCloseBtn', 'reportDoneBtn',
+    'planMonthLabel', 'planSummary', 'planList', 'planEmpty', 'addPlanBtn',
+    'planDialog', 'planForm', 'planDialogTitle', 'planCloseBtn', 'planTypeSeg', 'planAmountInput',
+    'planCatChips', 'planCatsBtn', 'planMonthlyCheck', 'planMonthNote', 'planCommentInput',
+    'planError', 'planDeleteBtn', 'planCancelBtn', 'planSaveBtn',
+    'settingsBtn', 'dataSettingsSub', 'settingsDialog', 'settingsForm', 'settingsDialogTitle',
+    'settingsCloseBtn', 'monthStartSelect', 'settingsError', 'settingsCancelBtn', 'settingsSaveBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных');
+  const app = read('app.js');
+  for (const needle of [
+    'M.addPlan', 'M.editPlan', 'M.removePlan', 'M.planStatus', 'M.freeMoney', 'M.periodReport',
+    'M.setMonthStart', 'M.monthStartOf', 'monthStartValue()', 'function renderPlans', 'function openReportDialog',
+    'function saveSettings'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  const sw = read('sw.js');
+  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+  const mf = JSON.parse(read('manifest.json'));
+  assert.equal(mf.version, '0.7.5');
+});
+
+// ============================ 0.7.0: детализация трат ============================
+
+test('0.7.0: теги — нормализация, ошибки, добавление/редактирование, поиск и фильтр', () => {
+  let r = F.buildTransaction({ type: 'expense', amount: '250', category: 'Продукты', date: '2026-12-27', tags: ' #Еда,  дом , еда, ' }, { now: 10, id: 't1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.tx.tags, ['Еда', 'дом']);
+  r = F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-27', tags: ' , ' }, { now: 10, id: 't2' });
+  assert.equal('tags' in r.tx, false);
+  assert.equal(F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-27', tags: 'x'.repeat(31) }).error, 'tags');
+  assert.equal(F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-27', tags: Array.from({ length: 9 }, (_, i) => 't' + i) }).error, 'tags');
+  assert.equal(F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-27', tags: 123 }).error, 'tags');
+  const eight = F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-27', tags: ['#a', '#b', 'c', 'd', 'e', 'f', 'g', 'h'] }, { now: 1, id: 't8' });
+  assert.equal(eight.tx.tags.length, 8);
+  // трансфер теги не хранит
+  const tr = F.buildTransaction({ type: 'transfer', amount: '10', date: '2026-12-27', toAccountId: 'a1', tags: 'x' }, { now: 1, id: 'tr' });
+  assert.equal(tr.ok, true);
+  assert.equal('tags' in tr.tx, false);
+
+  let data = F.addTransaction(F.emptyData(), { type: 'expense', amount: '250', category: 'Продукты', date: '2026-12-27', tags: 'Еда, дом', comment: 'Магазин' }, { now: 10, id: 't1' }).data;
+  data = F.addTransaction(data, { type: 'income', amount: '100', category: 'Зарплата', date: '2026-12-28', tags: 'работа' }, { now: 11, id: 't2' }).data;
+  let e = F.editTransaction(data, 't1', { comment: 'Другой' }, { now: 12 });
+  assert.deepEqual(e.tx.tags, ['Еда', 'дом']);
+  e = F.editTransaction(data, 't1', { tags: 'Новое, #еда' }, { now: 13 });
+  assert.deepEqual(e.tx.tags, ['Новое', 'еда']);
+  e = F.editTransaction(e.data, 't1', { tags: '' }, { now: 14 });
+  assert.equal('tags' in e.tx, false);
+
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [
+      { id: 'a', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 1, tags: ['#Еда', 'еда', 'b'.repeat(40), 'c', 'd', 'e', 'f', 'g', 'h', 'i'] },
+      { id: 'b', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 2, tags: '  #Дом , дом ' },
+      { id: 'c', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 3, tags: 42 }
+    ]
+  });
+  assert.deepEqual(n.transactions[0].tags, ['Еда', 'b'.repeat(30), 'c', 'd', 'e', 'f', 'g', 'h']);
+  assert.deepEqual(n.transactions[1].tags, ['Дом']);
+  assert.equal('tags' in n.transactions[2], false);
+
+  assert.deepEqual(F.listTransactions(data, { query: 'дом' }).map((t) => t.id), ['t1']);
+  assert.deepEqual(F.listTransactions(data, { query: 'раб' }).map((t) => t.id), ['t2']);
+  assert.deepEqual(F.listTransactions(data, { tag: '#еда' }).map((t) => t.id), ['t1']);
+  assert.deepEqual(F.listTransactions(data, { tag: 'ЕДА' }).map((t) => t.id), ['t1']);
+  assert.deepEqual(F.listTransactions(data, { tag: 'ед' }), []);
+});
+
+test('0.7.0: теги и подкатегории в CSV и JSON-бэкапе', () => {
+  let data = F.emptyData();
+  data = F.addTransaction(data, { type: 'expense', amount: '350,50', category: 'Продукты', subcategory: 'Молочное', comment: 'Хлеб; молоко', date: '2026-12-27', tags: 'Еда, Закупка' }, { now: 10, id: 't1' }).data;
+  const csv = F.toCsv(data);
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю');
+  assert.equal(lines[1], '2026-12-27;Расход;Продукты;Молочное;-350,50;"Хлеб; молоко";Основной;;Еда, Закупка;;;;;');
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 1);
+  assert.equal(parsed.transactions[0].subcategory, 'Молочное');
+  assert.deepEqual(parsed.transactions[0].tags, ['Еда', 'Закупка']);
+  // старый CSV из 7 колонок читается как раньше
+  const old = F.parseCsvTransactions('Дата;Тип;Категория;Сумма;Комментарий;Счёт;Счёт получателя\n27.12.2026;Расход;Продукты;-100;Магазин;Основной;\n');
+  assert.equal(old.ok, true);
+  assert.equal(old.transactions[0].subcategory, undefined);
+  assert.equal(old.transactions[0].tags, undefined);
+  // импорт CSV переносит подкатегорию и теги, дедупликация прежняя
+  const imp = F.importCsvTransactions(F.emptyData(), parsed.transactions, { now: 20 });
+  assert.equal(imp.added, 1);
+  assert.equal(imp.data.transactions[0].subcategory, 'Молочное');
+  assert.deepEqual(imp.data.transactions[0].tags, ['Еда', 'Закупка']);
+  const again = F.importCsvTransactions(imp.data, parsed.transactions, { now: 30 });
+  assert.equal(again.added, 0);
+  assert.equal(again.duplicates, 1);
+  // если колонки «Категория» нет, «Подкатегория» не подменяет категорию
+  const onlySub = F.parseCsvTransactions('Дата;Подкатегория;Сумма;Комментарий\n27.12.2026;Молочное;-100;Продукты\n');
+  assert.equal(onlySub.ok, true);
+  assert.equal(onlySub.transactions[0].subcategory, 'Молочное');
+  assert.equal(onlySub.transactions[0].category, 'Продукты');
+  // JSON-бэкап
+  const exp = F.exportData(data, 123, 'Профиль');
+  assert.equal(exp.transactions[0].subcategory, 'Молочное');
+  assert.deepEqual(exp.transactions[0].tags, ['Еда', 'Закупка']);
+  const imported = F.importData(JSON.stringify(exp));
+  assert.equal(imported.ok, true);
+  assert.equal(imported.data.transactions[0].subcategory, 'Молочное');
+  assert.deepEqual(imported.data.transactions[0].tags, ['Еда', 'Закупка']);
+});
+
+test('0.7.0: подкатегории — CRUD, лимиты, удаление категории и сброс', () => {
+  const empty = F.emptyData();
+  assert.deepEqual(F.listSubcategories(empty, 'expense', 'Продукты'), []);
+  assert.deepEqual(F.listSubcategories(null, 'expense', 'Продукты'), []);
+  assert.equal(F.addSubcategory(empty, 'other', 'Продукты', 'X').error, 'type');
+  assert.equal(F.addSubcategory(empty, 'expense', 'Нет такой', 'X').error, 'category');
+  assert.equal(F.addSubcategory(empty, 'expense', 'Продукты', '   ').error, 'name');
+  assert.equal(F.addSubcategory(empty, 'expense', 'Продукты', 'x'.repeat(41)).error, 'name');
+  let r = F.addSubcategory(empty, 'expense', 'Продукты', '  Молочное   свежее ');
+  assert.equal(r.ok, true);
+  assert.equal(r.subcategory, 'Молочное свежее');
+  assert.deepEqual(F.listSubcategories(r.data, 'expense', 'продукты'), ['Молочное свежее']);
+  assert.equal(F.addSubcategory(r.data, 'expense', 'Продукты', 'молочное свежее').error, 'duplicate');
+  r = F.addSubcategory(r.data, 'expense', 'Продукты', 'Хлеб');
+  r = F.addSubcategory(r.data, 'expense', 'Транспорт', 'Метро');
+  assert.deepEqual(F.listSubcategories(r.data, 'expense', 'Транспорт'), ['Метро']);
+  assert.equal(F.listSubcategories(r.data, 'income', 'Продукты').length, 0);
+  const rm = F.removeSubcategory(r.data, 'expense', 'Транспорт', 'метро');
+  assert.equal(rm.ok, true);
+  assert.equal(rm.removed, 'Метро');
+  assert.deepEqual(F.listSubcategories(rm.data, 'expense', 'Транспорт'), []);
+  assert.equal(F.removeSubcategory(rm.data, 'expense', 'Транспорт', 'Метро').error, 'not_found');
+  assert.equal(F.removeSubcategory(rm.data, 'other', 'Продукты', 'Хлеб').error, 'type');
+  assert.equal(F.removeSubcategory(rm.data, 'expense', 'Нет', 'Хлеба').error, 'category');
+  // лимит 30 на категорию
+  let lim = F.emptyData();
+  for (let i = 0; i < F.MAX_SUBCATEGORIES_PER_CAT; i++) lim = F.addSubcategory(lim, 'expense', 'Продукты', 'Подкатегория ' + i).data;
+  assert.equal(F.addSubcategory(lim, 'expense', 'Продукты', 'Лишняя').error, 'limit');
+  assert.equal(F.listSubcategories(lim, 'expense', 'Продукты').length, 30);
+  // удаление категории убирает её подкатегории, чужие остаются
+  let d = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  d = F.addSubcategory(d, 'expense', 'Спорт', 'Бег').data;
+  d = F.addSubcategory(d, 'expense', 'Продукты', 'Молочное').data;
+  d = F.removeCategory(d, 'expense', 'Спорт').data;
+  assert.deepEqual(F.listSubcategories(d, 'expense', 'Спорт'), []);
+  assert.deepEqual(F.listSubcategories(d, 'expense', 'Продукты'), ['Молочное']);
+  assert.equal(JSON.stringify(d).includes('"Спорт":["Бег"]'), false);
+  // сброс категорий очищает подкатегории
+  const reset = F.resetCategories(d);
+  assert.equal(reset.data.subcategories, undefined);
+  assert.deepEqual(F.listSubcategories(reset.data, 'expense', 'Продукты'), []);
+});
+
+test('0.7.0: подкатегория операции, breakdown и отчёт по подкатегориям', () => {
+  let r = F.buildTransaction({ type: 'expense', amount: '100', category: 'Продукты', subcategory: '  Молочное   свежее ', date: '2026-12-01' }, { now: 1, id: 't1' });
+  assert.equal(r.tx.subcategory, 'Молочное свежее');
+  assert.equal(F.buildTransaction({ type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01', subcategory: 'x'.repeat(41) }).error, 'subcategory');
+  const tr = F.buildTransaction({ type: 'transfer', amount: '100', date: '2026-12-01', toAccountId: 'acc1', subcategory: 'X' }, { now: 1, id: 'tr' });
+  assert.equal(tr.ok, true);
+  assert.equal('subcategory' in tr.tx, false);
+  const n = F.normalizeData({ version: 1, transactions: [{ id: 'a', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 1, subcategory: 'x'.repeat(50) }] });
+  assert.equal(n.transactions[0].subcategory.length, 40);
+
+  let data = F.addTransaction(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты', subcategory: 'Молочное', date: '2026-12-01' }, { now: 2, id: 'e1' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '50', category: 'Продукты', subcategory: 'Молочное', date: '2026-12-02' }, { now: 3, id: 'e2' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '30', category: 'Продукты', subcategory: 'Хлеб', date: '2026-12-03' }, { now: 4, id: 'e3' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '20', category: 'Продукты', date: '2026-12-04' }, { now: 5, id: 'e4' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '500', category: 'Транспорт', subcategory: 'Метро', date: '2026-12-05' }, { now: 6, id: 'e5' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '999', category: 'Продукты', subcategory: 'Молочное', date: '2026-11-05' }, { now: 7, id: 'e0' }).data;
+  assert.deepEqual(F.listTransactions(data, { view: { mode: 'month', anchor: '2026-12-15' }, query: 'молоч' }).map((t) => t.id).sort(), ['e1', 'e2']);
+  const monthTxs = F.listTransactions(data, { view: { mode: 'month', anchor: '2026-12-15' } });
+  const b = F.subcategoryBreakdown(monthTxs, 'expense', 'Продукты');
+  assert.deepEqual(b.map((x) => [x.subcategory, x.amount]), [['Молочное', 15000], ['Хлеб', 3000], ['', 2000]]);
+  assert.equal(b[0].share, 15000 / 20000);
+  assert.equal(F.subcategoryBreakdown(monthTxs, 'income', 'Продукты').length, 0);
+  const rep = F.periodReport(data, { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(rep.subcategories['Продукты'][0].subcategory, 'Молочное');
+  assert.equal(rep.subcategories['Продукты'][0].amount, 15000);
+  assert.equal(rep.subcategories['Транспорт'][0].subcategory, 'Метро');
+  assert.equal('Молочное' in rep.subcategories, false);
+});
+
+test('0.7.0: свои иконки и цвета категорий', () => {
+  const empty = F.emptyData();
+  const def = F.listCategories(empty, 'expense');
+  assert.equal(def.find((c) => c.key === 'Продукты').icon, 'bag');
+  assert.equal(def.find((c) => c.key === 'Продукты').color, null);
+  assert.deepEqual(F.categoryStyle(empty, 'expense', 'Продукты'), { icon: 'bag', color: null });
+  assert.deepEqual(F.categoryStyle(null, 'other', 'X'), { icon: 'tag', color: null });
+  assert.equal(F.setCategoryStyle(empty, 'other', 'Продукты', { icon: 'heart' }).error, 'type');
+  assert.equal(F.setCategoryStyle(empty, 'expense', 'Нет', { icon: 'heart' }).error, 'category');
+  assert.equal(F.setCategoryStyle(empty, 'expense', 'Продукты', null).error, 'icon');
+  assert.equal(F.setCategoryStyle(empty, 'expense', 'Продукты', { icon: 'nope' }).error, 'icon');
+  assert.equal(F.setCategoryStyle(empty, 'expense', 'Продукты', { color: 'red' }).error, 'color');
+  assert.equal(F.setCategoryStyle(empty, 'expense', 'Продукты', { color: '#fff' }).error, 'color');
+  let r = F.setCategoryStyle(empty, 'expense', 'Продукты', { icon: 'heart', color: '#FF8800' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.style, { icon: 'heart', color: '#ff8800' });
+  assert.equal(r.data.categoryStyles.expense['Продукты'].color, '#ff8800');
+  assert.deepEqual(F.listCategories(r.data, 'expense').find((c) => c.key === 'Продукты'), { key: 'Продукты', icon: 'heart', color: '#ff8800' });
+  assert.deepEqual(F.categoryStyle(r.data, 'expense', 'продукты'), { icon: 'heart', color: '#ff8800' });
+  r = F.setCategoryStyle(r.data, 'expense', 'Продукты', { icon: null });
+  assert.deepEqual(r.style, { icon: 'bag', color: '#ff8800' });
+  r = F.setCategoryStyle(r.data, 'expense', 'Продукты', { color: '' });
+  assert.deepEqual(r.style, { icon: 'bag', color: null });
+  assert.equal(r.data.categoryStyles, undefined);
+
+  const styled = F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { icon: 'cart', color: '#123456' }).data;
+  let d = F.addTransaction(styled, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01' }, { now: 1, id: 'a' }).data;
+  assert.equal(d.categoryStyles.expense['Продукты'].icon, 'cart');
+  d = F.setMonthStart(d, 25).data;
+  assert.equal(d.categoryStyles.expense['Продукты'].color, '#123456');
+  d = F.addCategory(d, 'expense', 'Спорт').data;
+  assert.equal(d.categoryStyles.expense['Продукты'].color, '#123456');
+  d = F.addSubcategory(d, 'expense', 'Продукты', 'Молочное').data;
+  assert.equal(d.categoryStyles.expense['Продукты'].icon, 'cart');
+  d = F.addBudget(d, { category: 'Продукты', limit: '1000' }, { now: 2, id: 'b1' }).data;
+  assert.equal(d.categoryStyles.expense['Продукты'].icon, 'cart');
+  d = F.addTemplate(d, { type: 'expense', amount: '10', category: 'Продукты' }, { now: 3, id: 'tp1' }).data;
+  assert.equal(d.categoryStyles.expense['Продукты'].icon, 'cart');
+
+  let cs = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  cs = F.setCategoryStyle(cs, 'expense', 'Спорт', { icon: 'target', color: '#00AA00' }).data;
+  cs = F.removeCategory(cs, 'expense', 'Спорт').data;
+  assert.deepEqual(F.categoryStyle(cs, 'expense', 'Спорт'), { icon: 'target', color: '#00aa00' });
+  cs = F.resetCategories(cs).data;
+  assert.deepEqual(F.categoryStyle(cs, 'expense', 'Спорт'), { icon: 'target', color: '#00aa00' });
+
+  const exp = F.exportData(styled, 1);
+  assert.equal(exp.categoryStyles.expense['Продукты'].icon, 'cart');
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.data.categoryStyles.expense['Продукты'].color, '#123456');
+  const bad = F.normalizeData({ version: 1, transactions: [], categoryStyles: { expense: { 'Продукты': { icon: 'evil', color: 'blue' }, 'Транспорт': { icon: 'car' } }, income: { 'Зарплата': { color: '#ABCDEF' } } } });
+  assert.deepEqual(bad.categoryStyles, { expense: { 'Транспорт': { icon: 'car' } }, income: { 'Зарплата': { color: '#abcdef' } } });
+  const cat = F.addCategory(F.emptyData(), 'income', 'Кэшбэк');
+  assert.deepEqual(cat.category, { key: 'Кэшбэк', icon: 'tag', color: null });
+});
+
+test('0.7.0: шаблоны операций — валидация, CRUD, дубли и лимит', () => {
+  const empty = F.emptyData();
+  assert.equal(F.buildTemplate({ type: 'transfer', amount: '10', category: 'X' }).error, 'type');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '0', category: 'Продукты' }).error, 'amount');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: 'abc', category: 'Продукты' }).error, 'amount');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10', category: '' }).error, 'category');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10', category: 'x'.repeat(61) }).error, 'category');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10', category: 'Продукты', comment: 'x'.repeat(201) }).error, 'comment');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10', category: 'Продукты', subcategory: 'x'.repeat(41) }).error, 'subcategory');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10', category: 'Продукты', tags: 'x'.repeat(31) }).error, 'tags');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10', category: 'Продукты', accountId: 'плохой id' }).error, 'account');
+  const built = F.buildTemplate({ type: 'expense', amount: '350,50', category: 'Продукты', subcategory: 'Молочное', comment: 'Магазин', tags: 'Еда, Дом', accountId: 'default' }, { now: 100, id: 'tp1' });
+  assert.equal(built.ok, true);
+  assert.deepEqual(built.template, { id: 'tp1', type: 'expense', amount: 35050, category: 'Продукты', comment: 'Магазин', createdAt: 100, subcategory: 'Молочное', tags: ['Еда', 'Дом'] });
+  let r = F.addTemplate(empty, { type: 'expense', amount: '350,50', category: 'Продукты', subcategory: 'Молочное', comment: 'Магазин', tags: 'Еда, Дом' }, { now: 100, id: 'tp1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(F.listTemplates(r.data), [r.template]);
+  assert.deepEqual(F.listTemplates(empty), []);
+  assert.equal(F.addTemplate(r.data, { type: 'expense', amount: '350,5', category: 'продукты', subcategory: 'молочное', comment: ' Магазин ', tags: 'еда, дом' }, { now: 101 }).error, 'duplicate');
+  assert.equal(F.addTemplate(r.data, { type: 'expense', amount: '350,5', category: 'Продукты', subcategory: 'Молочное', comment: 'Магазин', tags: 'Еда, Дом', accountId: 'acc-1' }, { now: 101 }).ok, true);
+  const rem = F.removeTemplate(r.data, 'tp1');
+  assert.equal(rem.ok, true);
+  assert.equal(rem.template.id, 'tp1');
+  assert.deepEqual(F.listTemplates(rem.data), []);
+  assert.equal(F.removeTemplate(rem.data, 'tp1').error, 'not_found');
+  let lim = F.emptyData();
+  for (let i = 0; i < F.MAX_TEMPLATES; i++) {
+    const a = F.addTemplate(lim, { type: 'expense', amountKopecks: 100 + i, category: 'Продукты' }, { now: 200 + i, id: 'tp' + i });
+    assert.equal(a.ok, true);
+    lim = a.data;
+  }
+  assert.equal(lim.templates.length, 30);
+  assert.equal(F.addTemplate(lim, { type: 'expense', amountKopecks: 999, category: 'Продукты' }, { now: 300, id: 'tpX' }).error, 'limit');
+});
+
+test('0.7.0: новые разделы сохраняются мутаторами, бэкапом и не ломают старые данные', () => {
+  let d = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  d = F.setCategoryStyle(d, 'expense', 'Спорт', { icon: 'target', color: '#00aa00' }).data;
+  d = F.addSubcategory(d, 'expense', 'Спорт', 'Бег').data;
+  d = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Спорт', subcategory: 'Бег', tags: 'утро' }, { now: 1, id: 'tp1' }).data;
+  const assertAll = (x, label) => {
+    assert.equal(F.listTemplates(x).length, 1, label + ': шаблон');
+    assert.deepEqual(F.listSubcategories(x, 'expense', 'Спорт'), ['Бег'], label + ': подкатегория');
+    assert.equal(F.categoryStyle(x, 'expense', 'Спорт').color, '#00aa00', label + ': стиль');
+    assert.equal(F.listCategories(x, 'expense').some((c) => c.key === 'Спорт'), true, label + ': категория');
+  };
+  let x = d;
+  x = F.addTransaction(x, { type: 'expense', amount: '50', category: 'Спорт', subcategory: 'Бег', date: '2026-12-01', tags: 'утро' }, { now: 2, id: 't1' }).data; assertAll(x, 'addTransaction');
+  x = F.editTransaction(x, 't1', { comment: 'Кроссовки' }, { now: 3 }).data; assertAll(x, 'editTransaction');
+  x = F.addRecurring(x, { type: 'expense', amount: '100', category: 'Спорт', day: 5 }, { now: 4, id: 'r1' }).data; assertAll(x, 'addRecurring');
+  x = F.editRecurring(x, 'r1', { comment: 'Абонемент' }, { now: 5 }).data; assertAll(x, 'editRecurring');
+  x = F.addBudget(x, { category: 'Спорт', limit: '1000' }, { now: 6, id: 'b1' }).data; assertAll(x, 'addBudget');
+  x = F.addGoal(x, { title: 'Копилка', target: '10000' }, { now: 7, id: 'g1' }).data; assertAll(x, 'addGoal');
+  x = F.addAccount(x, { name: 'Карта', kind: 'card' }, { now: 8, id: 'acc1' }).data; assertAll(x, 'addAccount');
+  x = F.addPlan(x, { type: 'expense', amount: '500', category: 'Спорт', monthly: true }, { now: 9, id: 'p1' }).data; assertAll(x, 'addPlan');
+  x = F.setMonthStart(x, 10).data; assertAll(x, 'setMonthStart');
+  x = F.importCsvTransactions(x, [{ type: 'expense', amount: 12345, category: 'Продукты', comment: 'CSV', date: '2026-12-02' }], { now: 10 }).data; assertAll(x, 'importCsv');
+  x = F.removeTransaction(x, 't1').data; assertAll(x, 'removeTransaction');
+  x = F.removeRecurring(x, 'r1').data; assertAll(x, 'removeRecurring');
+  x = F.removeBudget(x, 'b1').data; assertAll(x, 'removeBudget');
+  x = F.removeGoal(x, 'g1').data; assertAll(x, 'removeGoal');
+  x = F.removePlan(x, 'p1').data; assertAll(x, 'removePlan');
+  const exp = F.exportData(x, 500);
+  assert.equal(exp.categoryStyles.expense['Спорт'].icon, 'target');
+  assert.deepEqual(exp.subcategories.expense['Спорт'], ['Бег']);
+  assert.equal(exp.templates.length, 1);
+  assert.equal(exp.templates[0].tags[0], 'утро');
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assertAll(imp.data, 'importData');
+  const broken = JSON.parse(JSON.stringify(exp));
+  broken.templates.push({ id: 'bad1', type: 'transfer', amount: 100, category: 'X' });
+  const impBroken = F.importData(JSON.stringify(broken));
+  assert.equal(impBroken.ok, true);
+  assert.equal(impBroken.data.templates.length, 1);
+  assert.equal(impBroken.skipped >= 1, true);
+  const rawTemplates = [
+    { id: 'a', type: 'expense', amount: 100, category: 'Продукты', tags: ['#Еда', 'еда'], accountId: 'default' },
+    { id: 'a', type: 'expense', amount: 200, category: 'Продукты' },
+    { id: 'b', type: 'transfer', amount: 300, category: 'X' },
+    { id: 'c', type: 'income', amount: 0, category: 'Зарплата' },
+    { id: 'd', type: 'income', amount: 500, category: 'Зарплата' }
+  ];
+  const nt = F.normalizeData({ version: 1, transactions: [], templates: rawTemplates });
+  assert.deepEqual(nt.templates.map((t) => t.id), ['a', 'd']);
+  assert.deepEqual(nt.templates[0].tags, ['Еда']);
+  assert.equal(nt.templates[0].accountId, undefined);
+  const old = F.normalizeData({ version: 1, transactions: [tx('a', 'expense', 100, '2026-12-01', 'Продукты')], recurring: [], budgets: [{ id: 'b', category: 'Продукты', limit: 1000 }] });
+  assert.equal(old.version, 1);
+  assert.equal(old.transactions.length, 1);
+  assert.equal('tags' in old.transactions[0], false);
+  assert.equal('subcategory' in old.transactions[0], false);
+  for (const key of ['subcategories', 'categoryStyles', 'templates']) assert.equal(key in old, false);
+  const oldExp = { app: 'fintech', version: 1, transactions: [{ id: 'a', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 1 }], recurring: [] };
+  const oldImp = F.importData(JSON.stringify(oldExp));
+  assert.equal(oldImp.ok, true);
+  for (const key of ['subcategories', 'categoryStyles', 'templates']) assert.equal(key in oldImp.data, false);
+});
+
+// ============================ 0.7.0: дополнительные проверки ============================
+
+const TAGS_OPTS = { now: 100, id: 't1' };
+const tagsOf = (tags) => F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01', tags }, TAGS_OPTS);
+
+test('0.7.0: теги — очистка, ведущие #, пробелы, максимальная длина 30', () => {
+  assert.deepEqual(tagsOf(' #Еда , дом , еда , ').tx.tags, ['Еда', 'дом']);
+  assert.deepEqual(tagsOf(' ##Дом   и   сад ').tx.tags, ['Дом и сад']);
+  assert.deepEqual(tagsOf('a'.repeat(30)).tx.tags, ['a'.repeat(30)]);
+  assert.equal(tagsOf('a'.repeat(31)).error, 'tags');
+  assert.equal(tagsOf('# '.repeat(1) + 'b'.repeat(30)).tx.tags[0], 'b'.repeat(30));
+  assert.deepEqual(tagsOf('a,b,c,d,e,f,g,h').tx.tags, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+  assert.equal(tagsOf('a,b,c,d,e,f,g,h,i').error, 'tags');
+  // «#» внутри тега не трогаем, только ведущие
+  assert.deepEqual(tagsOf('c#d').tx.tags, ['c#d']);
+});
+
+test('0.7.0: теги — дубли без регистра, пустые значения и нестроковый ввод', () => {
+  assert.deepEqual(tagsOf(['Новое', 'новое', 'НОВОЕ']).tx.tags, ['Новое']);
+  assert.deepEqual(tagsOf('a,,b, ,').tx.tags, ['a', 'b']);
+  assert.equal('tags' in tagsOf(' , , ').tx, false);
+  assert.equal('tags' in tagsOf(undefined).tx, false);
+  assert.equal('tags' in tagsOf(null).tx, false);
+  assert.equal('tags' in tagsOf('').tx, false);
+  assert.equal(tagsOf(123).error, 'tags');
+  assert.equal(tagsOf(true).error, 'tags');
+  assert.equal(tagsOf({ a: 1 }).error, 'tags');
+  // нестроковые элементы массива молча пропускаются
+  assert.deepEqual(tagsOf(['a', 5, null, 'b']).tx.tags, ['a', 'b']);
+  // 9 элементов, но после чистки дублей — 8: ошибки нет
+  assert.deepEqual(tagsOf(['a', 'A', 'b', 'c', 'd', 'e', 'f', 'g', 'h']).tx.tags.length, 8);
+  assert.deepEqual(tagsOf(['', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']).tx.tags.length, 8);
+});
+
+test('0.7.0: теги — правка операции, переводы и пустые значения', () => {
+  let data = F.addTransaction(F.emptyData(), { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01' }, TAGS_OPTS).data;
+  assert.equal('tags' in data.transactions[0], false);
+  let e = F.editTransaction(data, 't1', { tags: ['X', 'x', ' Y '] }, { now: 1 });
+  assert.deepEqual(e.tx.tags, ['X', 'Y']);
+  e = F.editTransaction(e.data, 't1', { tags: 'a,b,c,d,e,f,g,h,i' }, { now: 2 });
+  assert.equal(e.error, 'tags');
+  e = F.editTransaction(data, 't1', { tags: '  ' }, { now: 3 });
+  assert.equal(e.ok, true);
+  assert.equal('tags' in e.tx, false);
+  // перевод теги игнорирует — и при создании, и при правке
+  let acc = F.addAccount(data, { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  let tr = F.addTransaction(acc, { type: 'transfer', amount: '50', date: '2026-12-02', toAccountId: 'acc1', tags: 'отпуск' }, { now: 2, id: 'tr1' });
+  assert.equal(tr.ok, true);
+  assert.equal('tags' in tr.tx, false);
+  tr = F.editTransaction(tr.data, 'tr1', { mass: 1, tags: 'отпуск' }, { now: 3 });
+  assert.equal(tr.ok, true);
+  assert.equal('tags' in tr.tx, false);
+  const e2 = F.editTransaction(data, 't1', { tags: 'ok' }, { now: 4 });
+  assert.equal(e2.ok, true);
+  assert.equal(F.editTransaction(e2.data, 'nope', { tags: 'x' }).error, 'not_found');
+});
+
+test('0.7.0: теги — терпимая чистка в normalizeData (длина, число, регистр)', () => {
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [
+      { id: 'a', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 1, tags: '  #a  b , A   B , ' + 'я'.repeat(40) + ', c, d, e, f, g, h' },
+      { id: 'b', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 2, tags: [] },
+      { id: 'c', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 3, tags: ['', '  ', 42, null] }
+    ]
+  });
+  assert.deepEqual(n.transactions[0].tags, ['a b', 'я'.repeat(30), 'c', 'd', 'e', 'f', 'g', 'h']);
+  assert.equal('tags' in n.transactions[1], false);
+  assert.equal('tags' in n.transactions[2], false);
+  // перевод с тегами в файле — теги отбрасываются
+  const tr = F.normalizeData({
+    version: 1,
+    transactions: [{ id: 'tr', type: 'transfer', amount: 100, category: '', date: '2026-12-01', comment: '', createdAt: 1, toAccountId: 'acc1', tags: ['x'], subcategory: 'Y' }],
+    accounts: [{ id: 'acc1', name: 'Карта', kind: 'card' }]
+  });
+  assert.equal('tags' in tr.transactions[0], false);
+  assert.equal('subcategory' in tr.transactions[0], false);
+});
+
+test('0.7.0: поиск listTransactions — поля ищутся по отдельности', () => {
+  let data = F.emptyData();
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', subcategory: 'Молочное', comment: 'Магазин', date: '2026-12-01', tags: 'еда, дом' }, { now: 1, id: 'a' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Транспорт', subcategory: 'Метро', comment: 'Проезд', date: '2026-12-02', tags: 'работа' }, { now: 2, id: 'b' }).data;
+  data = F.addTransaction(data, { type: 'income', amount: '10', category: 'Продажа', subcategory: 'Техника', comment: 'Ноутбук', date: '2026-12-03', tags: 'б/у' }, { now: 3, id: 'c' }).data;
+  const ids = (opts) => F.listTransactions(data, opts).map((t) => t.id).sort();
+  assert.deepEqual(ids({ query: 'молоч' }), ['a']);
+  assert.deepEqual(ids({ query: 'метро' }), ['b']);
+  assert.deepEqual(ids({ query: 'ноут' }), ['c']);
+  assert.deepEqual(ids({ query: 'еда' }), ['a']);
+  assert.deepEqual(ids({ query: 'работ' }), ['b']);
+  // запрос не склеивает разные поля: «продукты магазин» ничего не находит
+  assert.deepEqual(ids({ query: 'продукты магазин' }), []);
+  assert.deepEqual(ids({ query: 'продукты молочное' }), []);
+  // подстрока в подкатегории с пробелом
+  assert.deepEqual(ids({ query: 'техн' }), ['c']);
+  assert.deepEqual(ids({ query: '  МЕТРО  ' }), ['b']);
+  assert.deepEqual(ids({ query: 'нет такого' }), []);
+});
+
+test('0.7.0: фильтр listTransactions по тегу — точное совпадение без регистра и «#»', () => {
+  let data = F.emptyData();
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01', tags: 'Еда, дом' }, { now: 1, id: 'a' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01', tags: 'еда в кафе' }, { now: 2, id: 'b' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01' }, { now: 3, id: 'c' }).data;
+  const ids = (opts) => F.listTransactions(data, opts).map((t) => t.id).sort();
+  assert.deepEqual(ids({ tag: 'еда' }), ['a']);
+  assert.deepEqual(ids({ tag: '#ЕДА' }), ['a']);
+  assert.deepEqual(ids({ tag: ' ##еда ' }), ['a']);
+  assert.deepEqual(ids({ tag: 'ед' }), []);
+  assert.deepEqual(ids({ tag: 'еда в кафе' }), ['b']);
+  assert.deepEqual(ids({ tag: 'дом' }), ['a']);
+  assert.deepEqual(ids({ tag: '' }), ['a', 'b', 'c']);
+  assert.deepEqual(ids({ tag: '###' }), ['a', 'b', 'c']);
+});
+
+test('0.7.0: поиск и фильтр тега вместе с типом, периодом и счётом', () => {
+  let data = F.emptyData();
+  data = F.addAccount(data, { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-10', tags: 'дом' }, { now: 2, id: 'a' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-10', tags: 'дом', accountId: 'acc1' }, { now: 3, id: 'b' }).data;
+  data = F.addTransaction(data, { type: 'income', amount: '10', category: 'Зарплата', date: '2026-12-10', tags: 'дом' }, { now: 4, id: 'c' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '10', category: 'Продукты', date: '2026-11-10', tags: 'дом' }, { now: 5, id: 'd' }).data;
+  const ids = (opts) => F.listTransactions(data, opts).map((t) => t.id).sort();
+  const view = { mode: 'month', anchor: '2026-12-15' };
+  assert.deepEqual(ids({ tag: 'дом', view }), ['a', 'b', 'c']);
+  assert.deepEqual(ids({ tag: 'дом', view, type: 'expense' }), ['a', 'b']);
+  assert.deepEqual(ids({ tag: 'дом', view, accountId: 'acc1' }), ['b']);
+  assert.deepEqual(ids({ tag: 'дом', view, query: 'продукт', type: 'expense', accountId: 'acc1' }), ['b']);
+  assert.deepEqual(ids({ tag: 'дом', view, query: 'зарплат' }), ['c']);
+  // переводы с фильтром по тегу не попадают
+  data = F.addTransaction(data, { type: 'transfer', amount: '5', date: '2026-12-11', toAccountId: 'acc1' }, { now: 6, id: 'tr' }).data;
+  assert.deepEqual(ids({ tag: 'дом', view }), ['a', 'b', 'c']);
+});
+
+test('0.7.0: CSV — теги без подкатегории, кавычки, точка с запятой и переводы', () => {
+  let data = F.emptyData();
+  data = F.addAccount(data, { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '150', category: 'Продукты', comment: 'Сок; хлеб', date: '2026-12-01', tags: 'еда;дом, "акция"' }, { now: 2, id: 'a' }).data;
+  data = F.addTransaction(data, { type: 'transfer', amount: '50', date: '2026-12-02', toAccountId: 'acc1', comment: 'Перевод; себе' }, { now: 3, id: 'b' }).data;
+  const csv = F.toCsv(data);
+  const lines = csv.split('\r\n');
+  assert.equal(lines.length, 4); // шапка, две операции и пустой хвост после последнего перевода строки
+  assert.equal(lines[1], '2026-12-01;Расход;Продукты;;-150,00;"Сок; хлеб";Основной;;"еда;дом, ""акция""";;;;;');
+  assert.equal(lines[2], '2026-12-02;Перевод;;;50,00;"Перевод; себе";Основной;Карта;;;;;;');
+  assert.equal(lines[3], '');
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 2);
+  assert.equal(parsed.transactions[0].subcategory, undefined);
+  assert.deepEqual(parsed.transactions[0].tags, ['еда;дом', '"акция"']);
+  assert.equal(parsed.transactions[1].type, 'transfer');
+  assert.equal('tags' in parsed.transactions[1], false);
+  // импорт в пустой профиль: обычная строка с тегами добавляется, перевод без счёта «Карта» пропускается
+  const imp = F.importCsvTransactions(F.emptyData(), parsed.transactions, { now: 10 });
+  assert.equal(imp.added, 1);
+  assert.equal(imp.skipped, 1);
+  assert.deepEqual(imp.data.transactions[0].tags, ['еда;дом', '"акция"']);
+  // импорт в профиль со счётом «Карта»: восстанавливаются обе операции
+  const withAcc = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'card2' }).data;
+  const imp2 = F.importCsvTransactions(withAcc, parsed.transactions, { now: 11 });
+  assert.equal(imp2.added, 2);
+  assert.equal(imp2.skipped, 0);
+  const tr = imp2.data.transactions.find((t) => t.type === 'transfer');
+  assert.equal(tr.toAccountId, 'card2');
+  assert.equal('tags' in tr, false);
+});
+
+test('0.7.0: CSV — колонки ищутся по именам, перестановка столбцов не ломает', () => {
+  const csv = [
+    'Комментарий;Теги;Сумма;Подкатегория;Дата;Категория',
+    'Обед;работа;-250,00;Кафе;28.12.2026;Продукты'
+  ].join('\n');
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 1);
+  const t = parsed.transactions[0];
+  assert.equal(t.type, 'expense');
+  assert.equal(t.amount, 25000);
+  assert.equal(t.date, '2026-12-28');
+  assert.equal(t.category, 'Продукты');
+  assert.equal(t.subcategory, 'Кафе');
+  assert.deepEqual(t.tags, ['работа']); // теги и комментарий — разные колонки
+  assert.equal(t.comment, 'Обед');
+  // колонка «Теги» без «Подкатегории» и без «Категории»: категория выводится из комментария
+  const onlyTags = F.parseCsvTransactions('Дата;Сумма;Комментарий;Теги\n28.12.2026;-100;Такси;работа, город\n');
+  assert.equal(onlyTags.ok, true);
+  assert.deepEqual(onlyTags.transactions[0].tags, ['работа', 'город']);
+  assert.equal(onlyTags.transactions[0].subcategory, undefined);
+});
+
+test('0.7.0: CSV — теги из файла чистятся молча: до 8 штук и до 30 символов', () => {
+  const long = 'я'.repeat(35);
+  const csv = 'Дата;Сумма;Категория;Теги\n28.12.2026;-100;Продукты;"#a, a, b, c, d, e, f, g, ' + long + ', h, i"\n';
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.transactions[0].tags, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'я'.repeat(30)]);
+  // ровно 8 тегов в файле сохраняются все, девятый отбрасывается молча
+  const eight = F.parseCsvTransactions('Дата;Сумма;Категория;Теги\n28.12.2026;-100;Продукты;a, b, c, d, e, f, g, h\n');
+  assert.deepEqual(eight.transactions[0].tags, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+  const nine = F.parseCsvTransactions('Дата;Сумма;Категория;Теги\n28.12.2026;-100;Продукты;a, b, c, d, e, f, g, h, i\n');
+  assert.deepEqual(nine.transactions[0].tags, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+  const empty = 'Дата;Сумма;Категория;Теги\n28.12.2026;-100;Продукты;" , "\n';
+  const p2 = F.parseCsvTransactions(empty);
+  assert.equal(p2.ok, true);
+  assert.equal('tags' in p2.transactions[0], false);
+});
+
+test('0.7.0: подкатегории — имя из пробелов, ровно 40 символов, дубли без регистра', () => {
+  let r = F.addSubcategory(F.emptyData(), 'expense', 'Продукты', '  Молочное    свежее  ');
+  assert.equal(r.ok, true);
+  assert.equal(r.subcategory, 'Молочное свежее');
+  assert.equal(F.addSubcategory(r.data, 'expense', 'Продукты', 'молочное  СВЕЖЕЕ').error, 'duplicate');
+  const forty = 'п'.repeat(40);
+  r = F.addSubcategory(r.data, 'expense', 'Продукты', forty);
+  assert.equal(r.ok, true);
+  assert.equal(r.subcategory.length, 40);
+  assert.equal(F.addSubcategory(r.data, 'expense', 'Продукты', 'п'.repeat(41)).error, 'name');
+  assert.equal(F.addSubcategory(r.data, 'expense', 'Продукты', '  ').error, 'name');
+  r = F.addSubcategory(r.data, 'expense', 'Продукты', 'X'.repeat(40) + '   ');
+  assert.equal(r.ok, true, '40 символов с хвостовыми пробелами');
+  assert.equal(r.subcategory.length, 40);
+  assert.equal(F.addSubcategory(r.data, 'expense', 'Продукты', 'X'.repeat(40) + '  Y').error, 'name');
+  // порядок добавления сохраняется
+  assert.deepEqual(F.listSubcategories(r.data, 'expense', 'Продукты'), ['Молочное свежее', forty, 'X'.repeat(40)]);
+});
+
+test('0.7.0: подкатегории — разные категории и типы не смешиваются', () => {
+  let d = F.addCategory(F.emptyData(), 'income', 'Спорт').data;
+  d = F.addCategory(d, 'expense', 'Спорт').data;
+  d = F.addSubcategory(d, 'expense', 'Транспорт', 'Метро').data;
+  d = F.addSubcategory(d, 'expense', 'Продукты', 'Хлеб').data;
+  d = F.addSubcategory(d, 'income', 'Спорт', 'Абонемент').data;
+  d = F.addSubcategory(d, 'expense', 'Спорт', 'Бег').data;
+  assert.deepEqual(F.listSubcategories(d, 'expense', 'Транспорт'), ['Метро']);
+  assert.deepEqual(F.listSubcategories(d, 'expense', 'Продукты'), ['Хлеб']);
+  assert.deepEqual(F.listSubcategories(d, 'income', 'Спорт'), ['Абонемент']);
+  assert.deepEqual(F.listSubcategories(d, 'expense', 'Спорт'), ['Бег']);
+  assert.deepEqual(F.listSubcategories(d, 'income', 'Транспорт'), []);
+  assert.deepEqual(F.listSubcategories(d, 'expense', 'Нет такой'), []);
+  assert.deepEqual(F.listSubcategories(d, 'expense', ''), []);
+  assert.deepEqual(F.listSubcategories(d, 'other', 'Транспорт'), []);
+  // одинаковая подкатегория в разных категориях допустима
+  assert.equal(F.addSubcategory(d, 'expense', 'Продукты', 'Метро').ok, true);
+});
+
+test('0.7.0: подкатегории — удаление убирает пустой раздел, чужие остаются', () => {
+  let d = F.addSubcategory(F.emptyData(), 'expense', 'Продукты', 'Хлеб').data;
+  d = F.addSubcategory(d, 'expense', 'Продукты', 'Молоко').data;
+  d = F.addSubcategory(d, 'income', 'Зарплата', 'Премия').data;
+  let r = F.removeSubcategory(d, 'expense', 'Продукты', 'ХЛЕБ');
+  assert.equal(r.ok, true);
+  assert.equal(r.removed, 'Хлеб');
+  assert.deepEqual(F.listSubcategories(r.data, 'expense', 'Продукты'), ['Молоко']);
+  assert.deepEqual(F.listSubcategories(r.data, 'income', 'Зарплата'), ['Премия']);
+  r = F.removeSubcategory(r.data, 'income', 'Зарплата', 'премия');
+  assert.equal(r.ok, true);
+  assert.equal(r.data.subcategories.income, undefined);
+  assert.deepEqual(r.data.subcategories.expense, { 'Продукты': ['Молоко'] });
+  r = F.removeSubcategory(r.data, 'expense', 'Продукты', 'Молоко');
+  assert.equal('subcategories' in r.data, false);
+  assert.equal(F.removeSubcategory(r.data, 'expense', 'Продукты', 'Молоко').error, 'not_found');
+  assert.equal(F.removeSubcategory(r.data, 'other', 'Продукты', 'Молоко').error, 'type');
+  assert.equal(F.removeSubcategory(r.data, 'expense', 'Нет', 'Молоко').error, 'category');
+  assert.equal(F.removeSubcategory(r.data, 'expense', 'Продукты', '').error, 'not_found');
+});
+
+test('0.7.0: подкатегории — удаление категории чистит только свой тип', () => {
+  let d = F.addCategory(F.emptyData(), 'income', 'Подработка').data;
+  d = F.addSubcategory(d, 'income', 'Подработка', 'Репетиторство').data;
+  d = F.addSubcategory(d, 'income', 'Зарплата', 'Премия').data;
+  d = F.addSubcategory(d, 'expense', 'Продукты', 'Хлеб').data;
+  const r = F.removeCategory(d, 'income', 'Подработка');
+  assert.equal(r.ok, true);
+  assert.deepEqual(F.listSubcategories(r.data, 'income', 'Подработка'), []);
+  assert.deepEqual(F.listSubcategories(r.data, 'income', 'Зарплата'), ['Премия']);
+  assert.deepEqual(F.listSubcategories(r.data, 'expense', 'Продукты'), ['Хлеб']);
+  assert.equal(JSON.stringify(r.data.subcategories).includes('Репетиторство'), false);
+  const rm = F.removeCategory(r.data, 'income', 'Зарплата');
+  assert.equal(rm.ok, true);
+  assert.equal(rm.data.subcategories.income, undefined);
+  assert.deepEqual(F.listSubcategories(rm.data, 'expense', 'Продукты'), ['Хлеб']);
+});
+
+test('0.7.0: подкатегория операции — пустая строка не хранится, пробелы схлопываются', () => {
+  const make = (subcategory) => F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01', subcategory }, TAGS_OPTS);
+  assert.equal('subcategory' in make('   ').tx, false);
+  assert.equal('subcategory' in make('').tx, false);
+  assert.equal('subcategory' in make(undefined).tx, false);
+  assert.equal('subcategory' in make(null).tx, false);
+  assert.equal('subcategory' in make(42).tx, false);
+  assert.equal(make('  Молочное   свежее ').tx.subcategory, 'Молочное свежее');
+  assert.equal(make('п'.repeat(40)).tx.subcategory.length, 40);
+  assert.equal(make('п'.repeat(41)).error, 'subcategory');
+  assert.equal(make('  ' + 'п'.repeat(40) + '  ').ok, true);
+  assert.equal(make('п'.repeat(40) + '  x').ok, false);
+});
+
+test('0.7.0: подкатегория операции — правка, сброс и сохранение при другой правке', () => {
+  let data = F.addTransaction(F.emptyData(), { type: 'expense', amount: '10', category: 'Продукты', subcategory: 'Хлеб', date: '2026-12-01' }, { now: 1, id: 'a' }).data;
+  let e = F.editTransaction(data, 'a', { comment: 'Батон' }, { now: 2 });
+  assert.equal(e.tx.subcategory, 'Хлеб');
+  e = F.editTransaction(e.data, 'a', { subcategory: '  Молоко  ' }, { now: 3 });
+  assert.equal(e.tx.subcategory, 'Молоко');
+  e = F.editTransaction(e.data, 'a', { subcategory: '' }, { now: 4 });
+  assert.equal('subcategory' in e.tx, false);
+  e = F.editTransaction(e.data, 'a', { subcategory: 'п'.repeat(41) }, { now: 5 });
+  assert.equal(e.error, 'subcategory');
+  // при правке суммы без subcategory прежняя подкатегория не теряется
+  const e2 = F.editTransaction(data, 'a', { amount: '20' }, { now: 6 });
+  assert.equal(e2.tx.subcategory, 'Хлеб');
+  // смена типа на доход подкатегорию переносит как есть (пользователь мог выбрать)
+  const e3 = F.editTransaction(data, 'a', { type: 'income', category: 'Зарплата' }, { now: 7 });
+  assert.equal(e3.ok, true);
+  assert.equal(e3.tx.subcategory, 'Хлеб');
+});
+
+test('0.7.0: normalizeData — терпимая чистка subcategories (дубли, длина, типы, регистр ключей)', () => {
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [],
+    subcategories: {
+      expense: {
+        ' Продукты ': ['Хлеб', 'хлеб', '', 5, 'п'.repeat(41), 'Молоко'],
+        'продукты': ['Масло', 'Хлеб'],
+        'Пустая': [],
+        '': ['X'],
+        ['я'.repeat(61)]: ['Y']
+      },
+      income: { 'Зарплата': 'не массив' },
+      other: { 'X': ['Y'] }
+    }
+  });
+  assert.deepEqual(Object.keys(n.subcategories), ['expense']);
+  assert.deepEqual(n.subcategories.expense, { 'Продукты': ['Хлеб', 'п'.repeat(40), 'Молоко', 'Масло'] });
+  assert.equal(F.normalizeData({ version: 1, transactions: [], subcategories: { expense: { 'X': [] } } }).subcategories, undefined);
+  assert.equal(F.normalizeData({ version: 1, transactions: [], subcategories: 'битое' }).subcategories, undefined);
+  assert.equal(F.normalizeData({ version: 1, transactions: [], subcategories: [] }).subcategories, undefined);
+  // > 30 подкатегорий — лишние отбрасываются молча
+  const many = [];
+  for (let i = 0; i < 35; i++) many.push('Подкатегория ' + i);
+  const lim = F.normalizeData({ version: 1, transactions: [], subcategories: { expense: { 'Продукты': many } } });
+  assert.equal(lim.subcategories.expense['Продукты'].length, 30);
+  assert.equal(lim.subcategories.expense['Продукты'][29], 'Подкатегория 29');
+});
+
+test('0.7.0: subcategoryBreakdown — порядок, доли и пустой список', () => {
+  const txs = [
+    { id: '1', type: 'expense', amount: 100, category: 'Продукты', subcategory: 'Хлеб' },
+    { id: '2', type: 'expense', amount: 100, category: 'Продукты', subcategory: 'Молоко' },
+    { id: '3', type: 'expense', amount: 300, category: 'Продукты', subcategory: 'Мясо' },
+    { id: '4', type: 'expense', amount: 100, category: 'Продукты' },
+    { id: '5', type: 'expense', amount: 999, category: 'Транспорт', subcategory: 'Метро' },
+    { id: '6', type: 'income', amount: 777, category: 'Продукты', subcategory: 'Возврат' }
+  ];
+  const b = F.subcategoryBreakdown(txs, 'expense', 'Продукты');
+  // при равных суммах — по алфавиту (пустая подкатегория идёт первой)
+  assert.deepEqual(b.map((x) => x.subcategory), ['Мясо', '', 'Молоко', 'Хлеб']);
+  assert.deepEqual(b.map((x) => x.amount), [300, 100, 100, 100]);
+  assert.ok(Math.abs(b.reduce((s, x) => s + x.share, 0) - 1) < 1e-9);
+  assert.equal(b[0].share, 300 / 600);
+  assert.deepEqual(F.subcategoryBreakdown(txs, 'expense', 'Нет'), []);
+  assert.deepEqual(F.subcategoryBreakdown([], 'expense', 'Продукты'), []);
+  assert.deepEqual(F.subcategoryBreakdown(null, 'expense', 'Продукты'), []);
+  // без категории — все расходы
+  const all = F.subcategoryBreakdown(txs, 'expense', '');
+  assert.deepEqual(all.map((x) => x.subcategory), ['Метро', 'Мясо', '', 'Молоко', 'Хлеб']);
+});
+
+test('0.7.0: subcategoryBreakdown — доходы и регистр категории', () => {
+  const txs = [
+    { type: 'income', amount: 500, category: 'Зарплата', subcategory: 'Оклад' },
+    { type: 'income', amount: 200, category: 'Зарплата', subcategory: 'Премия' },
+    { type: 'expense', amount: 900, category: 'Зарплата', subcategory: 'Штраф' }
+  ];
+  const b = F.subcategoryBreakdown(txs, 'income', 'ЗАРПЛАТА');
+  assert.deepEqual(b.map((x) => [x.subcategory, x.amount]), [['Оклад', 500], ['Премия', 200]]);
+  assert.equal(b[0].share, 500 / 700);
+  assert.deepEqual(F.subcategoryBreakdown(txs, 'expense', 'зарплата').map((x) => x.subcategory), ['Штраф']);
+  // категория с пробелами по краям
+  const p = F.subcategoryBreakdown([{ type: 'expense', amount: 10, category: 'Продукты', subcategory: 'Хлеб' }], 'expense', ' продукты ');
+  assert.equal(p.length, 1);
+});
+
+test('0.7.0: periodReport — подкатегории только у расходов с именованными подкатегориями', () => {
+  let data = F.emptyData();
+  data = F.addTransaction(data, { type: 'expense', amount: '100', category: 'Продукты', subcategory: 'Молочное', date: '2026-12-01' }, { now: 1, id: 'a' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '50', category: 'Продукты', date: '2026-12-02' }, { now: 2, id: 'b' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '70', category: 'Транспорт', date: '2026-12-03' }, { now: 3, id: 'c' }).data;
+  data = F.addTransaction(data, { type: 'income', amount: '500', category: 'Зарплата', subcategory: 'Оклад', date: '2026-12-04' }, { now: 4, id: 'd' }).data;
+  data = F.addTransaction(data, { type: 'expense', amount: '999', category: 'Связь', subcategory: 'Прошлый', date: '2026-11-10' }, { now: 5, id: 'e' }).data;
+  const rep = F.periodReport(data, { mode: 'month', anchor: '2026-12-15' });
+  assert.deepEqual(Object.keys(rep.subcategories), ['Продукты']);
+  assert.deepEqual(rep.subcategories['Продукты'].map((x) => [x.subcategory, x.amount]), [['Молочное', 10000], ['', 5000]]);
+  assert.equal(rep.subcategories['Продукты'][0].share, 10000 / 15000);
+  // категория без подкатегорий вообще не попадает в детализацию
+  assert.equal('Транспорт' in rep.subcategories, false);
+  assert.equal('Связь' in rep.subcategories, false);
+  assert.equal('Зарплата' in rep.subcategories, false);
+  // в пустом отчёте словарь пустой
+  const empty = F.periodReport(F.emptyData(), { mode: 'month', anchor: '2026-12-15' });
+  assert.deepEqual(Object.keys(empty.subcategories), []);
+});
+
+test('0.7.0: resetCategories без своих категорий чистит подкатегории, стили и шаблоны целы', () => {
+  let d = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  d = F.setCategoryStyle(d, 'expense', 'Спорт', { icon: 'target', color: '#00aa00' }).data;
+  d = F.addSubcategory(d, 'expense', 'Спорт', 'Бег').data;
+  d = F.addSubcategory(d, 'expense', 'Продукты', 'Хлеб').data;
+  d = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Спорт', subcategory: 'Бег', tags: 'утро' }, { now: 1, id: 'tp1' }).data;
+  // «своих» категорий нет, но подкатегории есть
+  let only = F.addSubcategory(F.emptyData(), 'expense', 'Продукты', 'Хлеб').data;
+  only = F.setCategoryStyle(only, 'expense', 'Продукты', { icon: 'cart' }).data;
+  let r = F.resetCategories(only);
+  assert.equal(r.ok, true);
+  assert.equal('subcategories' in r.data, false);
+  assert.equal(r.data.categoryStyles.expense['Продукты'].icon, 'cart');
+  r = F.resetCategories(d);
+  assert.equal('categories' in r.data, false);
+  assert.equal('subcategories' in r.data, false);
+  assert.equal(r.data.categoryStyles.expense['Спорт'].color, '#00aa00');
+  assert.equal(F.listTemplates(r.data).length, 1);
+  assert.equal(F.listTemplates(r.data)[0].subcategory, 'Бег');
+  // на пустых данных тоже безопасно
+  const emptyReset = F.resetCategories(F.emptyData());
+  assert.equal(emptyReset.ok, true);
+  assert.deepEqual(emptyReset.data, F.emptyData());
+});
+
+test('0.7.0: стили — иконки по умолчанию для доходов и расходов', () => {
+  const empty = F.emptyData();
+  assert.deepEqual(F.categoryStyle(empty, 'expense', 'Кафе и рестораны'), { icon: 'utensils', color: null });
+  assert.deepEqual(F.categoryStyle(empty, 'expense', 'Другое'), { icon: 'dots', color: null });
+  assert.deepEqual(F.categoryStyle(empty, 'income', 'Зарплата'), { icon: 'wallet', color: null });
+  assert.deepEqual(F.categoryStyle(empty, 'income', 'Фриланс'), { icon: 'briefcase', color: null });
+  assert.deepEqual(F.categoryStyle(empty, 'income', 'Другое'), { icon: 'circle', color: null });
+  // неизвестная категория — иконка tag, цвет авто
+  assert.deepEqual(F.categoryStyle(empty, 'expense', 'Своя'), { icon: 'tag', color: null });
+  assert.deepEqual(F.categoryStyle(empty, 'other', 'Продукты'), { icon: 'tag', color: null });
+  assert.deepEqual(F.categoryStyle(empty, 'expense', ''), { icon: 'tag', color: null });
+  // регистр не важен
+  assert.deepEqual(F.categoryStyle(empty, 'expense', 'кафе и рестораны'), { icon: 'utensils', color: null });
+  // список категорий включает иконку и цвет (null — авто)
+  const income = F.listCategories(empty, 'income');
+  assert.deepEqual(income.find((c) => c.key === 'Зарплата'), { key: 'Зарплата', icon: 'wallet', color: null });
+});
+
+test('0.7.0: стили — все CATEGORY_ICONS принимаются, чужие значения и цвета отклоняются', () => {
+  assert.ok(F.CATEGORY_ICONS.length >= 20);
+  assert.equal(new Set(F.CATEGORY_ICONS).size, F.CATEGORY_ICONS.length, 'иконки без дублей');
+  for (const icon of F.CATEGORY_ICONS) {
+    assert.match(icon, /^[a-z]+$/);
+    const r = F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { icon });
+    assert.equal(r.ok, true, 'иконка ' + icon);
+    assert.equal(r.style.icon, icon);
+  }
+  // иконки по умолчанию всех стандартных категорий есть в общем наборе
+  for (const type of ['expense', 'income']) {
+    for (const c of F.CATEGORY_SETS[type]) assert.ok(F.CATEGORY_ICONS.includes(c.icon), type + ':' + c.key + '→' + c.icon);
+  }
+  for (const bad of ['heart2', 'Heart', '<svg>', ' swap', 42, {}]) {
+    assert.equal(F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { icon: bad }).error, 'icon', 'иконка ' + JSON.stringify(bad));
+  }
+  for (const bad of ['#fff', '#12345', '#1234567', '123456', '#gggggg', 'rgb(1,2,3)', 42, {}]) {
+    assert.equal(F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { color: bad }).error, 'color', 'цвет ' + JSON.stringify(bad));
+  }
+  assert.equal(F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { color: '#AbCdEf' }).style.color, '#abcdef');
+});
+
+test('0.7.0: стили — частичное обновление, сброс полей и каноническое имя категории', () => {
+  const empty = F.emptyData();
+  let r = F.setCategoryStyle(empty, 'expense', 'продукты', { icon: 'heart' });
+  assert.deepEqual(r.style, { icon: 'heart', color: null });
+  assert.deepEqual(Object.keys(r.data.categoryStyles.expense), ['Продукты']);
+  r = F.setCategoryStyle(r.data, 'expense', 'ПРОДУКТЫ', { color: '#112233' });
+  assert.deepEqual(r.style, { icon: 'heart', color: '#112233' });
+  r = F.setCategoryStyle(r.data, 'expense', 'Продукты', {});
+  assert.deepEqual(r.style, { icon: 'heart', color: '#112233' });
+  r = F.setCategoryStyle(r.data, 'expense', 'Продукты', { icon: null });
+  assert.deepEqual(r.style, { icon: 'bag', color: '#112233' });
+  r = F.setCategoryStyle(r.data, 'expense', 'Продукты', { icon: '' });
+  assert.deepEqual(r.style, { icon: 'bag', color: '#112233' });
+  r = F.setCategoryStyle(r.data, 'expense', 'Продукты', { color: null });
+  assert.deepEqual(r.style, { icon: 'bag', color: null });
+  assert.equal('categoryStyles' in r.data, false);
+  // сброс несуществующего стиля — не ошибка и не создаёт раздел
+  r = F.setCategoryStyle(empty, 'expense', 'Продукты', { icon: null, color: null });
+  assert.equal(r.ok, true);
+  assert.equal('categoryStyles' in r.data, false);
+  // ошибки патча и типа
+  for (const bad of [null, 'x', [], 5]) {
+    assert.equal(F.setCategoryStyle(empty, 'expense', 'Продукты', bad).error, 'icon');
+  }
+  assert.equal(F.setCategoryStyle(empty, 'other', 'Продукты', { icon: 'heart' }).error, 'type');
+  assert.equal(F.setCategoryStyle(empty, 'expense', 'Нет такой', { icon: 'heart' }).error, 'category');
+  assert.equal(F.setCategoryStyle(empty, 'expense', '', { icon: 'heart' }).error, 'category');
+});
+
+test('0.7.0: стили — normalizeData сводит ключи по регистру, чистит мусор и держит лимит 100', () => {
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [],
+    categoryStyles: {
+      expense: {
+        'Продукты': { icon: 'cart' },
+        'продукты': { color: '#AABBCC' },
+        'Транспорт': { icon: 'evil', color: 'red' },
+        'Жильё': { icon: 'home', color: '#00FF00', extra: 1 },
+        '': { icon: 'home' },
+        '   ': { color: '#111111' },
+        'Связь': 'строка',
+        'Здоровье': { icon: 'heart' },
+        'Здоровье ': { icon: 'book' }
+      },
+      income: { 'Зарплата': { color: '#ABCDEF' } },
+      other: { 'X': { icon: 'home' } }
+    }
+  });
+  assert.deepEqual(n.categoryStyles, {
+    expense: {
+      'Продукты': { icon: 'cart', color: '#aabbcc' },
+      'Жильё': { icon: 'home', color: '#00ff00' },
+      'Здоровье': { icon: 'book' }
+    },
+    income: { 'Зарплата': { color: '#abcdef' } }
+  });
+  // лимит записей на тип
+  const many = {};
+  for (let i = 0; i < 105; i++) many['Категория ' + i] = { icon: 'heart', color: '#123456' };
+  const lim = F.normalizeData({ version: 1, transactions: [], categoryStyles: { expense: many } });
+  assert.equal(Object.keys(lim.categoryStyles.expense).length, F.MAX_CATEGORY_STYLES);
+  assert.equal(Object.keys(lim.categoryStyles.expense)[0], 'Категория 0');
+  // пустой раздел не хранится
+  const empty = F.normalizeData({ version: 1, transactions: [], categoryStyles: { expense: { 'Продукты': { icon: 'evil' } } } });
+  assert.equal('categoryStyles' in empty, false);
+});
+
+test('0.7.0: стили — после удаления и повторного добавления категории стиль возвращается', () => {
+  let d = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  d = F.setCategoryStyle(d, 'expense', 'Спорт', { icon: 'target', color: '#00aa00' }).data;
+  d = F.removeCategory(d, 'expense', 'Спорт').data;
+  assert.deepEqual(F.categoryStyle(d, 'expense', 'Спорт'), { icon: 'target', color: '#00aa00' });
+  const again = F.addCategory(d, 'expense', 'спорт');
+  assert.equal(again.ok, true);
+  assert.deepEqual(again.category, { key: 'спорт', icon: 'target', color: '#00aa00' });
+  assert.deepEqual(F.listCategories(again.data, 'expense').find((c) => c.key === 'спорт'), { key: 'спорт', icon: 'target', color: '#00aa00' });
+  // в списке по умолчанию для новой категории иконка и цвет из стиля, если он был
+  const withIncomeStyle = F.setCategoryStyle(F.emptyData(), 'income', 'Кэшбэк', { icon: 'percent' });
+  // категории «Кэшбэк» в списке нет — стиль не создаётся (ошибка category)
+  assert.equal(withIncomeStyle.error, 'category');
+});
+
+test('0.7.0: стили — доходы и расходы независимы', () => {
+  let d = F.addCategory(F.emptyData(), 'income', 'Продукты').data;
+  d = F.setCategoryStyle(d, 'expense', 'Продукты', { icon: 'heart', color: '#111111' }).data;
+  assert.deepEqual(F.categoryStyle(d, 'expense', 'Продукты'), { icon: 'heart', color: '#111111' });
+  assert.deepEqual(F.categoryStyle(d, 'income', 'Продукты'), { icon: 'tag', color: null });
+  d = F.setCategoryStyle(d, 'income', 'Продукты', { icon: 'wallet' }).data;
+  assert.deepEqual(F.categoryStyle(d, 'expense', 'Продукты'), { icon: 'heart', color: '#111111' });
+  assert.deepEqual(F.categoryStyle(d, 'income', 'Продукты'), { icon: 'wallet', color: null });
+  assert.deepEqual(F.listCategories(d, 'income').find((c) => c.key === 'Продукты'), { key: 'Продукты', icon: 'wallet', color: null });
+  assert.deepEqual(F.listCategories(d, 'expense').find((c) => c.key === 'Продукты'), { key: 'Продукты', icon: 'heart', color: '#111111' });
+  // сброс стиля доходов не трогает расходы
+  const r = F.setCategoryStyle(d, 'income', 'Продукты', { icon: null });
+  assert.equal(r.data.categoryStyles.income, undefined);
+  assert.deepEqual(r.data.categoryStyles.expense, { 'Продукты': { icon: 'heart', color: '#111111' } });
+});
+
+test('0.7.0: стили — экспорт/импорт только стилей и запись в бэкап', () => {
+  const styled = F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { icon: 'cart', color: '#123456' }).data;
+  const exp = F.exportData(styled, 10);
+  assert.deepEqual(exp.categoryStyles, { expense: { 'Продукты': { icon: 'cart', color: '#123456' } } });
+  assert.equal('subcategories' in exp, false);
+  assert.equal('templates' in exp, false);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.deepEqual(imp.data.categoryStyles, exp.categoryStyles);
+  assert.deepEqual(F.categoryStyle(imp.data, 'expense', 'Продукты'), { icon: 'cart', color: '#123456' });
+  // битый стиль в файле не ломает импорт и не даёт мусора
+  const broken = JSON.parse(JSON.stringify(exp));
+  broken.categoryStyles.expense['Транспорт'] = { icon: 'nope', color: 'red' };
+  const imp2 = F.importData(JSON.stringify(broken));
+  assert.equal(imp2.ok, true);
+  assert.deepEqual(imp2.data.categoryStyles, { expense: { 'Продукты': { icon: 'cart', color: '#123456' } } });
+  // пустые стили в экспорт не попадают
+  assert.equal('categoryStyles' in F.exportData(F.emptyData(), 10), false);
+});
+
+test('0.7.0: шаблоны — значения по умолчанию и id с префиксом tpl-', () => {
+  const b = F.buildTemplate({ type: 'income', amount: '1000', category: ' Зарплата ', comment: '  Оклад  ', tags: ['#Работа', ' работа ', ''], subcategory: 123, accountId: 'default' }, { now: 500 });
+  assert.equal(b.ok, true);
+  assert.match(b.template.id, /^tpl-/);
+  assert.equal(b.template.createdAt, 500);
+  assert.deepEqual({ ...b.template, id: 'X' }, { id: 'X', type: 'income', amount: 100000, category: 'Зарплата', comment: 'Оклад', createdAt: 500, tags: ['Работа'] });
+  assert.equal('subcategory' in b.template, false);
+  assert.equal('accountId' in b.template, false);
+  // createdAt можно задать отдельно, id — свой
+  const b2 = F.buildTemplate({ type: 'expense', amountKopecks: 250, category: 'Продукты' }, { now: 900, createdAt: 800, id: 'tp1' });
+  assert.equal(b2.template.id, 'tp1');
+  assert.equal(b2.template.createdAt, 800);
+  assert.equal(b2.template.amount, 250);
+  // id игнорируется, если пустой
+  const b3 = F.buildTemplate({ type: 'expense', amountKopecks: 250, category: 'Продукты' }, { now: 900, id: '   ' });
+  assert.match(b3.template.id, /^tpl-/);
+  assert.notEqual(b3.template.id, b2.template.id);
+  // без opts — createdAt и id генерируются
+  const b4 = F.buildTemplate({ type: 'expense', amountKopecks: 1, category: 'Продукты' });
+  assert.ok(Number.isFinite(b4.template.createdAt) && b4.template.createdAt > 0);
+  assert.match(b4.template.id, /^tpl-/);
+});
+
+test('0.7.0: шаблоны — amountKopecks: 0, отрицательное, дробное, сверх лимита', () => {
+  const bad = [0, -1, 1.5, NaN, Infinity, F.MAX_AMOUNT_KOPECKS + 1, '100'];
+  for (const amountKopecks of bad) {
+    const r = F.buildTemplate({ type: 'expense', amountKopecks, category: 'Продукты' });
+    assert.equal(r.ok, false, 'amountKopecks=' + String(amountKopecks));
+    assert.equal(r.error, 'amount');
+  }
+  assert.equal(F.buildTemplate({ type: 'expense', amountKopecks: F.MAX_AMOUNT_KOPECKS, category: 'Продукты' }).ok, true);
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10,999', category: 'Продукты' }).error, 'amount');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '10,50', category: 'Продукты' }).template.amount, 1050);
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '0', category: 'Продукты' }).error, 'amount');
+  assert.equal(F.buildTemplate({ type: 'expense', amount: '-10', category: 'Продукты' }).error, 'amount');
+  assert.equal(F.buildTemplate(null).error, 'type');
+  assert.equal(F.buildTemplate({ type: 'income', amount: '1', category: 'Зарплата' }).ok, true);
+});
+
+test('0.7.0: шаблоны — дубль с переставленными тегами и регистром, разный комментарий — разные', () => {
+  const base = { type: 'expense', amount: '350,50', category: 'Продукты', subcategory: 'Молочное', comment: 'Магазин', tags: 'Еда, Дом' };
+  const first = F.addTemplate(F.emptyData(), base, { now: 1, id: 'tp1' });
+  assert.equal(first.ok, true);
+  // те же поля в другом регистре/порядке тегов — дубль
+  const dup1 = F.addTemplate(first.data, { type: 'expense', amount: '350,5', category: 'продукты', subcategory: ' молочное ', comment: ' Магазин ', tags: 'дом, еда' }, { now: 2 });
+  assert.equal(dup1.ok, false);
+  assert.equal(dup1.error, 'duplicate');
+  // лишние пробелы внутри категории/комментария не делают шаблон другим (комментарий trim)
+  const dup2 = F.addTemplate(first.data, { ...base, comment: '  Магазин  ', tags: ['ДОМ', 'еда', 'дом'] }, { now: 3 });
+  assert.equal(dup2.error, 'duplicate');
+  // доход вместо расхода — другой шаблон
+  assert.equal(F.addTemplate(first.data, { ...base, type: 'income' }, { now: 4, id: 'tp2' }).ok, true);
+  // другой комментарий (даже регистр) — другой шаблон
+  assert.equal(F.addTemplate(first.data, { ...base, comment: 'магазин' }, { now: 5, id: 'tp3' }).ok, true);
+  // другой счёт — другой шаблон
+  assert.equal(F.addTemplate(first.data, { ...base, accountId: 'acc1' }, { now: 6, id: 'tp4' }).ok, true);
+  // без тегов vs с тегами — разные
+  assert.equal(F.addTemplate(first.data, { ...base, tags: '' }, { now: 7, id: 'tp5' }).ok, true);
+});
+
+test('0.7.0: шаблоны — дубль id отклоняется, ошибки не меняют данные', () => {
+  const start = F.emptyData();
+  const first = F.addTemplate(start, { type: 'expense', amount: '100', category: 'Продукты' }, { now: 1, id: 'tp1' });
+  const snapshot = JSON.stringify(first.data);
+  // тот же id с другими полями
+  const sameId = F.addTemplate(first.data, { type: 'expense', amount: '200', category: 'Продукты' }, { now: 2, id: 'tp1' });
+  assert.equal(sameId.ok, false);
+  assert.equal(sameId.error, 'duplicate');
+  // ошибки валидации возвращают код и не трогают исходные данные
+  const bads = [
+    [{ type: 'transfer', amount: '10', category: 'X' }, 'type'],
+    [{ type: 'expense', amount: '0', category: 'Продукты' }, 'amount'],
+    [{ type: 'expense', amount: '10', category: '' }, 'category'],
+    [{ type: 'expense', amount: '10', category: 'x'.repeat(61) }, 'category'],
+    [{ type: 'expense', amount: '10', category: 'Продукты', comment: 'x'.repeat(201) }, 'comment'],
+    [{ type: 'expense', amount: '10', category: 'Продукты', subcategory: 'x'.repeat(41) }, 'subcategory'],
+    [{ type: 'expense', amount: '10', category: 'Продукты', tags: 'x'.repeat(31) }, 'tags'],
+    [{ type: 'expense', amount: '10', category: 'Продукты', accountId: 'плохой id' }, 'account']
+  ];
+  for (const [input, code] of bads) {
+    const r = F.addTemplate(first.data, input, { now: 3 });
+    assert.equal(r.ok, false, JSON.stringify(input).slice(0, 60));
+    assert.equal(r.error, code);
+    assert.equal(JSON.stringify(first.data), snapshot);
+  }
+  assert.equal(F.listTemplates(start).length, 0, 'исходные данные не изменились');
+});
+
+test('0.7.0: шаблоны — удаление сохраняет остальные и новые разделы', () => {
+  let d = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  d = F.setCategoryStyle(d, 'expense', 'Спорт', { icon: 'target', color: '#00aa00' }).data;
+  d = F.addSubcategory(d, 'expense', 'Спорт', 'Бег').data;
+  d = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Спорт', subcategory: 'Бег' }, { now: 1, id: 'tp1' }).data;
+  d = F.addTemplate(d, { type: 'income', amount: '500', category: 'Зарплата', tags: 'работа' }, { now: 2, id: 'tp2' }).data;
+  let r = F.removeTemplate(d, 'tp1');
+  assert.equal(r.ok, true);
+  assert.equal(r.template.id, 'tp1');
+  assert.deepEqual(F.listTemplates(r.data).map((t) => t.id), ['tp2']);
+  assert.deepEqual(F.listSubcategories(r.data, 'expense', 'Спорт'), ['Бег']);
+  assert.equal(F.categoryStyle(r.data, 'expense', 'Спорт').color, '#00aa00');
+  assert.equal(F.listCategories(r.data, 'expense').some((c) => c.key === 'Спорт'), true);
+  r = F.removeTemplate(r.data, 'tp2');
+  assert.equal('templates' in r.data, false);
+  assert.equal(F.categoryStyle(r.data, 'expense', 'Спорт').icon, 'target');
+  assert.equal(F.removeTemplate(r.data, 'tp2').error, 'not_found');
+  assert.equal(F.removeTemplate(r.data, '').error, 'not_found');
+  assert.equal(F.removeTemplate(r.data, null).error, 'not_found');
+});
+
+test('0.7.0: шаблоны — normalizeData: битые, дубли id, порядок, лимит 30, createdAt', () => {
+  const list = [
+    { id: 'a', type: 'expense', amount: 100, category: 'Продукты', createdAt: 5 },
+    { id: 'a', type: 'expense', amount: 200, category: 'Продукты' },
+    { id: 'b', type: 'transfer', amount: 100, category: 'X' },
+    { id: 'c', type: 'income', amount: 0, category: 'Зарплата' },
+    { id: 'd', type: 'income', amount: 500, category: 'Зарплата', createdAt: 'вчера' },
+    { type: 'expense', amount: 300, category: 'Транспорт' },
+    null,
+    'строка',
+    { id: 'e', type: 'expense', amount: 100.5, category: 'Продукты' },
+    { id: 'f', type: 'expense', amount: 100, category: 'x'.repeat(70), createdAt: 7 }
+  ];
+  const n = F.normalizeData({ version: 1, transactions: [], templates: list });
+  assert.deepEqual(n.templates.map((t) => t.amount), [100, 500, 300, 100]);
+  assert.equal(n.templates[0].id, 'a');
+  assert.equal(n.templates[1].id, 'd');
+  assert.equal(n.templates[1].createdAt, 0);
+  assert.equal(n.templates[2].id, 'tpl-5');
+  assert.equal(n.templates[3].category.length, 60);
+  assert.equal(n.templates[3].createdAt, 7);
+  // больше 30 — лишние отбрасываются
+  const many = [];
+  for (let i = 0; i < 35; i++) many.push({ id: 't' + i, type: 'expense', amount: 100 + i, category: 'Продукты' });
+  const lim = F.normalizeData({ version: 1, transactions: [], templates: many });
+  assert.equal(lim.templates.length, 30);
+  assert.equal(lim.templates[29].id, 't29');
+  assert.equal('templates' in F.normalizeData({ version: 1, transactions: [], templates: [] }), false);
+  assert.equal('templates' in F.normalizeData({ version: 1, transactions: [], templates: 'битое' }), false);
+});
+
+test('0.7.0: шаблоны — терпимая чистка полей (comment, subcategory, tags, accountId)', () => {
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [],
+    templates: [
+      { id: 'a', type: 'expense', amount: 100, category: 'Продукты', comment: 'к'.repeat(250), subcategory: 'п'.repeat(50), tags: '#x, x, ' + 'я'.repeat(40) + ', c, d, e, f, g, h, i', accountId: 'acc-1' },
+      { id: 'b', type: 'expense', amount: 100, category: 'Продукты', comment: 42, accountId: 'default' },
+      { id: 'c', type: 'expense', amount: 100, category: 'Продукты', accountId: 'плохой id' },
+      { id: 'd', type: 'expense', amount: 100, category: 'Продукты', accountId: 'x'.repeat(49) },
+      { id: 'e', type: 'expense', amount: 100, category: 'Продукты', tags: [], subcategory: '   ', comment: '   ' }
+    ]
+  });
+  const [a, b, c, d, e] = n.templates;
+  assert.equal(a.comment.length, 200);
+  assert.equal(a.subcategory.length, 40);
+  assert.deepEqual(a.tags, ['x', 'я'.repeat(30), 'c', 'd', 'e', 'f', 'g', 'h']);
+  assert.equal(a.accountId, 'acc-1');
+  assert.equal('accountId' in b, false);
+  assert.equal(b.comment, '');
+  assert.equal('accountId' in c, false);
+  assert.equal('accountId' in d, false);
+  assert.equal('tags' in e, false);
+  assert.equal('subcategory' in e, false);
+  assert.equal(e.comment, '');
+});
+
+test('0.7.0: шаблоны — listTemplates возвращает копию и не мутирует данные', () => {
+  const d = F.addTemplate(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты' }, { now: 1, id: 'tp1' }).data;
+  const list = F.listTemplates(d);
+  list.push({ id: 'fake' });
+  list[0].amount = 999;
+  const again = F.listTemplates(d);
+  assert.equal(again.length, 1);
+  assert.equal(again[0].amount, 10000);
+  assert.deepEqual(F.listTemplates(null), []);
+  assert.deepEqual(F.listTemplates(F.emptyData()), []);
+  // исходный объект не мутирован вложенными правками
+  const src = { version: 1, transactions: [], templates: [{ id: 'a', type: 'expense', amount: 100, category: 'Продукты' }] };
+  const before = JSON.stringify(src);
+  F.listTemplates(src);
+  assert.equal(JSON.stringify(src), before);
+});
+
+test('0.7.0: шаблоны — бэкап только с шаблонами и битые шаблоны в skipped', () => {
+  let d = F.emptyData();
+  d = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Продукты', tags: 'еда' }, { now: 1, id: 'tp1' }).data;
+  d = F.addTemplate(d, { type: 'income', amount: '500', category: 'Зарплата', comment: 'Оклад', subcategory: 'Оклад' }, { now: 2, id: 'tp2' }).data;
+  const exp = F.exportData(d, 50);
+  assert.equal(exp.transactions.length, 0);
+  assert.deepEqual(exp.templates.map((t) => t.id), ['tp1', 'tp2']);
+  assert.equal('subcategories' in exp, false);
+  assert.equal('categoryStyles' in exp, false);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.imported, 0);
+  assert.equal(imp.skipped, 0);
+  assert.equal(imp.data.templates.length, 2);
+  assert.deepEqual(imp.data.templates[0].tags, ['еда']);
+  assert.equal(imp.data.templates[1].subcategory, 'Оклад');
+  const broken = JSON.parse(JSON.stringify(exp));
+  broken.templates.push({ id: 'bad1', type: 'transfer', amount: 100, category: 'X' });
+  broken.templates.push({ id: 'bad2', type: 'expense', amount: -5, category: 'Продукты' });
+  const imp2 = F.importData(JSON.stringify(broken));
+  assert.equal(imp2.ok, true);
+  assert.equal(imp2.data.templates.length, 2);
+  assert.equal(imp2.skipped, 2);
+  // пустые шаблоны не попадают в экспорт
+  assert.equal('templates' in F.exportData(F.emptyData(), 50), false);
+  // чужой формат файла по-прежнему отклоняется
+  assert.equal(F.importData(JSON.stringify({ app: 'other', version: 1, transactions: [] })).error, 'format');
+});
+
+test('0.7.0: шаблоны — счёт необязателен, удаление счёта шаблон не ломает', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  d = F.addAccount(d, { name: 'Наличные 2', kind: 'cash' }, { now: 2, id: 'acc2' }).data;
+  let r = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'default' }, { now: 3, id: 'tp0' });
+  assert.equal('accountId' in r.template, false);
+  r = F.addTemplate(r.data, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'acc1' }, { now: 4, id: 'tp1' });
+  assert.equal(r.template.accountId, 'acc1');
+  r = F.addTemplate(r.data, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'acc2' }, { now: 5, id: 'tp2' });
+  const rm = F.removeAccount(r.data, 'acc2');
+  assert.equal(rm.ok, true);
+  assert.deepEqual(F.listTemplates(rm.data).map((t) => t.id), ['tp0', 'tp1', 'tp2']);
+  assert.equal(F.listTemplates(rm.data).find((t) => t.id === 'tp2').accountId, 'acc2');
+  // несуществующий счёт в шаблоне из бэкапа не ошибка: шаблон сохраняется (форма подставит счёт по умолчанию)
+  const imp = F.importData(JSON.stringify({ app: 'fintech', version: 1, transactions: [], templates: [{ id: 'tp9', type: 'expense', amount: 100, category: 'Продукты', accountId: 'ghost' }] }));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.data.templates[0].accountId, 'ghost');
+});
+
+test('0.7.0: шаблоны — счета из шаблона при применении проверяются приложением (activeAccounts)', () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes('function activeAccounts'), 'activeAccounts в app.js');
+  const src = /function applyTemplate\(tpl\) \{([\s\S]*?)\n  \}/.exec(app);
+  assert.ok(src, 'applyTemplate в app.js');
+  assert.ok(src[1].includes('activeAccounts()'), 'шаблон проверяет активные счета');
+  assert.ok(src[1].includes('M.DEFAULT_ACCOUNT_ID'), 'запасной счёт по умолчанию');
+  assert.ok(src[1].includes("$('amountInput').value"), 'подставляет сумму');
+  assert.ok(src[1].includes("$('tagsInput').value"), 'подставляет теги');
+  assert.ok(!src[1].includes("$('dateInput').value"), 'дата остаётся сегодняшней');
+});
+
+test('0.7.0: мутаторы edit/remove бюджетов, целей, планов, регулярных и счетов сохраняют разделы', () => {
+  let d = F.emptyData();
+  d = F.addCategory(d, 'expense', 'Спорт').data;
+  d = F.setCategoryStyle(d, 'expense', 'Спорт', { icon: 'target', color: '#00aa00' }).data;
+  d = F.addSubcategory(d, 'expense', 'Спорт', 'Бег').data;
+  d = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Спорт', subcategory: 'Бег', tags: 'утро' }, { now: 1, id: 'tp1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '50', category: 'Продукты', date: '2026-12-01' }, { now: 2, id: 't1' }).data;
+  d = F.addRecurring(d, { type: 'expense', amount: '100', category: 'Спорт', day: 5 }, { now: 3, today: '2026-11-20', id: 'r1' }).data;
+  d = F.addBudget(d, { category: 'Спорт', limit: '1000' }, { now: 4, id: 'b1' }).data;
+  d = F.addGoal(d, { title: 'Копилка', target: '10000' }, { now: 5, id: 'g1' }).data;
+  d = F.addAccount(d, { name: 'Карта', kind: 'card' }, { now: 6, id: 'acc1' }).data;
+  d = F.addAccount(d, { name: 'Лишний', kind: 'cash' }, { now: 7, id: 'acc2' }).data;
+  d = F.addPlan(d, { type: 'expense', amount: '500', category: 'Спорт', monthly: true }, { now: 8, id: 'p1' }).data;
+  const check = (x, label) => {
+    assert.equal(F.listTemplates(x).length, 1, label + ': шаблон');
+    assert.deepEqual(F.listSubcategories(x, 'expense', 'Спорт'), ['Бег'], label + ': подкатегория');
+    assert.equal(F.categoryStyle(x, 'expense', 'Спорт').color, '#00aa00', label + ': стиль');
+    assert.equal(F.listCategories(x, 'expense').some((c) => c.key === 'Спорт'), true, label + ': категория');
+  };
+  let x = d;
+  x = F.editTransaction(x, 't1', { comment: 'Правка' }, { now: 10 }).data; check(x, 'editTransaction');
+  x = F.editRecurring(x, 'r1', { comment: 'Правка' }, { now: 11 }).data; check(x, 'editRecurring');
+  x = F.applyRecurring(x, '2026-12-05', { now: 12 }).data; check(x, 'applyRecurring');
+  x = F.editBudget(x, 'b1', { limit: '2000' }, { now: 13 }).data; check(x, 'editBudget');
+  x = F.editGoal(x, 'g1', { title: 'Новая цель' }, { now: 14 }).data; check(x, 'editGoal');
+  x = F.contributeGoal(x, 'g1', '100', { now: 15 }).data; check(x, 'contributeGoal');
+  x = F.editPlan(x, 'p1', { amount: '600' }, { now: 16 }).data; check(x, 'editPlan');
+  x = F.editAccount(x, 'acc1', { name: 'Карта 2' }, { now: 17 }).data; check(x, 'editAccount');
+  x = F.removeAccount(x, 'acc2').data; check(x, 'removeAccount');
+  x = F.removeBudget(x, 'b1').data; check(x, 'removeBudget');
+  x = F.removeGoal(x, 'g1').data; check(x, 'removeGoal');
+  x = F.removePlan(x, 'p1').data; check(x, 'removePlan');
+  x = F.removeRecurring(x, 'r1').data; check(x, 'removeRecurring');
+  x = F.editAccount(x, 'acc1', { archived: true }, { now: 18 }).data; check(x, 'archive');
+  x = F.setMonthStart(x, 10).data; check(x, 'setMonthStart');
+  x = F.setMonthStart(x, 1).data; check(x, 'setMonthStart(1)');
+});
+
+test('0.7.0: мутаторы поверх данных только с одним из новых разделов и старый бэкап без пустых ключей', () => {
+  // только шаблоны → addTransaction их сохраняет, а пустых subcategories/categoryStyles не появляется
+  let t = F.addTemplate(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты' }, { now: 1, id: 'tp1' }).data;
+  t = F.addTransaction(t, { type: 'expense', amount: '50', category: 'Продукты', date: '2026-12-01' }, { now: 2, id: 'tx1' }).data;
+  assert.equal(t.templates.length, 1);
+  assert.equal('subcategories' in t, false);
+  assert.equal('categoryStyles' in t, false);
+  // только подкатегории → добавление стиля их сохраняет, шаблонов нет
+  let s = F.addSubcategory(F.emptyData(), 'expense', 'Продукты', 'Хлеб').data;
+  s = F.setCategoryStyle(s, 'expense', 'Продукты', { icon: 'cart' }).data;
+  assert.deepEqual(F.listSubcategories(s, 'expense', 'Продукты'), ['Хлеб']);
+  assert.equal('templates' in s, false);
+  // только стили → добавление подкатегории и шаблона
+  let c = F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { icon: 'cart' }).data;
+  c = F.addSubcategory(c, 'expense', 'Продукты', 'Хлеб').data;
+  assert.equal(F.categoryStyle(c, 'expense', 'Продукты').icon, 'cart');
+  assert.equal('templates' in c, false);
+  // старый бэкап → добавляем подкатегорию: пустых разделов не появляется
+  const old = F.importData(JSON.stringify({ app: 'fintech', version: 1, transactions: [{ id: 'a', type: 'expense', amount: 100, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 1 }], recurring: [] })).data;
+  const oldSub = F.addSubcategory(old, 'expense', 'Продукты', 'Хлеб').data;
+  assert.deepEqual(Object.keys(oldSub).sort(), ['recurring', 'subcategories', 'transactions', 'version']);
+  const oldTpl = F.addTemplate(old, { type: 'expense', amount: '100', category: 'Продукты' }, { now: 1, id: 'tp1' }).data;
+  assert.deepEqual(Object.keys(oldTpl).sort(), ['recurring', 'templates', 'transactions', 'version']);
+  // старые транзакции остаются без новых полей
+  assert.equal('tags' in oldSub.transactions[0], false);
+  assert.equal('subcategory' in oldSub.transactions[0], false);
+});
+
+test('0.7.0: legacy-массив не получает новые разделы, миграция профиля видит шаблоны и стили', () => {
+  const legacy = F.normalizeData([{ type: 'expense', amount: 10, category: 'Продукты', comment: 'Старое', createdAt: 1764547200000 }]);
+  assert.equal(legacy.transactions.length, 1);
+  for (const key of ['subcategories', 'categoryStyles', 'templates']) assert.equal(key in legacy, false);
+  // профиль переносится, даже если в старом ключе только шаблоны
+  const st1 = makeStorage({ [F.STORAGE_KEY]: JSON.stringify({ version: 1, transactions: [], templates: [{ id: 'tp1', type: 'expense', amount: 100, category: 'Продукты' }] }) });
+  const m1 = F.migrateLegacyProfile(st1, 1000);
+  assert.equal(m1.created, true);
+  assert.equal(m1.profile.name, 'Основной');
+  assert.equal(F.readProfileData(st1, m1.profile.id).templates.length, 1);
+  assert.equal(st1.getItem(F.STORAGE_KEY), null);
+  // только стили
+  const st2 = makeStorage({ [F.STORAGE_KEY]: JSON.stringify({ version: 1, transactions: [], categoryStyles: { expense: { 'Продукты': { icon: 'cart' } } } }) });
+  const m2 = F.migrateLegacyProfile(st2, 1000);
+  assert.equal(m2.created, true);
+  assert.equal(F.categoryStyle(F.readProfileData(st2, m2.profile.id), 'expense', 'Продукты').icon, 'cart');
+  // только подкатегории
+  const st3 = makeStorage({ [F.STORAGE_KEY]: JSON.stringify({ version: 1, transactions: [], subcategories: { expense: { 'Продукты': ['Хлеб'] } } }) });
+  const m3 = F.migrateLegacyProfile(st3, 1000);
+  assert.equal(m3.created, true);
+  assert.deepEqual(F.listSubcategories(F.readProfileData(st3, m3.profile.id), 'expense', 'Продукты'), ['Хлеб']);
+  // пустой старый ключ профиль не создаёт
+  const st4 = makeStorage({ [F.STORAGE_KEY]: JSON.stringify({ version: 1, transactions: [] }) });
+  assert.equal(F.migrateLegacyProfile(st4, 1000).created, false);
+  // повторная миграция не срабатывает
+  assert.equal(F.migrateLegacyProfile(st1, 2000).created, false);
+});
+
+test('0.7.0: профили — новые разделы у каждого профиля свои, копирование и чтение/запись', () => {
+  const st = makeStorage();
+  const a = F.createProfile(st, 'Личный', F.addTemplate(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты' }, { now: 1, id: 'tp1' }).data, { now: 10, id: 'p-a' });
+  assert.equal(a.ok, true);
+  const b = F.createProfile(st, 'Работа', F.setCategoryStyle(F.emptyData(), 'expense', 'Продукты', { icon: 'cart' }).data, { now: 20, id: 'p-b' });
+  assert.equal(b.ok, true);
+  assert.equal(F.readProfileData(st, 'p-a').templates.length, 1);
+  assert.equal('categoryStyles' in F.readProfileData(st, 'p-a'), false);
+  assert.equal(F.categoryStyle(F.readProfileData(st, 'p-b'), 'expense', 'Продукты').icon, 'cart');
+  assert.equal('templates' in F.readProfileData(st, 'p-b'), false);
+  // запись данных с новыми разделами сохраняет их в JSON профиля
+  const withSubs = F.addSubcategory(F.readProfileData(st, 'p-a'), 'expense', 'Продукты', 'Хлеб').data;
+  assert.equal(F.writeProfileData(st, 'p-a', withSubs, 30), true);
+  const raw = JSON.parse(st.getItem(F.profileKey('p-a')));
+  assert.deepEqual(raw.subcategories, { expense: { 'Продукты': ['Хлеб'] } });
+  assert.equal(raw.templates.length, 1);
+  // очистка профиля убирает и новые разделы
+  assert.equal(F.clearProfileData(st, 'p-a', 40), true);
+  const cleared = F.readProfileData(st, 'p-a');
+  for (const key of ['subcategories', 'categoryStyles', 'templates']) assert.equal(key in cleared, false);
+  assert.equal(F.readProfileData(st, 'p-b').categoryStyles.expense['Продукты'].icon, 'cart');
+});
+
+test('smoke 0.7.0: элементы UI, иконки CATEGORY_ICONS и обработчики на месте', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  for (const id of [
+    'tplBlock', 'tplChips', 'txSubcatBlock', 'subcatSelect', 'txTagsBlock', 'tagsInput', 'txSaveTplBtn',
+    'catPanel', 'tplDialog', 'tplDialogTitle', 'tplCloseBtn', 'tplCount', 'tplList', 'tplEmpty', 'tplDoneBtn',
+    'dataTemplatesBtn', 'dataTemplatesSub'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  for (const icon of F.CATEGORY_ICONS) {
+    assert.ok(html.includes('id="i-' + icon + '"'), 'в index.html нет SVG-символа для иконки ' + icon);
+  }
+  assert.ok(html.includes('В шаблон'), 'кнопка «В шаблон»');
+  assert.ok(html.includes('Шаблоны операций'), 'пункт «Шаблоны операций»');
+  assert.ok(html.includes('Шаблоны'), 'блок шаблонов в форме операции');
+  assert.ok(html.includes('Подкатегория'), 'поле подкатегории');
+  assert.ok(html.includes('maxlength="300"'), 'ограничение длины поля тегов');
+  assert.ok(html.includes('Через запятую, до 8'), 'подсказка про теги в форме');
+  assert.ok(html.includes('Шаблонов пока нет'), 'пустое состояние диалога шаблонов');
+  const app = read('app.js');
+  for (const needle of [
+    'M.listTemplates', 'M.addTemplate', 'M.removeTemplate', 'M.listSubcategories',
+    'M.addSubcategory', 'M.removeSubcategory', 'M.setCategoryStyle', 'M.MAX_TAGS', 'M.CATEGORY_ICONS',
+    'function renderTplChips', 'function renderSubcatBlock', 'function applyTemplate', 'function saveTemplateFromForm',
+    'function renderTplManager', 'function openTplDialog', 'function deleteTemplateById',
+    'function toggleCatPanel', 'function buildCatPanel', 'function applyCategoryStyle', 'function removeCatSub',
+    'Без подкатегории', 'Шаблон сохранён', 'Шаблон применён', 'Подкатегории расходов'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  assert.ok(app.includes('Шаблоны операций'), 'пункт в «Данных» обновляется из app.js');
+  assert.ok(app.includes('dataTemplatesBtn'), 'обработчик пункта шаблонов');
+  assert.ok(app.includes('tplDialog'), 'диалог шаблонов в списке закрытия по фону');
+  // в CSS есть стили новых блоков
+  const css = read('styles.css');
+  for (const cls of ['.cat-panel', '.cat-icon-grid', '.cat-icon-btn', '.cat-palette', '.cat-color-btn', '.cat-color-auto', '.cat-sub-chips', '.cat-sub-chip', '.cat-sub-del', '.tpl-list', '.tpl-item', '.tpl-title', '.tpl-sub', '.tpl-del', '.tpl-chip', '.report-subcats', '.report-subcat-list']) {
+    assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
+  }
+  // Версия 0.7.0 во всех подписях и в PWA-оболочке
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных');
+  assert.ok(read('README.md').includes('Версия: 0.7.5'), 'версия в README');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.5');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+});
+
+// ============================ 0.7.0: регрессии и исправления ============================
+
+test('0.7.0: частичный патч стиля при ключе в другом регистре сохраняет второе поле', () => {
+  const d = F.normalizeData({ version: 1, transactions: [], categoryStyles: { expense: { 'продукты': { color: '#112233', icon: 'book' } } } });
+  assert.deepEqual(F.categoryStyle(d, 'expense', 'Продукты'), { icon: 'book', color: '#112233' });
+  // патч только иконки сохраняет цвет и переводит ключ к написанию из списка категорий
+  let r = F.setCategoryStyle(d, 'expense', 'Продукты', { icon: 'car' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.style, { icon: 'car', color: '#112233' });
+  assert.deepEqual(r.data.categoryStyles, { expense: { 'Продукты': { icon: 'car', color: '#112233' } } });
+  // патч только цвета сохраняет иконку
+  r = F.setCategoryStyle(d, 'expense', 'Продукты', { color: '#445566' });
+  assert.deepEqual(r.style, { icon: 'book', color: '#445566' });
+  assert.deepEqual(r.data.categoryStyles, { expense: { 'Продукты': { icon: 'book', color: '#445566' } } });
+  // сброс иконки оставляет цвет
+  r = F.setCategoryStyle(d, 'expense', 'Продукты', { icon: null });
+  assert.deepEqual(r.style, { icon: 'bag', color: '#112233' });
+  assert.deepEqual(r.data.categoryStyles.expense['Продукты'], { color: '#112233' });
+  // сброс обоих полей удаляет запись и раздел
+  r = F.setCategoryStyle(d, 'expense', 'Продукты', { icon: null, color: null });
+  assert.equal('categoryStyles' in r.data, false);
+  // ключ в другом регистре у своей категории
+  let c = F.addCategory(F.emptyData(), 'expense', 'Спорт').data;
+  c = F.normalizeData({ ...c, categoryStyles: { expense: { 'спорт': { icon: 'target' } } } });
+  r = F.setCategoryStyle(c, 'expense', 'Спорт', { color: '#00AA00' });
+  assert.deepEqual(r.style, { icon: 'target', color: '#00aa00' });
+  assert.deepEqual(r.data.categoryStyles.expense['Спорт'], { icon: 'target', color: '#00aa00' });
+});
+
+test('0.7.0: перевод игнорирует невалидные теги при создании и правке', () => {
+  const bad = Array.from({ length: 9 }, (_, i) => 't' + i).join(',');
+  const long = 'x'.repeat(31);
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  let r = F.buildTransaction({ type: 'transfer', amount: '100', date: '2026-12-01', toAccountId: 'acc1', tags: bad }, { now: 1, id: 'tr1' });
+  assert.equal(r.ok, true);
+  assert.equal('tags' in r.tx, false);
+  r = F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-01', toAccountId: 'acc1', tags: long }, { now: 2, id: 'tr2' });
+  assert.equal(r.ok, true);
+  assert.equal('tags' in r.tx, false);
+  let e = F.editTransaction(r.data, 'tr2', { tags: bad }, { now: 3 });
+  assert.equal(e.ok, true);
+  assert.equal('tags' in e.tx, false);
+  e = F.editTransaction(r.data, 'tr2', { tags: long, comment: 'Перевод' }, { now: 4 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.comment, 'Перевод');
+  assert.equal('tags' in e.tx, false);
+  // у дохода/расхода строгая проверка тегов осталась
+  assert.equal(F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01', tags: bad }).error, 'tags');
+  assert.equal(F.buildTransaction({ type: 'expense', amount: '10', category: 'Продукты', date: '2026-12-01', tags: long }).error, 'tags');
+  // нормализация/импорт перевода с невалидными тегами тоже проходит без ошибки
+  const n = F.normalizeData({ version: 1, transactions: [{ id: 'tr', type: 'transfer', amount: 100, category: '', date: '2026-12-01', comment: '', createdAt: 1, toAccountId: 'acc1', tags: bad }], accounts: [{ id: 'acc1', name: 'Карта', kind: 'card' }] });
+  assert.equal(n.transactions.length, 1);
+  assert.equal('tags' in n.transactions[0], false);
+});
+
+test('0.7.0: фильтр tag с пробелом после # находит тег', () => {
+  const d = F.normalizeData({ version: 1, transactions: [F.buildTransaction({ type: 'expense', amount: '100', date: '2026-12-01', category: 'Продукты', tags: '#еда, дом' }, { now: 1, id: 'a' }).tx] });
+  const ids = (tag) => F.listTransactions(d, { tag }).map((t) => t.id);
+  assert.deepEqual(ids('# еда'), ['a']);
+  assert.deepEqual(ids(' #  еда '), ['a']);
+  assert.deepEqual(ids('## ЕДА'), ['a']);
+  assert.deepEqual(ids(' # дом'), ['a']);
+  assert.deepEqual(ids('#'), ['a']);
+  assert.deepEqual(ids('# нет'), []);
+  assert.deepEqual(ids(' еда '), ['a']);
+});
+
+test('0.7.0: подкатегории категорий «__proto__» и «constructor» сохраняются', () => {
+  for (const name of ['__proto__', 'constructor']) {
+    let d = F.addCategory(F.emptyData(), 'expense', name);
+    assert.equal(d.ok, true, name + ': addCategory');
+    d = d.data;
+    assert.equal(F.listCategories(d, 'expense').some((c) => c.key === name), true, name + ': в списке категорий');
+    let s = F.addSubcategory(d, 'expense', name, 'Мясо');
+    assert.equal(s.ok, true, name + ': addSubcategory');
+    assert.deepEqual(F.listSubcategories(s.data, 'expense', name), ['Мясо'], name + ': listSubcategories');
+    s = F.addSubcategory(s.data, 'expense', name, 'Овощи');
+    assert.deepEqual(F.listSubcategories(s.data, 'expense', name), ['Мясо', 'Овощи'], name + ': порядок');
+    assert.equal(F.addSubcategory(s.data, 'expense', name, 'мясо').error, 'duplicate', name + ': дубль без регистра');
+    const rm = F.removeSubcategory(s.data, 'expense', name, 'мясо');
+    assert.equal(rm.ok, true, name + ': removeSubcategory');
+    assert.equal(rm.removed, 'Мясо');
+    assert.deepEqual(F.listSubcategories(rm.data, 'expense', name), ['Овощи']);
+    // экспорт/импорт через JSON сохраняют ключ и подкатегорию
+    const exp = F.exportData(rm.data, 10);
+    assert.ok(Object.prototype.hasOwnProperty.call(exp.subcategories.expense, name), name + ': ключ в экспорте');
+    const json = JSON.stringify(exp);
+    const imp = F.importData(json);
+    assert.equal(imp.ok, true);
+    assert.deepEqual(F.listSubcategories(imp.data, 'expense', name), ['Овощи'], name + ': после импорта');
+    // next-операция с такой категорией и подкатегорией переживает бэкап
+    const txData = F.addTransaction(imp.data, { type: 'expense', amount: '10', category: name, subcategory: 'Овощи', date: '2026-12-01' }, { now: 20, id: 't1' }).data;
+    const imp2 = F.importData(JSON.stringify(F.exportData(txData, 30)));
+    assert.equal(imp2.data.transactions[0].category, name);
+    assert.equal(imp2.data.transactions[0].subcategory, 'Овощи');
+  }
+  // прототип не загрязнён
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.prototype.polluted, undefined);
+  assert.equal(typeof ({}).icon, 'undefined');
+});
+
+test('0.7.0: стиль категорий «__proto__» и «constructor» сохраняется без порчи прототипа', () => {
+  for (const name of ['__proto__', 'constructor']) {
+    let d = F.addCategory(F.emptyData(), 'expense', name).data;
+    let r = F.setCategoryStyle(d, 'expense', name, { icon: 'car', color: '#112233' });
+    assert.equal(r.ok, true, name + ': setCategoryStyle');
+    assert.deepEqual(r.style, { icon: 'car', color: '#112233' }, name + ': style');
+    assert.deepEqual(F.categoryStyle(r.data, 'expense', name), { icon: 'car', color: '#112233' }, name + ': categoryStyle');
+    assert.deepEqual(F.listCategories(r.data, 'expense').find((c) => c.key === name), { key: name, icon: 'car', color: '#112233' }, name + ': listCategories');
+    const json = JSON.stringify(F.exportData(r.data, 10));
+    const imp = F.importData(json);
+    assert.deepEqual(F.categoryStyle(imp.data, 'expense', name), { icon: 'car', color: '#112233' }, name + ': после импорта');
+    // частичный патч и сброс
+    const r2 = F.setCategoryStyle(imp.data, 'expense', name, { color: '#445566' });
+    assert.deepEqual(r2.style, { icon: 'car', color: '#445566' }, name + ': частичный патч');
+    const r3 = F.setCategoryStyle(r2.data, 'expense', name, { icon: null, color: null });
+    assert.equal('categoryStyles' in r3.data, false, name + ': сброс');
+    assert.deepEqual(F.categoryStyle(r3.data, 'expense', name), { icon: 'tag', color: null });
+  }
+  assert.equal(Object.prototype.icon, undefined);
+  assert.equal(({}).icon, undefined);
+  // normalizeData с JSON-разобранным разделом (собственный ключ __proto__)
+  const raw = JSON.parse('{"version":1,"transactions":[],"categoryStyles":{"expense":{"__proto__":{"icon":"heart","color":"#AABBCC"}}},"subcategories":{"expense":{"__proto__":["A","B"]}}}');
+  const n = F.normalizeData(raw);
+  assert.deepEqual(F.categoryStyle(n, 'expense', '__proto__'), { icon: 'heart', color: '#aabbcc' });
+  assert.deepEqual(F.listSubcategories(n, 'expense', '__proto__'), ['A', 'B']);
+  assert.equal(Object.prototype.icon, undefined);
+});
+
+test('0.7.0: syncOpenCatForms не сбрасывает подкатегорию при существующей категории', () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const fn = /function syncOpenCatForms\(\) \{([\s\S]*?)\n  \}/.exec(app);
+  assert.ok(fn, 'syncOpenCatForms в app.js');
+  const txBlock = fn[1].slice(0, fn[1].indexOf("if ($('recDialog').open)"));
+  assert.equal((txBlock.match(/state\.formSubcategory\s*=/g) || []).length, 1, 'подкатегория сбрасывается только при смене категории');
+  assert.ok(txBlock.includes("state.formSubcategory = '';"), 'сброс при исчезнувшей категории остался');
+  assert.ok(!txBlock.includes('else if (state.formSubcategory)'), 'нет сброса по отсутствию в списке (удалённая подкатегория при правке)');
+  // renderSubcatBlock умеет показать удалённую подкатегорию выбранной
+  assert.ok(app.includes('if (curVal && list.indexOf(curVal) === -1) {'));
+  assert.ok(app.includes('block.hidden = isTransfer || (!list.length && !curVal);'));
+});
+
+test('0.7.0: renderAll считает непустым профиль с шаблонами/стилями/подкатегориями/настройками', () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const fn = /function renderAll\(\) \{([\s\S]*?)\n  \}/.exec(app);
+  assert.ok(fn, 'renderAll в app.js');
+  const head = fn[1].slice(0, fn[1].indexOf("$('welcome').hidden = hasAny"));
+  for (const needle of ['state.data.templates', 'state.data.categories', 'state.data.subcategories', 'state.data.categoryStyles', 'monthStartValue()']) {
+    assert.ok(head.includes(needle), 'renderAll.hasAny без ' + needle);
+  }
+  // «Данные» считают профиль пустым по тем же разделам
+  const data = /function updateDataDialog\(\) \{([\s\S]*?)\n  \}/.exec(app);
+  assert.ok(data, 'updateDataDialog в app.js');
+  assert.ok(data[1].includes('const empty = n === 0 && rn === 0 && bn === 0 && gn === 0 && !hasCats && !hasSubs && !hasStyles'));
+  assert.ok(data[1].includes('tn === 0 && an === 0 && pn === 0 && !hasSettings'));
+});
+
+test('0.7.0: подтверждение импорта называет подкатегории и оформление', () => {
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const fn = /async function handleImportFile\(\) \{([\s\S]*?)\n  \}\n/.exec(app);
+  assert.ok(fn, 'handleImportFile в app.js');
+  const body = fn[1];
+  const matches = body.match(/подкатегории и оформление/g) || [];
+  assert.ok(matches.length >= 2, 'новые разделы в обеих частях подтверждения');
+  assert.ok(body.includes('curHasCatExtras ?'), 'текущие подкатегории/оформление');
+  assert.ok(body.includes('hasCatExtras ?'), 'подкатегории/оформление из файла');
+});
+
+test('0.7.0: мобильные размеры новых элементов категорий и периода не меньше 44 px', () => {
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  const blocks = [...css.matchAll(/@media \(max-width: 640px\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+  const m = blocks.find((b) => b.includes('.cat-color-btn'));
+  assert.ok(m, 'мобильный блок панели категорий в styles.css');
+  assert.match(m, /\.segmented button \{ min-height: 44px; min-width: 44px; \}/);
+  assert.match(m, /\.cat-icon-grid \{ grid-template-columns: repeat\(auto-fill, minmax\(44px, 1fr\)\); \}/);
+  assert.match(m, /\.cat-color-btn \{[\s\S]*?width: 44px;[\s\S]*?height: 44px;[\s\S]*?background-clip: content-box;/);
+  assert.match(m, /\.cat-color-auto \{ min-height: 44px;/);
+  assert.match(m, /\.cat-style-reset \{ min-height: 44px; \}/);
+  assert.match(m, /\.cat-sub-chip \{ min-height: 44px;/);
+  assert.match(m, /\.cat-sub-del \{ width: 44px; height: 44px; \}/);
+  // визуальный кружок палитры остаётся 28 px: 44 − 2×8
+  assert.match(css, /\.cat-color-btn \{\n  width: 28px;\n  height: 28px;/);
+});
+
+test('0.7.0: статические сторожевые тесты UI/SW (фокус, шаблоны, список, отчёт, счётчики, офлайн)', () => {
+  const base = new URL('./', import.meta.url);
+  const app = readFileSync(new URL('./app.js', base), 'utf8');
+  const sw = readFileSync(new URL('./sw.js', base), 'utf8');
+  // Фокус при ошибке тегов
+  assert.ok(app.includes("if (code === 'tags') { $('tagsInput').focus(); return; }"));
+  // Объявления функций — по границе слова, а не по префиксу
+  for (const fn of ['renderTplChips', 'renderSubcatBlock', 'applyTemplate', 'saveTemplateFromForm', 'renderTplManager', 'openTplDialog', 'deleteTemplateById', 'toggleCatPanel', 'buildCatPanel', 'applyCategoryStyle', 'removeCatSub']) {
+    assert.match(app, new RegExp('\\bfunction ' + fn + '\\('), fn + ' в app.js');
+  }
+  // Применение шаблона: теги, только активный счёт, дата не меняется
+  const apply = /function applyTemplate\(tpl\) \{([\s\S]*?)\n  \}/.exec(app);
+  assert.ok(apply, 'applyTemplate в app.js');
+  assert.ok(apply[1].includes("$('tagsInput').value = (tpl.tags || []).join(', ');"), 'подстановка тегов');
+  assert.ok(apply[1].includes('active.some(function (a) { return a.id === tpl.accountId; })'), 'проверка активного счёта');
+  assert.ok(apply[1].includes("const def = active.find(function (a) { return a.id === M.DEFAULT_ACCOUNT_ID; });"), 'запасной счёт по умолчанию');
+  assert.ok(!apply[1].includes("$('dateInput').value"), 'дата остаётся сегодняшней');
+  // Список: подкатегория в заголовке и #теги в подстроке
+  assert.ok(app.includes("titleText = t.category + (t.subcategory ? ' · ' + t.subcategory : '');"));
+  assert.ok(app.includes("const tagText = (t.tags || []).map(function (x) { return '#' + x; }).join(' ');"));
+  assert.ok(app.includes('if (tagText) parts.push(tagText);'));
+  // Отчёт: блок подкатегорий
+  assert.ok(app.includes("subHead.textContent = 'Подкатегории расходов';"));
+  assert.ok(app.includes("block.className = 'report-subcats';"));
+  // Счётчики шаблонов
+  assert.ok(app.includes("'Шаблонов: ' + list.length + ' из ' + M.MAX_TEMPLATES"));
+  assert.ok(app.includes("'Шаблонов: ' + tn + ' из ' + M.MAX_TEMPLATES"));
+  assert.ok(app.includes("if (tn) parts.push('шаблонов: ' + tn);"));
+  assert.ok(app.includes("if (tn) extras.push('шаблонов: ' + tn);"));
+  assert.ok(app.includes("'шаблоны операций (' + tn + ')'"));
+  // Форма: теги и «В шаблон» скрыты у перевода
+  assert.ok(app.includes("$('txTagsBlock').hidden = isTransfer;"));
+  assert.ok(app.includes("$('txSaveTplBtn').hidden = isTransfer || isSplit;"));
+  // Сообщение дубля шаблона
+  assert.ok(app.includes("if (code === 'duplicate') return 'Такой шаблон уже есть.';"));
+  // catStyle читает только собственные свойства (имена вроде __proto__/constructor)
+  assert.ok(app.includes('Object.prototype.hasOwnProperty.call(map, category)'));
+  // Service worker: офлайн-фолбэк навигации и cache-first статики
+  assert.ok(sw.includes("if (req.mode === 'navigate')"));
+  assert.ok(sw.includes(".catch(() => caches.match('./index.html'))"));
+  assert.ok(sw.includes('if (cached) return cached;'));
+  assert.ok(sw.includes('caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));'));
+});
+
+// ============================ 0.7.1: валюты и курсы ============================
+
+const USD_RATE = 8197260000; // 81,9726 ₽ за 1 USD (курс × 1e8)
+const SAMPLE_CBR_XML = '<?xml version="1.0" encoding="windows-1251"?><ValCurs Date="29.12.2026" name="Foreign Currency Market">' +
+  '<Valute ID="R01010"><NumCode>036</NumCode><CharCode>AUD</CharCode><Nominal>1</Nominal><Name>Австралийский доллар</Name><Value>53,4379</Value><VunitRate>53,4379</VunitRate></Valute>' +
+  '<Valute ID="R01235"><NumCode>840</NumCode><CharCode>USD</CharCode><Nominal>1</Nominal><Name>Доллар США</Name><Value>81,9726</Value><VunitRate>81,9726</VunitRate></Valute>' +
+  '<Valute ID="R01335"><NumCode>398</NumCode><CharCode>KZT</CharCode><Nominal>100</Nominal><Name>Тенге</Name><Value>17,9477</Value><VunitRate>0,179477</VunitRate></Valute>' +
+  '<Valute ID="R01239"><NumCode>978</NumCode><CharCode>EUR</CharCode><Nominal>1</Nominal><Name>Евро</Name><Value>87,6697</Value><VunitRate>87,6697</VunitRate></Valute>' +
+  '<Valute ID="R01720"><NumCode>980</NumCode><CharCode>UAH</CharCode><Nominal>10</Nominal><Name>Гривен</Name><Value>18,2891</Value><VunitRate>1,82891</VunitRate></Valute>' +
+  '<Valute ID="R01775"><NumCode>860</NumCode><CharCode>UZS</CharCode><Nominal>10000</Nominal><Name>Узбекских сумов</Name><Value>67,2090</Value><VunitRate>0,0067209</VunitRate></Valute>' +
+  '<Valute ID="R01239X"><NumCode>960</NumCode><CharCode>XDR</CharCode><Nominal>1</Nominal><Name>СДР</Name><Value>108,9154</Value><VunitRate>108,9154</VunitRate></Valute>' +
+  '</ValCurs>';
+
+test('0.7.1: convertFx — пересчёт копеек валюты в рубли, округление и границы', () => {
+  assert.equal(F.convertFx(10000, USD_RATE), 819726); // 100,00 USD × 81,9726 = 8197,26 ₽
+  assert.equal(F.convertFx(1, 8197260000), 82); // 0,01 USD → 0,82 ₽ (81,97 → 82 копейки)
+  assert.equal(F.convertFx(3, 50000000), 2); // 3 коп. × 0,5 = 1,5 → 2 (половина вверх)
+  assert.equal(F.convertFx(1, 50000000), 1); // 0,5 → 1
+  assert.equal(F.convertFx(1, 49999999), 0); // 0,4999… → 0
+  assert.equal(F.convertFx(0, USD_RATE), 0);
+  assert.equal(F.convertFx(-1, USD_RATE), null);
+  assert.equal(F.convertFx(1.5, USD_RATE), null);
+  assert.equal(F.convertFx(100, 0), null);
+  assert.equal(F.convertFx(100, -5), null);
+  assert.equal(F.convertFx(100, 1.5), null);
+  assert.equal(F.convertFx(100, F.MAX_RATE + 1), null);
+  assert.equal(F.convertFx('100', USD_RATE), null);
+  // крупные суммы: BigInt не теряет точность; больше MAX_AMOUNT_KOPECKS — null
+  assert.equal(F.convertFx(F.MAX_AMOUNT_KOPECKS, F.RATE_SCALE), F.MAX_AMOUNT_KOPECKS);
+  assert.equal(F.convertFx(F.MAX_AMOUNT_KOPECKS, F.RATE_SCALE * 2), null);
+  assert.equal(F.convertFx(F.MAX_AMOUNT_KOPECKS, 8197260000), null);
+});
+
+test('0.7.1: parseRateInput — строка/число, запятая, пробелы, 8 знаков и границы', () => {
+  assert.deepEqual(F.parseRateInput('81,9726'), { ok: true, rate: 8197260000 });
+  assert.deepEqual(F.parseRateInput('81.9726'), { ok: true, rate: 8197260000 });
+  assert.deepEqual(F.parseRateInput(' 1 000,5 '), { ok: true, rate: 100050000000 });
+  assert.deepEqual(F.parseRateInput('0,00003989'), { ok: true, rate: 3989 });
+  assert.deepEqual(F.parseRateInput('100'), { ok: true, rate: 10000000000 });
+  assert.deepEqual(F.parseRateInput(81.9726), { ok: true, rate: 8197260000 });
+  assert.deepEqual(F.parseRateInput(0.00003989), { ok: true, rate: 3989 });
+  assert.deepEqual(F.parseRateInput(1e-7), { ok: true, rate: 10 });
+  assert.deepEqual(F.parseRateInput('100000'), { ok: true, rate: F.MAX_RATE });
+  assert.deepEqual(F.parseRateInput('81,972'), { ok: true, rate: 8197200000 });
+  for (const bad of ['', '  ', '0', '0,0', '-1', '81,972612345', '81,9726,1', 'abc', '1e5', '100000,00000001', '100001', 0, -1, NaN, Infinity, null, undefined, {}, [], true]) {
+    const r = F.parseRateInput(bad);
+    assert.equal(r.ok, false, 'должно быть ошибкой: ' + JSON.stringify(bad));
+    assert.equal(r.error, 'rate');
+  }
+  // formatRate: обратное преобразование и аккуратность
+  assert.equal(F.formatRate(8197260000), '81,9726');
+  assert.equal(F.formatRate(3989), '0,00003989');
+  assert.equal(F.formatRate(10000000000), '100');
+  assert.equal(F.formatRate(100050000000), '1000,5');
+  assert.equal(F.formatRate(1), '0,00000001');
+  assert.equal(F.formatRate(0), '');
+  assert.equal(F.formatRate(-1), '');
+  assert.equal(F.formatRate(1.5), '');
+  for (const r of [USD_RATE, 3989, 1, 10000000000, F.MAX_RATE]) {
+    assert.equal(F.parseRateInput(F.formatRate(r)).rate, r);
+  }
+});
+
+test('0.7.1: formatForeign — рубли и валюта', () => {
+  assert.equal(F.formatForeign(819726, 'RUB'), '8 197,26 ₽');
+  assert.equal(F.formatForeign(819726, ''), '8 197,26 ₽');
+  assert.equal(F.formatForeign(10000, 'USD'), '100,00 USD');
+  assert.equal(F.formatForeign(-10000, 'USD'), '-100,00 USD');
+  assert.equal(F.formatForeign(10000, 'usd'), '100,00 USD');
+});
+
+test('0.7.1: CBR_CURRENCIES — 54 валюты с RUB, без XDR, коды и имена на месте', () => {
+  assert.equal(F.BASE_CURRENCY, 'RUB');
+  assert.equal(F.CBR_CURRENCIES.length, 54);
+  const codes = F.CBR_CURRENCIES.map((c) => c.code);
+  assert.equal(new Set(codes).size, 54, 'коды без дублей');
+  assert.equal(codes[0], 'RUB');
+  assert.equal(codes.includes('XDR'), false, 'XDR не валюта счёта');
+  for (const c of F.CBR_CURRENCIES) {
+    assert.match(c.code, /^[A-Z]{3}$/);
+    assert.ok(typeof c.name === 'string' && c.name.length >= 3, 'имя ' + c.code);
+  }
+  for (const code of ['USD', 'EUR', 'CNY', 'GBP', 'JPY', 'CHF', 'TRY', 'KZT', 'BYN', 'UAH', 'AMD', 'GEL', 'AED', 'KRW', 'IRR', 'VND']) {
+    assert.equal(F.isKnownCurrency(code), true, code);
+  }
+  assert.equal(F.isKnownCurrency('RUB'), true);
+  assert.equal(F.isKnownCurrency('XDR'), false);
+  assert.equal(F.isKnownCurrency('XYZ'), false);
+  assert.equal(F.isKnownCurrency('usd'), false);
+  assert.equal(F.isKnownCurrency(''), false);
+  assert.equal(F.isKnownCurrency(null), false);
+  assert.equal(F.currencyName('USD'), 'Доллар США');
+  assert.equal(F.currencyName('usd'), 'Доллар США');
+  assert.equal(F.currencyName('RUB'), 'Российский рубль');
+  assert.equal(F.currencyName('XYZ'), 'XYZ');
+  assert.equal(F.currencyName(''), '');
+  assert.equal(F.currencyName(null), '');
+});
+
+test('0.7.1: parseCbrRates — разбор XML ЦБ РФ: Nominal, запятая, дата, мусор', () => {
+  const r = F.parseCbrRates(SAMPLE_CBR_XML);
+  assert.equal(r.ok, true);
+  assert.equal(r.date, '2026-12-29');
+  assert.equal(r.count, 7);
+  assert.equal(r.rates.USD, 8197260000);
+  assert.equal(r.rates.EUR, 8766970000);
+  assert.equal(r.rates.AUD, 5343790000);
+  assert.equal(r.rates.KZT, 17947700); // 17,9477 за 100 тенге → 0,179477 за 1 → ×1e8
+  assert.equal(r.rates.UAH, 182891000); // 18,2891 за 10 гривен → 1,82891
+  assert.equal(r.rates.UZS, 672090); // 67,2090 за 10 000 сумов → 0,0067209 ×1e8
+  assert.equal(r.rates.XDR, 10891540000); // XDR разбирается, но отфильтруется нормализацией
+  // пустое/битое
+  for (const bad of ['', '   ', null, undefined, 42, '<html></html>', '<ValCurs Date="29.12.2026"></ValCurs>', '<ValCurs Date="29.12.2026"><Valute><CharCode>USD</CharCode></Valute></ValCurs>']) {
+    const e = F.parseCbrRates(bad);
+    assert.equal(e.ok, false, 'должно быть ошибкой: ' + String(bad));
+    assert.ok(e.error === 'empty' || e.error === 'format');
+  }
+  // дата невалидна/отсутствует → date: '' (курсы разбираются)
+  const noDate = F.parseCbrRates('<ValCurs><Valute><CharCode>USD</CharCode><Nominal>1</Nominal><Value>81,9726</Value></Valute></ValCurs>');
+  assert.equal(noDate.ok, true);
+  assert.equal(noDate.date, '');
+  assert.equal(noDate.rates.USD, 8197260000);
+  // пробелы в Value, атрибуты в другом порядке, дубль кода — первый
+  const odd = F.parseCbrRates('<ValCurs name="x" Date="01.02.2026"><Valute ID="1"><Value> 1 234,5678 </Value><Nominal>1</Nominal><CharCode>USD</CharCode></Valute><Valute><CharCode>USD</CharCode><Nominal>1</Nominal><Value>99,0000</Value></Valute></ValCurs>');
+  assert.equal(odd.ok, true);
+  assert.equal(odd.rates.USD, 123456780000);
+  assert.equal(odd.count, 1);
+  // Nominal 0/мусор и кривое значение пропускаются; только RUB → ошибка
+  const rubOnly = F.parseCbrRates('<ValCurs Date="01.02.2026"><Valute><CharCode>RUB</CharCode><Nominal>1</Nominal><Value>1,0000</Value></Valute><Valute><CharCode>USD</CharCode><Nominal>0</Nominal><Value>1,0000</Value></Valute><Valute><CharCode>EUR</CharCode><Nominal>1</Nominal><Value>abc</Value></Valute></ValCurs>');
+  assert.equal(rubOnly.ok, false);
+  assert.equal(rubOnly.error, 'format');
+});
+
+test('0.7.1: normalizeRates / applyCbrRates — только известные валюты, чистая структура', () => {
+  const parsed = F.parseCbrRates(SAMPLE_CBR_XML);
+  const applied = F.applyCbrRates(parsed, { now: 1000 });
+  assert.equal(applied.ok, true);
+  const r = applied.rates;
+  assert.deepEqual(r, {
+    version: 1, base: 'RUB', source: 'cbr', date: '2026-12-29', fetchedAt: 1000,
+    rates: { AUD: 5343790000, USD: 8197260000, KZT: 17947700, EUR: 8766970000, UAH: 182891000, UZS: 672090 }
+  });
+  assert.equal(F.applyCbrRates({ ok: false }, {}).error, 'format');
+  assert.equal(F.applyCbrRates(null).ok, false);
+  // после нормализации остаётся только RUB/XDR → empty
+  const empty = F.applyCbrRates({ ok: true, date: '', rates: { XDR: 100, RUB: 100 } }, { now: 1 });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.error, 'empty');
+
+  // normalizeRates: терпимость и чистка
+  const n = F.normalizeRates({
+    version: 9, base: 'RUB', source: 'чужое', date: '2026-13-40', fetchedAt: -5,
+    rates: { usd: USD_RATE, ' EUR ': 8766970000, RUB: 100000000, XDR: 100, XXX: 5, GBP: 0, CNY: -1, JPY: 1.5, CHF: '100', KZT: F.MAX_RATE + 1, AUD: 5343790000 }
+  });
+  assert.deepEqual(n, {
+    version: 1, base: 'RUB', source: 'manual', date: '', fetchedAt: 0,
+    rates: { USD: USD_RATE, EUR: 8766970000, AUD: 5343790000 }
+  });
+  assert.equal(F.normalizeRates({ base: 'USD', rates: { USD: USD_RATE } }), null);
+  assert.equal(F.normalizeRates({ rates: {} }), null);
+  assert.equal(F.normalizeRates({ rates: [] }), null);
+  assert.equal(F.normalizeRates({ rates: 'x' }), null);
+  assert.equal(F.normalizeRates(null), null);
+  assert.equal(F.normalizeRates('x'), null);
+});
+
+test('0.7.1: setManualRate — добавить/заменить курс, остальные сохраняются, дата/источник', () => {
+  let r = F.setManualRate(null, 'usd', '81,9726', { now: Date.UTC(2026, 11, 28, 12, 0, 0) });
+  assert.equal(r.ok, true);
+  assert.equal(r.code, 'USD');
+  assert.equal(r.rate, USD_RATE);
+  assert.equal(r.rates.source, 'manual');
+  assert.equal(r.rates.fetchedAt, Date.UTC(2026, 11, 28, 12, 0, 0));
+  assert.match(r.rates.date, /^2026-12-2[89]$/); // локальная дата дня
+  assert.deepEqual(r.rates.rates, { USD: USD_RATE });
+  r = F.setManualRate(r.rates, 'EUR', 87.6697, { now: 2000 });
+  assert.deepEqual(r.rates.rates, { USD: USD_RATE, EUR: 8766970000 });
+  r = F.setManualRate(r.rates, 'USD', '90,5', { now: 3000 });
+  assert.equal(r.rates.rates.USD, 9050000000);
+  assert.equal(r.rates.rates.EUR, 8766970000);
+  // исходный объект не мутирован
+  const before = { version: 1, base: 'RUB', source: 'cbr', date: '2026-12-29', fetchedAt: 1, rates: { USD: 100 } };
+  const snap = JSON.stringify(before);
+  F.setManualRate(before, 'EUR', '1', { now: 1 });
+  assert.equal(JSON.stringify(before), snap);
+  // ошибки
+  assert.equal(F.setManualRate(null, 'RUB', '1').error, 'currency');
+  assert.equal(F.setManualRate(null, 'XDR', '1').error, 'currency');
+  assert.equal(F.setManualRate(null, 'XYZ', '1').error, 'currency');
+  assert.equal(F.setManualRate(null, '', '1').error, 'currency');
+  assert.equal(F.setManualRate(null, 'USD', '0').error, 'rate');
+  assert.equal(F.setManualRate(null, 'USD', 'abc').error, 'rate');
+  assert.equal(F.setManualRate(null, 'USD', '81,123456789').error, 'rate');
+});
+
+test('0.7.1: loadRates/saveRates — хранилище курсов отдельно от данных профиля', () => {
+  const st = makeStorage();
+  assert.equal(F.loadRates(st), null);
+  assert.equal(F.saveRates(st, { rates: { USD: USD_RATE }, source: 'cbr', date: '2026-12-29', fetchedAt: 5 }), true);
+  const loaded = F.loadRates(st);
+  assert.deepEqual(loaded, { version: 1, base: 'RUB', source: 'cbr', date: '2026-12-29', fetchedAt: 5, rates: { USD: USD_RATE } });
+  assert.equal(st.getItem(F.RATES_KEY) !== null, true);
+  assert.equal(F.saveRates(st, { rates: {} }), false);
+  assert.equal(F.saveRates(st, null), false);
+  assert.equal(F.saveRates(null, { rates: { USD: 1 } }), false);
+  assert.equal(F.loadRates(null), null);
+  const broken = makeStorage({ [F.RATES_KEY]: '{битое' });
+  assert.equal(F.loadRates(broken), null);
+  const badShape = makeStorage({ [F.RATES_KEY]: JSON.stringify({ rates: { USD: 0 } }) });
+  assert.equal(F.loadRates(badShape), null);
+  // курсы не попадают в данные и бэкап профиля
+  const d = F.normalizeData({ version: 1, transactions: [], rates: { USD: USD_RATE } });
+  assert.equal('rates' in d, false);
+  assert.equal('rates' in F.exportData(d, 1), false);
+});
+
+test('0.7.1: buildTransaction — валютная операция пересчитывается в рубли', () => {
+  let r = F.buildTransaction({ type: 'expense', amount: '999', currency: 'USD', fxAmount: '100,00', rate: USD_RATE, category: 'Продукты', date: '2026-12-28', comment: 'Поездка' }, { now: 100, id: 't1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.tx, {
+    id: 't1', type: 'expense', amount: 819726, category: 'Продукты', date: '2026-12-28', comment: 'Поездка', createdAt: 100,
+    currency: 'USD', fxAmount: 10000, rate: USD_RATE
+  });
+  // сумма amount из ввода игнорируется — считается из fxAmount × rate
+  r = F.buildTransaction({ type: 'income', currency: 'usd', fxAmountKopecks: 12345, rate: 8766970000, category: 'Зарплата', date: '2026-12-28' }, { now: 1, id: 't2' });
+  assert.equal(r.ok, true);
+  assert.equal(r.tx.currency, 'USD');
+  assert.equal(r.tx.fxAmount, 12345);
+  const expected = Math.round(12345 * 8766970000 / 1e8);
+  assert.equal(r.tx.amount, expected);
+  assert.equal(r.tx.type, 'income');
+  // рублёвые варианты: нет валюты, 'RUB', 'rub', пустая строка — полей валюты нет
+  for (const cur of [undefined, null, '', '  ', 'RUB', 'rub']) {
+    r = F.buildTransaction({ type: 'expense', amount: '100', currency: cur, fxAmount: '10', rate: 'плохой', category: 'Продукты', date: '2026-12-28' }, { now: 1, id: 't3' });
+    assert.equal(r.ok, true, 'валюта ' + JSON.stringify(cur));
+    assert.equal(r.tx.amount, 10000);
+    for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in r.tx, false);
+  }
+  // 0.7.4: перевод в валюте — только с валютой счёта-источника (на рублёвом счёте USD — ошибка)
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  r = F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-28', toAccountId: 'acc1', currency: 'USD', fxAmount: '5', rate: USD_RATE }, { now: 2, id: 'tr1' });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'accountCurrency');
+  r = F.buildTransaction({ type: 'transfer', amount: '100', date: '2026-12-28', toAccountId: 'acc1', currency: 'чушь', rate: -1 }, { now: 2 });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'currency');
+  // теги/подкатегория/счёт/комментарий вместе с валютой
+  r = F.buildTransaction({ type: 'expense', currency: 'EUR', fxAmount: '12,50', rate: 8766970000, category: 'Кафе и рестораны', subcategory: 'Ужин', tags: 'поездка, европа', comment: 'Париж', accountId: 'acc1', date: '2026-12-28' }, { now: 3, id: 't4' });
+  assert.equal(r.ok, true);
+  assert.equal(r.tx.subcategory, 'Ужин');
+  assert.deepEqual(r.tx.tags, ['поездка', 'европа']);
+  assert.equal(r.tx.accountId, 'acc1');
+  assert.equal(r.tx.currency, 'EUR');
+  assert.equal(r.tx.amount, Math.round(1250 * 8766970000 / 1e8));
+});
+
+test('0.7.1: buildTransaction — ошибки валюты/суммы в валюте/курса', () => {
+  const base = { type: 'expense', category: 'Продукты', date: '2026-12-28' };
+  const err = (extra) => F.buildTransaction(Object.assign({}, base, extra), { now: 1, id: 'x' }).error;
+  assert.equal(err({ currency: 'XYZ', fxAmount: '10', rate: USD_RATE }), 'currency');
+  assert.equal(err({ currency: 123, fxAmount: '10', rate: USD_RATE }), 'currency');
+  assert.equal(err({ currency: 'US', fxAmount: '10', rate: USD_RATE }), 'currency');
+  assert.equal(err({ currency: 'USDT', fxAmount: '10', rate: USD_RATE }), 'currency');
+  assert.equal(err({ currency: 'USD', rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmount: '', rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmount: '0', rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmount: '-5', rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmount: '10,999', rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmountKopecks: 0, rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmountKopecks: 1.5, rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmountKopecks: F.MAX_AMOUNT_KOPECKS + 1, rate: USD_RATE }), 'fxAmount');
+  assert.equal(err({ currency: 'USD', fxAmount: '10' }), 'rate');
+  assert.equal(err({ currency: 'USD', fxAmount: '10', rate: 0 }), 'rate');
+  assert.equal(err({ currency: 'USD', fxAmount: '10', rate: -1 }), 'rate');
+  assert.equal(err({ currency: 'USD', fxAmount: '10', rate: 1.5 }), 'rate');
+  assert.equal(err({ currency: 'USD', fxAmount: '10', rate: '81,9726' }), 'rate');
+  assert.equal(err({ currency: 'USD', fxAmount: '10', rate: F.MAX_RATE + 1 }), 'rate');
+  // слишком мелкая сумма в валюте округляется в 0 копеек — ошибка fxAmount
+  assert.equal(err({ currency: 'IRR', fxAmount: '0,01', rate: 3989 }), 'fxAmount');
+  // слишком большая сумма в рублях после пересчёта — ошибка amount
+  assert.equal(err({ currency: 'USD', fxAmountKopecks: F.MAX_AMOUNT_KOPECKS, rate: USD_RATE }), 'amount');
+  // ошибки идут раньше проверки суммы в рублях: без amount валютная операция допустима
+  assert.equal(F.buildTransaction(Object.assign({}, base, { currency: 'USD', fxAmount: '10', rate: USD_RATE }), { now: 1, id: 'ok' }).ok, true);
+  // для рублёвой операции валюта не обязана иметь fx/rate
+  assert.equal(F.buildTransaction(Object.assign({}, base, { amount: '10' }), { now: 1, id: 'ok2' }).ok, true);
+});
+
+test('0.7.1: editTransaction — правка валютной операции, смена курса/валюты/на рубли', () => {
+  let d = F.addTransaction(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-28' }, { now: 1, id: 'base1' }).data;
+  // рубли → валюта: нужны сумма в валюте и курс
+  assert.equal(F.editTransaction(d, 'base1', { currency: 'USD', rate: USD_RATE }).error, 'fxAmount');
+  assert.equal(F.editTransaction(d, 'base1', { currency: 'USD', fxAmount: '10' }).error, 'rate');
+  assert.equal(F.editTransaction(d, 'base1', { currency: 'XYZ', fxAmount: '10', rate: USD_RATE }).error, 'currency');
+  let e = F.editTransaction(d, 'base1', { currency: 'USD', fxAmount: '100', rate: USD_RATE }, { now: 2 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.amount, 819726);
+  assert.equal(e.tx.currency, 'USD');
+  assert.equal(e.tx.fxAmount, 10000);
+  assert.equal(e.tx.rate, USD_RATE);
+  assert.equal(e.tx.id, 'base1');
+  assert.equal(e.tx.createdAt, 1);
+  // правка комментария сохраняет валюту и пересчитанную сумму
+  let e2 = F.editTransaction(e.data, 'base1', { comment: 'Отель' }, { now: 3 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.currency, 'USD');
+  assert.equal(e2.tx.fxAmount, 10000);
+  assert.equal(e2.tx.amount, 819726);
+  // правка курса без суммы в валюте пересчитывает рубли
+  e2 = F.editTransaction(e2.data, 'base1', { rate: 9000000000 }, { now: 4 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.amount, 900000);
+  assert.equal(e2.tx.fxAmount, 10000);
+  // правка суммы в валюте без курса — по прежнему курсу
+  e2 = F.editTransaction(e2.data, 'base1', { fxAmount: '50,50' }, { now: 5 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.fxAmount, 5050);
+  assert.equal(e2.tx.amount, Math.round(5050 * 9000000000 / 1e8));
+  assert.equal(e2.tx.rate, 9000000000);
+  // ошибки курса/суммы при правке
+  assert.equal(F.editTransaction(e2.data, 'base1', { rate: 0 }).error, 'rate');
+  assert.equal(F.editTransaction(e2.data, 'base1', { fxAmount: '0' }).error, 'fxAmount');
+  // смена валюты с новыми суммой и курсом
+  e2 = F.editTransaction(e2.data, 'base1', { currency: 'EUR', fxAmount: '10', rate: 8766970000 }, { now: 6 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.currency, 'EUR');
+  assert.equal(e2.tx.amount, 87670); // 10,00 EUR × 87,6697 = 876,70 ₽
+  // смена валюты без новой суммы — ошибка fxAmount (старая сумма в USD не подходит)
+  assert.equal(F.editTransaction(e2.data, 'base1', { currency: 'CNY', rate: 1226400000 }).error, 'fxAmount');
+  // смена валюты без нового курса — ошибка rate (курс старой валюты не переносится)
+  assert.equal(F.editTransaction(e2.data, 'base1', { currency: 'CNY', fxAmount: '10' }).error, 'rate');
+  // своя валюта + новый курс — работает
+  const eEurToCny = F.editTransaction(e2.data, 'base1', { currency: 'CNY', fxAmount: '10', rate: 1226400000 }, { now: 6 });
+  assert.equal(eEurToCny.ok, true);
+  assert.equal(eEurToCny.tx.currency, 'CNY');
+  assert.equal(eEurToCny.tx.amount, Math.round(1000 * 1226400000 / 1e8));
+  // возвращаемся к EUR для продолжения сценария
+  e2 = F.editTransaction(e2.data, 'base1', { comment: 'Евро' }, { now: 6 });
+  // возврат в рубли: amount остаётся пересчитанной суммой (или из патча)
+  let e3 = F.editTransaction(e2.data, 'base1', { currency: 'RUB' }, { now: 7 });
+  assert.equal(e3.ok, true);
+  assert.equal(e3.tx.amount, 87670);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in e3.tx, false);
+  e3 = F.editTransaction(e3.data, 'base1', { currency: 'USD', fxAmount: '10', rate: USD_RATE }, { now: 8 });
+  e3 = F.editTransaction(e3.data, 'base1', { currency: 'RUB', amount: '1234' }, { now: 9 });
+  assert.equal(e3.ok, true);
+  assert.equal(e3.tx.amount, 123400);
+  // валютная операция → перевод: сумма в рублях сохраняется, поля валюты уходят
+  let acc = F.addAccount(e3.data, { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  acc = F.addTransaction(acc, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-28' }, { now: 2, id: 'x1' }).data;
+  acc = F.editTransaction(acc, 'x1', { currency: 'USD', fxAmount: '100', rate: USD_RATE }, { now: 3 }).data;
+  let tr = F.editTransaction(acc, 'x1', { type: 'transfer', accountId: 'default', toAccountId: 'acc1' }, { now: 4 });
+  assert.equal(tr.ok, true);
+  assert.equal(tr.tx.type, 'transfer');
+  assert.equal(tr.tx.amount, 819726);
+  assert.equal(tr.tx.toAccountId, 'acc1');
+  assert.equal(tr.tx.category, '');
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in tr.tx, false);
+});
+
+test('0.7.1: normalizeStoredTx/normalizeData — валидная тройка пересчитывает рубли, битое чистится', () => {
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [
+      { id: 'a', type: 'expense', amount: 1, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 1, currency: 'usd', fxAmount: 10000, rate: USD_RATE },
+      { id: 'b', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 2, currency: 'USD', fxAmount: 10000 },
+      { id: 'c', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 3, currency: 'XYZ', fxAmount: 10000, rate: USD_RATE },
+      { id: 'd', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 4, currency: 'USD', fxAmount: 10000, rate: -1 },
+      { id: 'e', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 5, currency: 'USD', fxAmount: 1.5, rate: USD_RATE },
+      { id: 'f', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 6, currency: 'RUB', fxAmount: 10000, rate: USD_RATE },
+      { id: 'g', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 7, currency: 'IRR', fxAmount: 1, rate: 3989 },
+      { id: 'h', type: 'transfer', amount: 5000, category: '', date: '2026-12-28', comment: '', createdAt: 8, toAccountId: 'acc1', currency: 'USD', fxAmount: 100, rate: USD_RATE }
+    ],
+    accounts: [{ id: 'acc1', name: 'Карта', kind: 'card' }]
+  });
+  const byId = Object.fromEntries(n.transactions.map((t) => [t.id, t]));
+  assert.equal(byId.a.currency, 'USD');
+  assert.equal(byId.a.amount, 819726, 'amount пересчитан из fxAmount × rate');
+  assert.equal(byId.a.fxAmount, 10000);
+  assert.equal(byId.a.rate, USD_RATE);
+  for (const id of ['b', 'c', 'd', 'e', 'f']) {
+    assert.equal(byId[id].amount, 5000, id + ': рубли остаются');
+    for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in byId[id], false, id + ':' + k);
+  }
+  // 1 копейка IRR × 0,00003989 ₽ → 0 копеек: тройка не принимается, amount остаётся
+  assert.equal(byId.g.amount, 5000);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in byId.g, false);
+  // перевод с полями валюты — поля отбрасываются
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in byId.h, false);
+  // старый массив (legacy) валюту не читает
+  const legacy = F.normalizeData([{ type: 'expense', amount: 10, category: 'Продукты', currency: 'USD', fxAmount: 100, rate: USD_RATE, createdAt: 1764547200000 }]);
+  assert.equal(legacy.transactions[0].amount, 1000);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in legacy.transactions[0], false);
+});
+
+test('0.7.1: экспорт/импорт JSON сохраняет валютные операции и пересчитывает рубли', () => {
+  let d = F.addTransaction(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-28', currency: 'USD', fxAmount: '100,00', rate: USD_RATE, tags: 'поездка', comment: 'Отель' }, { now: 1, id: 't1' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '500', category: 'Зарплата', date: '2026-12-28' }, { now: 2, id: 't2' }).data;
+  const exp = F.exportData(d, 10);
+  assert.equal(exp.transactions[0].currency, 'USD');
+  assert.equal(exp.transactions[0].fxAmount, 10000);
+  assert.equal(exp.transactions[0].rate, USD_RATE);
+  assert.equal(exp.transactions[0].amount, 819726);
+  assert.deepEqual(exp.transactions[0].tags, ['поездка']);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in exp.transactions[1], false);
+  assert.equal('rates' in exp, false);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.data.transactions[0].currency, 'USD');
+  assert.equal(imp.data.transactions[0].fxAmount, 10000);
+  assert.equal(imp.data.transactions[0].rate, USD_RATE);
+  assert.equal(imp.data.transactions[0].amount, 819726);
+  // подменённая сумма в файле не принимается на веру — пересчитывается из fx/rate
+  const hacked = JSON.parse(JSON.stringify(exp));
+  hacked.transactions[0].amount = 1;
+  const imp2 = F.importData(JSON.stringify(hacked));
+  assert.equal(imp2.data.transactions[0].amount, 819726);
+  // битая валюта в файле: операция остаётся в рублях, валюта отбрасывается молча
+  const broken = JSON.parse(JSON.stringify(exp));
+  broken.transactions[0].currency = 'XYZ';
+  const imp3 = F.importData(JSON.stringify(broken));
+  assert.equal(imp3.ok, true);
+  assert.equal(imp3.data.transactions[0].amount, 819726);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in imp3.data.transactions[0], false);
+  // импорт с валютой и невалидным курсом — тоже терпимо
+  const broken2 = JSON.parse(JSON.stringify(exp));
+  broken2.transactions[0].rate = 0;
+  const imp4 = F.importData(JSON.stringify(broken2));
+  assert.equal(imp4.ok, true);
+  assert.equal(imp4.data.transactions[0].amount, 819726);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in imp4.data.transactions[0], false);
+});
+
+test('0.7.1: CSV — валютные операции экспортируются и импортируются, старые файлы читаются', () => {
+  let d = F.emptyData();
+  d = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', subcategory: 'Кафе', comment: 'Обед', date: '2026-12-28', tags: 'поездка, еда', currency: 'USD', fxAmount: '12,50', rate: 8766970000 }, { now: 1, id: 'fx1' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '1000', category: 'Зарплата', date: '2026-12-27', currency: 'EUR', fxAmount: '10,00', rate: 8766970000 }, { now: 2, id: 'fx2' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '500', category: 'Продукты', date: '2026-12-26' }, { now: 3, id: 'rub1' }).data;
+  const csv = F.toCsv(d);
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю');
+  // fx1: amount 1250 × 87,6697 = 109587 (1095,87 ₽)
+  assert.equal(lines[1], '2026-12-26;Расход;Продукты;;-500,00;;Основной;;;;;;;');
+  assert.equal(lines[2], '2026-12-27;Доход;Зарплата;;876,70;;Основной;;;EUR;10,00;87,6697;;');
+  assert.equal(lines[3], '2026-12-28;Расход;Продукты;Кафе;-1095,87;Обед;Основной;;поездка, еда;USD;-12,50;87,6697;;');
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 3);
+  assert.equal(parsed.transactions[1].currency, 'EUR');
+  assert.equal(parsed.transactions[1].fxAmount, 1000);
+  assert.equal(parsed.transactions[1].rate, 8766970000);
+  assert.equal(parsed.transactions[2].currency, 'USD');
+  assert.equal(parsed.transactions[2].fxAmount, 1250); // знак минус отброшен
+  assert.equal(parsed.transactions[2].rate, 8766970000);
+  assert.deepEqual(parsed.transactions[2].tags, ['поездка', 'еда']);
+  assert.equal('currency' in parsed.transactions[0], false);
+  const imp = F.importCsvTransactions(F.emptyData(), parsed.transactions, { now: 10 });
+  assert.equal(imp.added, 3);
+  const fx = imp.data.transactions.find((t) => t.id !== undefined && t.comment === 'Обед');
+  assert.equal(fx.currency, 'USD');
+  assert.equal(fx.fxAmount, 1250);
+  assert.equal(fx.rate, 8766970000);
+  assert.equal(fx.amount, Math.round(1250 * 8766970000 / 1e8));
+  assert.equal(fx.subcategory, 'Кафе');
+  assert.deepEqual(fx.tags, ['поездка', 'еда']);
+  const eur = imp.data.transactions.find((t) => t.type === 'income');
+  assert.equal(eur.currency, 'EUR');
+  assert.equal(eur.amount, Math.round(1000 * 8766970000 / 1e8));
+  // повторный импорт того же CSV — дубли (ключ прежний)
+  const again = F.importCsvTransactions(imp.data, parsed.transactions, { now: 20 });
+  assert.equal(again.added, 0);
+  assert.equal(again.duplicates, 3);
+  // старый CSV из 9 колонок (0.7.0) и из 7 (0.5.0) — без валюты
+  const old9 = F.parseCsvTransactions('Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги\n28.12.2026;Расход;Продукты;;-100;Обед;Основной;;еда\n');
+  assert.equal(old9.ok, true);
+  assert.equal('currency' in old9.transactions[0], false);
+  assert.deepEqual(old9.transactions[0].tags, ['еда']);
+  const old7 = F.parseCsvTransactions('Дата;Тип;Категория;Сумма;Комментарий;Счёт;Счёт получателя\n28.12.2026;Расход;Продукты;-100;Обед;Основной;\n');
+  assert.equal(old7.ok, true);
+  assert.equal('currency' in old7.transactions[0], false);
+  assert.equal(old7.transactions[0].amount, 10000);
+});
+
+test('0.7.1: CSV — валюта без всех трёх полей игнорируется, перестановка колонок и ручной курс', () => {
+  // есть «Валюта», но нет суммы в валюте/курса → строка импортируется как рублёвая
+  const partial = F.parseCsvTransactions('Дата;Сумма;Категория;Валюта\n28.12.2026;-100;Продукты;USD\n');
+  assert.equal(partial.ok, true);
+  assert.equal('currency' in partial.transactions[0], false);
+  assert.equal(partial.transactions[0].amount, 10000);
+  // неизвестный код валюты → тоже рубли, без ошибки
+  const unknown = F.parseCsvTransactions('Дата;Сумма;Категория;Теги;Курс;Валюта;Сумма в валюте\n28.12.2026;-100;Продукты;еда;81,9726;XYZ;-10\n');
+  assert.equal(unknown.ok, true);
+  assert.equal('currency' in unknown.transactions[0], false);
+  assert.deepEqual(unknown.transactions[0].tags, ['еда']);
+  // «сумма в валюте» не путается с колонкой «Сумма» и с «Валютой» (перестановка)
+  const shuffled = F.parseCsvTransactions('Валюта;Сумма в валюте;Курс;Сумма;Дата;Категория;Комментарий\nUSD;-10,00;81,9726;-819,73;28.12.2026;Продукты;Кофе\n');
+  assert.equal(shuffled.ok, true);
+  assert.equal(shuffled.transactions[0].currency, 'USD');
+  assert.equal(shuffled.transactions[0].fxAmount, 1000);
+  assert.equal(shuffled.transactions[0].rate, USD_RATE);
+  assert.equal(shuffled.transactions[0].amount, 81973);
+  assert.equal(shuffled.transactions[0].category, 'Продукты');
+  assert.equal(shuffled.transactions[0].comment, 'Кофе');
+  // сумма в валюте и курс с мусором → валюта отбрасывается, рубли из «Суммы»
+  const bad = F.parseCsvTransactions('Дата;Сумма;Категория;Валюта;Сумма в валюте;Курс\n28.12.2026;-100;Продукты;USD;abc;81,9726\n');
+  assert.equal(bad.ok, true);
+  assert.equal('currency' in bad.transactions[0], false);
+  assert.equal(bad.transactions[0].amount, 10000);
+  const imp = F.importCsvTransactions(F.emptyData(), shuffled.transactions, { now: 1 });
+  assert.equal(imp.added, 1);
+  assert.equal(imp.data.transactions[0].currency, 'USD');
+  assert.equal(imp.data.transactions[0].amount, 81973);
+});
+
+test('0.7.1: экспорт без валютных операций не меняет прежние поля и не добавляет валюту', () => {
+  const d = F.addTransaction(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-28' }, { now: 1, id: 't1' }).data;
+  const exp = F.exportData(d, 5);
+  assert.deepEqual(exp.transactions[0], { id: 't1', type: 'expense', amount: 10000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 1 });
+  // валюта не ломает расчёты: KPI/категории/отчёт считают по рублёвой сумме
+  let fx = F.addTransaction(d, { type: 'expense', amount: '999', category: 'Кафе и рестораны', date: '2026-12-28', currency: 'USD', fxAmount: '100,00', rate: USD_RATE }, { now: 2, id: 't2' }).data;
+  const txs = F.listTransactions(fx, { view: { mode: 'month', anchor: '2026-12-28' } });
+  const kpi = F.computeKpis(txs);
+  assert.equal(kpi.expense, 10000 + 819726);
+  assert.equal(kpi.count, 2);
+  const cats = F.categoryBreakdown(txs, 'expense');
+  assert.equal(cats.find((c) => c.category === 'Кафе и рестораны').amount, 819726);
+  const rep = F.periodReport(fx, { mode: 'month', anchor: '2026-12-28' });
+  assert.equal(rep.current.expense, 829726);
+  assert.equal(rep.categories.find((c) => c.category === 'Кафе и рестораны').amount, 819726);
+});
+
+test('0.7.1: профили — валютные операции сохраняются в профиле и очищаются вместе с ним', () => {
+  const st = makeStorage();
+  let d = F.addTransaction(F.emptyData(), { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-28', currency: 'USD', fxAmount: '100,00', rate: USD_RATE }, { now: 1, id: 't1' }).data;
+  const cr = F.createProfile(st, 'Личный', d, { now: 10, id: 'p-a' });
+  assert.equal(cr.ok, true);
+  const read = F.readProfileData(st, 'p-a');
+  assert.equal(read.transactions[0].currency, 'USD');
+  assert.equal(read.transactions[0].amount, 819726);
+  assert.equal(read.transactions[0].fxAmount, 10000);
+  const raw = JSON.parse(st.getItem(F.profileKey('p-a')));
+  assert.equal(raw.transactions[0].currency, 'USD');
+  // курсы в профиле не лежат
+  assert.equal(F.RATES_KEY.startsWith('fintech.rates'), true);
+  const cleared = F.clearProfileData(st, 'p-a', 20);
+  assert.equal(cleared, true);
+  assert.equal(F.readProfileData(st, 'p-a').transactions.length, 0);
+});
+
+test('0.7.1: уточнения контракта (fetchedAt, formatRate, Unicode-минус, границы)', () => {
+  // дробный fetchedAt не усекается, а считается невалидным → 0
+  assert.equal(F.normalizeRates({ fetchedAt: 100.5, rates: { USD: 100 } }).fetchedAt, 0);
+  assert.equal(F.normalizeRates({ fetchedAt: 100, rates: { USD: 100 } }).fetchedAt, 100);
+  assert.equal(F.normalizeRates({ fetchedAt: '100', rates: { USD: 100 } }).fetchedAt, 0);
+  assert.equal(F.normalizeRates({ fetchedAt: -1, rates: { USD: 100 } }).fetchedAt, 0);
+  // formatRate не пропускает курс больше MAX_RATE
+  assert.equal(F.formatRate(F.MAX_RATE), '100000');
+  assert.equal(F.formatRate(F.MAX_RATE + 1), '');
+  // convertFx ограничивает результат, а не входной amountKopecks
+  assert.equal(F.convertFx(F.MAX_AMOUNT_KOPECKS + 1, 1), 10000);
+  assert.equal(F.convertFx(F.MAX_AMOUNT_KOPECKS + 1, F.RATE_SCALE), null);
+  // applyCbrRates без объекта rates → format; normalizeRates без base → RUB
+  assert.equal(F.applyCbrRates({ ok: true }).error, 'format');
+  assert.equal(F.applyCbrRates({ ok: true, rates: null }).error, 'format');
+  assert.equal(F.normalizeRates({ rates: { USD: 100 } }).base, 'RUB');
+  // экспоненциальная запись числа округляется к 8 знакам
+  assert.deepEqual(F.parseRateInput(5e-9), { ok: true, rate: 1 });
+  assert.equal(F.parseRateInput('0,000000005').error, 'rate');
+  // count включает XDR и любые 3-буквенные коды
+  const parsed = F.parseCbrRates(SAMPLE_CBR_XML);
+  assert.equal(parsed.count, 7);
+  assert.equal('XDR' in parsed.rates, true);
+  // CSV: «Сумма в валюте» понимает ASCII +/-, «−» (U+2212) и «–» (U+2013)
+  for (const minus of ['-', '\u2212', '\u2013']) {
+    const csv = 'Дата;Сумма;Категория;Валюта;Сумма в валюте;Курс\n28.12.2026;819,73;Продукты;USD;' + minus + '10,00;81,9726\n';
+    const p = F.parseCsvTransactions(csv);
+    assert.equal(p.ok, true, 'минус ' + JSON.stringify(minus));
+    assert.equal(p.transactions[0].currency, 'USD');
+    assert.equal(p.transactions[0].fxAmount, 1000);
+    assert.equal(p.transactions[0].rate, USD_RATE);
+    // в рублёвой «Сумме»/доходе плюс не пишется (формат CSV 0.5–0.7)
+    assert.equal(p.transactions[0].type, 'income');
+  }
+  // CSV валютного дохода без «+» — как в 0.5–0.7
+  let d = F.emptyData();
+  d = F.addTransaction(d, { type: 'income', amount: '100', category: 'Зарплата', date: '2026-12-28', currency: 'USD', fxAmount: '10,00', rate: USD_RATE }, { now: 1, id: 'inc' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-28', currency: 'USD', fxAmount: '10,00', rate: USD_RATE }, { now: 2, id: 'exp' }).data;
+  const lines = F.toCsv(d).split('\r\n');
+  assert.equal(lines[1], '2026-12-28;Доход;Зарплата;;819,73;;Основной;;;USD;10,00;81,9726;;');
+  assert.equal(lines[2], '2026-12-28;Расход;Продукты;;-819,73;;Основной;;;USD;-10,00;81,9726;;');
+});
+
+// ============================ 0.7.3: автополучение операций ============================
+
+test('0.7.3: parseBankNotification — суммы, направления и категории уведомлений банка', () => {
+  const ts = new Date(2026, 11, 28, 12, 0, 0).getTime();
+  const parse = (text, extra) => F.parseBankNotification(Object.assign({ title: 'Банк', text: text, ts: ts }, extra || {}), { now: ts });
+  let r = parse('Покупка 540,00 ₽. Баланс: 12 345,00 ₽');
+  assert.equal(r.ok, true);
+  assert.equal(r.item.type, 'expense');
+  assert.equal(r.item.amountKopecks, 54000);
+  assert.equal(r.item.date, '2026-12-28');
+  assert.equal(r.item.category, 'Покупки');
+  assert.equal(r.item.comment, 'Банк: Покупка 540,00 ₽. Баланс: 12 345,00 ₽');
+  assert.equal(r.item.ts, ts);
+  // сумма берётся из операции, а не из «Доступно», категория — по магазину
+  r = parse('Оплата 1 234,56 ₽ в Пятёрочка. Доступно 10 000 ₽');
+  assert.equal(r.ok, true);
+  assert.equal(r.item.type, 'expense');
+  assert.equal(r.item.amountKopecks, 123456);
+  assert.equal(r.item.category, 'Продукты');
+  // валюта и форматы
+  for (const [text, kop] of [
+    ['Списание 500р. за ЖКХ', 50000],
+    ['Покупка 500 рублей, АЗС', 50000],
+    ['Покупка 500 RUB в Кофейня', 50000],
+    ['Оплата 100.50 RUB', 10050],
+    ['Покупка 1\u00A0234,56 ₽', 123456],
+    ['−500 ₽ списание', 50000],
+    ['Списание 100 ₽. Кэшбэк 5 ₽', 10000],
+    ['Код подтверждения 1234, покупка 500 ₽', 50000],
+    ['Покупка на 500 ₽ без названия', 50000]
+  ]) {
+    const p = parse(text);
+    assert.equal(p.ok, true, text);
+    assert.equal(p.item.amountKopecks, kop, text);
+    assert.equal(p.item.type, 'expense', text);
+  }
+  assert.equal(parse('Покупка 500 RUB в Кофейня').item.category, 'Кафе и рестораны');
+  assert.equal(parse('Списание 500р. за ЖКХ').item.category, 'Жильё');
+  assert.equal(parse('Покупка 500 рублей, АЗС').item.category, 'Транспорт');
+  // доходы
+  r = parse('Зачисление 50 000 ₽. Зарплата');
+  assert.equal(r.ok, true);
+  assert.equal(r.item.type, 'income');
+  assert.equal(r.item.amountKopecks, 5000000);
+  assert.equal(r.item.category, 'Зарплата');
+  r = parse('Перевод от Ивана 1000 ₽');
+  assert.equal(r.item.type, 'income');
+  assert.equal(r.item.category, 'Другое');
+  r = parse('Кэшбэк 150 ₽ начислен на счёт');
+  assert.equal(r.item.type, 'income');
+  assert.equal(r.item.amountKopecks, 15000);
+  assert.equal(r.item.category, 'Проценты');
+  r = parse('Перевод выполнен на 500 ₽');
+  assert.equal(r.item.type, 'expense');
+  r = parse('Перевод с карты на карту 300 ₽');
+  assert.equal(r.item.type, 'expense');
+  // явный знак важнее слов
+  assert.equal(parse('+500 ₽ зачислено').item.type, 'income');
+  assert.equal(parse('-1 000 ₽ списание').item.type, 'expense');
+  assert.equal(parse('+ 700 ₽').item.amountKopecks, 70000);
+  // лимит суммы (10 млрд ₽)
+  assert.equal(parse('Покупка 10 000 000 000 ₽').item.amountKopecks, F.MAX_AMOUNT_KOPECKS);
+  assert.equal(parse('Покупка 12000000000 ₽').error, 'amount');
+});
+
+test('0.7.3: parseBankNotification — отбраковка, заголовок, id, дата и интеграция с addTransaction', () => {
+  const ts = new Date(2026, 11, 28, 9, 30, 0).getTime();
+  const parse = (raw, opts) => F.parseBankNotification(raw, opts || { now: ts });
+  assert.equal(parse('').error, 'empty');
+  assert.equal(parse({ text: '   ' }).error, 'empty');
+  assert.equal(parse(null).error, 'empty');
+  assert.equal(parse('Обычное сообщение без суммы').error, 'no_amount');
+  assert.equal(parse('Баланс: 5000 ₽').error, 'not_operation');
+  assert.equal(parse('Доступно 10 000 ₽, лимит 50 000 ₽').error, 'not_operation');
+  assert.equal(parse('Одобрен кредит на 100 000 ₽').error, 'not_operation');
+  assert.equal(parse('Покупка без суммы').error, 'no_amount');
+  // строковая форма и заголовок: если текст уже содержит заголовок — не дублируем
+  let r = parse('Оплата 250 ₽');
+  assert.equal(r.ok, true);
+  assert.equal(r.item.comment, 'Оплата 250 ₽');
+  r = parse({ title: 'СберБанк', text: 'СберБанк: покупка 250 ₽', ts: ts });
+  assert.equal(r.ok, true);
+  assert.equal(r.item.comment, 'СберБанк: покупка 250 ₽');
+  r = parse({ title: 'Т-Банк', text: 'Оплата 250 ₽', ts: ts });
+  assert.equal(r.item.comment, 'Т-Банк: Оплата 250 ₽');
+  // длинный комментарий обрезается до лимита
+  r = parse('Покупка 100 ₽ ' + 'х'.repeat(400));
+  assert.equal(r.item.comment.length, F.MAX_COMMENT_LEN);
+  // id: переданный сохраняется, иначе детерминированный и разный для разных событий
+  assert.equal(parse({ id: 'notif-1', text: 'Оплата 10 ₽', ts: ts }).item.id, 'notif-1');
+  assert.equal(parse('Оплата 10 ₽').item.id, parse('Оплата 10 ₽').item.id);
+  assert.notEqual(parse('Оплата 10 ₽').item.id, parse('Оплата 11 ₽').item.id);
+  assert.notEqual(parse('Оплата 10 ₽').item.id, parse({ text: 'Оплата 10 ₽', ts: ts + 1000 }).item.id);
+  // pkg переносится; кривой ts — дата «сегодня»
+  r = parse({ text: 'Оплата 10 ₽', ts: 'abc', pkg: 'ru.example.bank' }, { now: ts });
+  assert.equal(r.item.pkg, 'ru.example.bank');
+  assert.equal(r.item.date, '2026-12-28');
+  // интеграция: поля кандидата сразу годятся для addTransaction
+  const item = parse({ title: 'СберБанк', text: 'Покупка 540,00 ₽. Баланс: 12 345,00 ₽', ts: ts }).item;
+  const acc = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  const add = F.addTransaction(acc, {
+    type: item.type, amountKopecks: item.amountKopecks, category: item.category,
+    date: item.date, comment: item.comment, accountId: 'acc1'
+  }, { now: 2, id: 'tx-bank-1' });
+  assert.equal(add.ok, true);
+  assert.equal(add.tx.type, 'expense');
+  assert.equal(add.tx.amount, 54000);
+  assert.equal(add.tx.category, 'Покупки');
+  assert.equal(add.tx.accountId, 'acc1');
+  assert.equal(add.tx.date, '2026-12-28');
+  assert.equal(add.tx.comment, 'СберБанк: Покупка 540,00 ₽. Баланс: 12 345,00 ₽');
+});
+
+test('0.7.3: parseBankNotification — баланс перед покупкой, переполнение суммы, стабильный авто-id', () => {
+  const ts = new Date(2026, 11, 28, 12, 0, 0).getTime();
+  // «Баланс» перед покупкой не должен «съедать» сумму покупки
+  let r = F.parseBankNotification('Баланс: 10 000 ₽. Покупка 540 ₽', { now: ts });
+  assert.equal(r.ok, true);
+  assert.equal(r.item.type, 'expense');
+  assert.equal(r.item.amountKopecks, 54000);
+  // и наоборот: покупка, затем баланс — берётся покупка
+  r = F.parseBankNotification('Покупка 540 ₽. Баланс: 10 000 ₽', { now: ts });
+  assert.equal(r.ok, true);
+  assert.equal(r.item.amountKopecks, 54000);
+  assert.equal(F.parseBankNotification('Списание 10 000 ₽. Доступно 500 ₽', { now: ts }).item.amountKopecks, 1000000);
+  assert.equal(F.parseBankNotification('Баланс: 10 000 ₽', { now: ts }).error, 'not_operation');
+  // переполнение суммы — ошибка amount, а не no_amount
+  assert.equal(F.parseBankNotification('Покупка 99999999999999999999 ₽', { now: ts }).error, 'amount');
+  assert.equal(F.parseBankNotification('Покупка 100 ₽. Баланс: 99999999999999999999 ₽', { now: ts }).item.amountKopecks, 10000);
+  // обороты со словом-пропуском и словом операции — это не операция
+  assert.equal(F.parseBankNotification('Минимальный платёж 500 ₽', { now: ts }).error, 'not_operation');
+  assert.equal(F.parseBankNotification('Доступно к оплате 500 ₽', { now: ts }).error, 'not_operation');
+  assert.equal(F.parseBankNotification('Бонус за покупку 500 ₽', { now: ts }).error, 'not_operation');
+  // …но своя сумма после пропуска перед покупкой не мешает взять покупку
+  assert.equal(F.parseBankNotification('Минимальный платёж 5 000 ₽. Покупка 540 ₽', { now: ts }).item.amountKopecks, 54000);
+  assert.equal(F.parseBankNotification('Лимит: 50 000 ₽. Оплата 540 ₽', { now: ts }).item.amountKopecks, 54000);
+  assert.equal(F.parseBankNotification('Баланс: 0 ₽. Покупка 540 ₽', { now: ts }).item.amountKopecks, 54000);
+  assert.equal(F.parseBankNotification('Доступно 500 ₽, оплата 540 ₽', { now: ts }).item.amountKopecks, 54000);
+  // авто-id без ts не зависит от «сейчас» и дедуплицирует одинаковые уведомления
+  const a = F.parseBankNotification('Оплата 10 ₽', { now: 1 });
+  const b = F.parseBankNotification('Оплата 10 ₽', { now: 999999 });
+  assert.equal(a.ok, true);
+  assert.equal(a.item.id, b.item.id);
+  assert.equal(F.collectBankCandidates([{ text: 'Оплата 10 ₽' }, { text: 'Оплата 10 ₽' }], [], { now: 5 }).length, 1);
+ });
+
+test('0.7.3: collectBankCandidates и mergeBankProcessed — дедупликация уведомлений', () => {
+  const ts = new Date(2026, 11, 28, 12, 0, 0).getTime();
+  const raw = [
+    { id: 'a', title: 'Банк', text: 'Покупка 100 ₽', ts: ts },
+    { id: 'b', title: 'Банк', text: 'Покупка 200 ₽', ts: ts + 1000 },
+    { id: 'a', title: 'Банк', text: 'Покупка 100 ₽', ts: ts },
+    { id: 'c', title: 'Банк', text: 'Баланс 5000 ₽', ts: ts },
+    { id: 'd', title: 'Банк', text: 'Зачисление 50 000 ₽', ts: ts + 2000 },
+    null, 'мусор', { id: 'e', text: '' }
+  ];
+  const cands = F.collectBankCandidates(raw, ['b'], { now: ts });
+  assert.deepEqual(cands.map((c) => c.id), ['a', 'd']);
+  assert.deepEqual(cands.map((c) => c.type), ['expense', 'income']);
+  // повторный сбор с обработанными id ничего не возвращает
+  assert.deepEqual(F.collectBankCandidates(raw, ['a', 'b', 'c', 'd', 'e'], { now: ts }), []);
+  // не-массив — пусто
+  assert.deepEqual(F.collectBankCandidates(null, null), []);
+  // без id уведомления дедуплицируются по авто-id (одно и то же событие — один кандидат)
+  const auto = F.collectBankCandidates([{ text: 'Оплата 10 ₽', ts: ts }, { text: 'Оплата 10 ₽', ts: ts }], [], { now: ts });
+  assert.equal(auto.length, 1);
+  // журнал обработанных id: без дублей, с ограничением длины (старые выпадают)
+  assert.deepEqual(F.mergeBankProcessed(['a', 'a', 42, ''], ['b', 'c', 'a']), ['a', 'b', 'c']);
+  assert.deepEqual(F.mergeBankProcessed(['a', 'b', 'c'], ['d']), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(F.mergeBankProcessed(['a', 'b', 'c'], ['d', 'e'], 3), ['c', 'd', 'e']);
+  assert.deepEqual(F.mergeBankProcessed(null, ['x'], 5), ['x']);
+  assert.equal(F.MAX_BANK_PROCESSED, 300);
+  assert.equal(F.BANK_PROCESSED_KEY, 'fintech.banknotes.v1');
+});
+
+test('0.7.3: разбор CSV из папки/шаринга — BOM и несколько файлов без дублей (модель)', () => {
+  const bom = '\uFEFFДата;Сумма;Категория;Комментарий\r\n2026-12-28;-540,00;Продукты;Пятёрочка\r\n2026-12-28;1000,00;Возврат;Кэшбэк';
+  const parsed = F.parseCsvTransactions(bom);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 2);
+  // объединение двух файлов (как при автоимпорте из папки) и дедупликация повторного импорта
+  const fileA = F.parseCsvTransactions('Дата;Сумма;Категория;Комментарий\n2026-12-28;-100,00;Продукты;Магнит');
+  const fileB = F.parseCsvTransactions('Дата;Сумма;Категория;Комментарий\n2026-12-28;-200,00;Транспорт;Такси');
+  const all = fileA.transactions.concat(fileB.transactions);
+  const imp = F.importCsvTransactions(F.emptyData(), all, { now: 10 });
+  assert.equal(imp.added, 2);
+  assert.equal(imp.duplicates, 0);
+  const again = F.importCsvTransactions(imp.data, all, { now: 20 });
+  assert.equal(again.added, 0);
+  assert.equal(again.duplicates, 2);
+});
+
+// ============================ 0.7.2: split-операции и теги регулярных ============================
+
+test('0.7.2: split — buildTransaction собирает части, сумму из частей и ошибки', () => {
+  const parts = [
+    { category: 'Продукты', subcategory: 'Молочное', amount: '600' },
+    { category: 'Кафе и рестораны', amount: '400,50' }
+  ];
+  let r = F.buildTransaction({ type: 'expense', splits: parts, date: '2026-12-28', comment: 'Чек', tags: 'магазин, кафе', category: 'Что-то' }, { now: 100, id: 'sp1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.tx, {
+    id: 'sp1', type: 'expense', amount: 100050, category: 'Продукты', date: '2026-12-28', comment: 'Чек', createdAt: 100,
+    tags: ['магазин', 'кафе'],
+    splits: [
+      { category: 'Продукты', subcategory: 'Молочное', amount: 60000 },
+      { category: 'Кафе и рестораны', amount: 40050 }
+    ]
+  });
+  assert.equal('subcategory' in r.tx, false);
+  // явно заданная сумма должна совпасть с суммой частей
+  r = F.buildTransaction({ type: 'expense', amount: '1000,50', splits: parts, date: '2026-12-28' }, { now: 1, id: 'sp2' });
+  assert.equal(r.ok, true);
+  r = F.buildTransaction({ type: 'expense', amount: '1000', splits: parts, date: '2026-12-28' }, { now: 1, id: 'sp3' });
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'splitAmount');
+  assert.equal(F.buildTransaction({ type: 'expense', amountKopecks: 99999, splits: parts, date: '2026-12-28' }).error, 'splitAmount');
+  assert.equal(F.buildTransaction({ type: 'expense', amountKopecks: 100050, splits: parts, date: '2026-12-28' }).ok, true);
+  // части с amountKopecks
+  r = F.buildTransaction({ type: 'expense', splits: [{ category: 'Продукты', amountKopecks: 150 }, { category: 'Связь', amount: '50' }], date: '2026-12-28' });
+  assert.equal(r.ok, true);
+  assert.equal(r.tx.amount, 5150);
+  assert.deepEqual(r.tx.splits, [{ category: 'Продукты', amount: 150 }, { category: 'Связь', amount: 5000 }]);
+  // ошибки формы/категорий/сумм → splits
+  const bad = [
+    'строка', 42, {}, [parts[0]], [{ category: 'Продукты', amount: '10' }],
+    [parts[0], { category: '', amount: '10' }],
+    [parts[0], { category: 'x'.repeat(61), amount: '10' }],
+    [parts[0], { category: 'Связь', amount: '10', subcategory: 'y'.repeat(41) }],
+    [parts[0], { category: 'Связь', amount: '0' }],
+    [parts[0], { category: 'Связь', amount: '-5' }],
+    [parts[0], { category: 'Связь', amount: 'abc' }],
+    [parts[0], { category: 'Связь', amountKopecks: 0 }],
+    [parts[0], null],
+    Array.from({ length: F.MAX_SPLITS + 1 }, (_, i) => ({ category: 'Продукты', amount: '10', subcategory: 'Ч' + i }))
+  ];
+  for (const s of bad) {
+    const e = F.buildTransaction({ type: 'expense', splits: s, date: '2026-12-28' });
+    assert.equal(e.ok, false, JSON.stringify(s).slice(0, 80));
+    assert.equal(e.error, 'splits', JSON.stringify(s).slice(0, 80));
+  }
+  // ровно MAX_SPLITS частей — можно
+  const max = Array.from({ length: F.MAX_SPLITS }, (_, i) => ({ category: 'Продукты', amount: '10' }));
+  assert.equal(F.buildTransaction({ type: 'expense', splits: max, date: '2026-12-28' }).ok, true);
+  // сумма частей сверх лимита → splitAmount
+  const huge = [{ category: 'Продукты', amount: '6000000000' }, { category: 'Связь', amount: '6000000000' }];
+  assert.equal(F.buildTransaction({ type: 'expense', splits: huge, date: '2026-12-28' }).error, 'splitAmount');
+  // доход со splits → ошибка splits; перевод — splits игнорируется; валюта + splits → ошибка splits
+  assert.equal(F.buildTransaction({ type: 'income', splits: parts, date: '2026-12-28' }).error, 'splits');
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  const tr = F.buildTransaction({ type: 'transfer', amount: '100', date: '2026-12-28', toAccountId: 'acc1', splits: parts }, { now: 1, id: 'tr' });
+  assert.equal(tr.ok, true);
+  assert.equal('splits' in tr.tx, false);
+  assert.equal('currency' in tr.tx, false);
+  // 0.7.4: у перевода в валюте нужна валютная тройка (splits по-прежнему игнорируются)
+  const trFx = F.buildTransaction({ type: 'transfer', date: '2026-12-28', toAccountId: 'acc1', splits: parts, currency: 'USD', fxAmount: '10', rate: USD_RATE }, { now: 1, id: 'tr' });
+  assert.equal(trFx.ok, true);
+  assert.equal('splits' in trFx.tx, false);
+  assert.equal(trFx.tx.currency, 'USD');
+  assert.equal(F.buildTransaction({ type: 'transfer', amount: '100', date: '2026-12-28', toAccountId: 'acc1', splits: parts, currency: 'USD' }, { now: 1 }).error, 'fxAmount');
+  assert.equal(F.buildTransaction({ type: 'expense', currency: 'USD', fxAmount: '10', rate: USD_RATE, splits: parts, date: '2026-12-28' }).error, 'splits');
+  // пустой массив splits = обычная операция
+  r = F.buildTransaction({ type: 'expense', category: 'Продукты', amount: '100', splits: [], date: '2026-12-28' }, { now: 1, id: 'pl' });
+  assert.equal(r.ok, true);
+  assert.equal('splits' in r.tx, false);
+});
+
+test('0.7.2: split — editTransaction: создание, правка частей, снятие, перевод, валюта', () => {
+  let d = F.addTransaction(F.emptyData(), { type: 'expense', amount: '500', category: 'Продукты', date: '2026-12-28' }, { now: 1, id: 'e1' }).data;
+  // рубли → split: сумма из частей, категория = первая часть
+  let e = F.editTransaction(d, 'e1', { splits: [{ category: 'Продукты', amount: '300' }, { category: 'Кафе', amount: '200' }] }, { now: 2 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.amount, 50000);
+  assert.equal(e.tx.category, 'Продукты');
+  assert.deepEqual(e.tx.splits.map((p) => [p.category, p.amount]), [['Продукты', 30000], ['Кафе', 20000]]);
+  // правка комментария сохраняет части и сумму
+  let e2 = F.editTransaction(e.data, 'e1', { comment: 'Ужин' }, { now: 3 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.amount, 50000);
+  assert.equal(e2.tx.splits.length, 2);
+  // правка частей меняет сумму и категорию
+  e2 = F.editTransaction(e2.data, 'e1', { splits: [{ category: 'Кафе', amount: '100' }, { category: 'Связь', amount: '450,50' }] }, { now: 4 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.amount, 55050);
+  assert.equal(e2.tx.category, 'Кафе');
+  // явная сумма при правке частей должна совпадать
+  assert.equal(F.editTransaction(e2.data, 'e1', { amount: '999', splits: [{ category: 'Кафе', amount: '100' }, { category: 'Связь', amount: '50' }] }).error, 'splitAmount');
+  // patch.amount без смены частей: несовпадающая — ошибка, совпадающая — ок
+  assert.equal(F.editTransaction(e2.data, 'e1', { amount: '100' }).error, 'splitAmount');
+  const same = F.editTransaction(e2.data, 'e1', { amount: '550,50' }, { now: 5 });
+  assert.equal(same.ok, true);
+  assert.equal(same.tx.amount, 55050);
+  // снять разделение: [] / null / '' — сумма и категория остаются (первая часть)
+  for (const empty of [[], null, '']) {
+    const off = F.editTransaction(e2.data, 'e1', { splits: empty }, { now: 6 });
+    assert.equal(off.ok, true, JSON.stringify(empty));
+    assert.equal(off.tx.amount, 55050);
+    assert.equal(off.tx.category, 'Кафе');
+    assert.equal('splits' in off.tx, false);
+  }
+  // снять разделение с новой категорией/суммой
+  const off2 = F.editTransaction(e2.data, 'e1', { splits: null, category: 'Продукты', amount: '123' }, { now: 7 });
+  assert.equal(off2.ok, true);
+  assert.equal(off2.tx.amount, 12300);
+  assert.equal(off2.tx.category, 'Продукты');
+  // split → перевод: сумма сохраняется, части уходят
+  let acc = F.addAccount(e2.data, { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
+  const tr = F.editTransaction(acc, 'e1', { type: 'transfer', accountId: 'default', toAccountId: 'acc1' }, { now: 8 });
+  assert.equal(tr.ok, true);
+  assert.equal(tr.tx.type, 'transfer');
+  assert.equal(tr.tx.amount, 55050);
+  assert.equal('splits' in tr.tx, false);
+  // split + смена валюты без снятия частей → ошибка splits; со снятием — можно
+  assert.equal(F.editTransaction(acc, 'e1', { currency: 'USD', fxAmount: '10', rate: USD_RATE }).error, 'splits');
+  const fxc = F.editTransaction(acc, 'e1', { currency: 'USD', fxAmount: '10', rate: USD_RATE, splits: [] }, { now: 9 });
+  assert.equal(fxc.ok, true);
+  assert.equal(fxc.tx.currency, 'USD');
+  assert.equal('splits' in fxc.tx, false);
+  // доход со splits → ошибка
+  assert.equal(F.editTransaction(d, 'e1', { type: 'income', category: 'Зарплата', splits: [{ category: 'А', amount: '1' }, { category: 'Б', amount: '1' }] }).error, 'splits');
+  // неверная форма частей при правке
+  assert.equal(F.editTransaction(d, 'e1', { splits: [{ category: 'А', amount: '1' }] }).error, 'splits');
+  assert.equal(F.editTransaction(d, 'e1', { splits: 'x' }).error, 'splits');
+});
+
+test('0.7.2: split — normalizeData/бэкап/профили/терпимость', () => {
+  const n = F.normalizeData({
+    version: 1,
+    transactions: [
+      { id: 'a', type: 'expense', amount: 1, category: 'Старая', subcategory: 'Родитель', date: '2026-12-28', comment: '', createdAt: 1, splits: [{ category: 'Продукты', subcategory: 'Хлеб', amount: 6000 }, { category: 'Связь', amount: 4000 }], tags: ['чек'] },
+      { id: 'b', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 2, splits: [{ category: 'Продукты', amount: 5000 }] },
+      { id: 'c', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 3, splits: 'битое' },
+      { id: 'd', type: 'income', amount: 5000, category: 'Зарплата', date: '2026-12-28', comment: '', createdAt: 4, splits: [{ category: 'А', amount: 1000 }, { category: 'Б', amount: 4000 }] },
+      { id: 'e', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 5, currency: 'USD', fxAmount: 10000, rate: USD_RATE, splits: [{ category: 'А', amount: 1000 }, { category: 'Б', amount: 4000 }] },
+      { id: 'f', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-28', comment: '', createdAt: 6, splits: [{ category: 'А', amount: 3000 }, { category: 'Б', amount: '10' }] }
+    ]
+  });
+  const byId = Object.fromEntries(n.transactions.map((t) => [t.id, t]));
+  assert.equal(byId.a.amount, 10000, 'amount = сумма частей');
+  assert.equal(byId.a.category, 'Продукты');
+  assert.equal('subcategory' in byId.a, false);
+  assert.deepEqual(byId.a.splits, [{ category: 'Продукты', subcategory: 'Хлеб', amount: 6000 }, { category: 'Связь', amount: 4000 }]);
+  assert.deepEqual(byId.a.tags, ['чек']);
+  for (const id of ['b', 'c', 'd', 'f']) {
+    assert.equal('splits' in byId[id], false, id + ': битые части отброшены');
+    assert.equal(byId[id].amount, 5000, id + ': сумма осталась');
+  }
+  assert.equal(byId.e.currency, 'USD');
+  assert.equal('splits' in byId.e, false, 'валюта + splits: части не применяются');
+  // legacy-массив splits не читает
+  const legacy = F.normalizeData([{ type: 'expense', amount: 10, category: 'Продукты', createdAt: 1764547200000, splits: [{ category: 'А', amount: 5 }, { category: 'Б', amount: 5 }] }]);
+  assert.equal('splits' in legacy.transactions[0], false);
+  // экспорт/импорт JSON
+  const d = F.addTransaction(F.emptyData(), { type: 'expense', splits: [{ category: 'Продукты', subcategory: 'Хлеб', amount: '600' }, { category: 'Кафе', amount: '400' }], date: '2026-12-28', tags: 'чек', comment: 'Обед' }, { now: 1, id: 'sp1' }).data;
+  const exp = F.exportData(d, 10);
+  assert.deepEqual(exp.transactions[0].splits, [{ category: 'Продукты', subcategory: 'Хлеб', amount: 60000 }, { category: 'Кафе', amount: 40000 }]);
+  assert.equal(exp.transactions[0].amount, 100000);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.skipped, 0);
+  assert.deepEqual(imp.data.transactions[0].splits, exp.transactions[0].splits);
+  assert.equal(imp.data.transactions[0].amount, 100000);
+  // подменённая сумма в файле не принимается на веру
+  const hacked = JSON.parse(JSON.stringify(exp));
+  hacked.transactions[0].amount = 1;
+  assert.equal(F.importData(JSON.stringify(hacked)).data.transactions[0].amount, 100000);
+  // профиль хранит splits
+  const st = makeStorage();
+  const cr = F.createProfile(st, 'Личный', d, { now: 5, id: 'p-a' });
+  assert.equal(cr.ok, true);
+  assert.deepEqual(F.readProfileData(st, 'p-a').transactions[0].splits, exp.transactions[0].splits);
+});
+
+test('0.7.2: normalizeStoredTx — валидные splits/валюта принимаются и без годной суммы в файле', () => {
+  const base = { type: 'expense', category: 'Старая', date: '2026-12-28', comment: '', createdAt: 1 };
+  const splits = [{ category: 'Продукты', amount: 6000 }, { category: 'Связь', amount: 4000 }];
+  const badAmounts = [undefined, null, 0, -1, 100.5, '10000', Number.MAX_SAFE_INTEGER + 1];
+  const txs = badAmounts.map((amount, i) => {
+    const tx = Object.assign({ id: 's' + i, splits: splits }, base);
+    if (amount !== undefined) tx.amount = amount;
+    return tx;
+  });
+  // валидная валютная тройка без суммы в рублях — сумма считается из fx×rate
+  txs.push({ id: 'fx', type: 'expense', category: 'Старая', date: '2026-12-28', comment: '', createdAt: 1, currency: 'USD', fxAmount: 10000, rate: USD_RATE });
+  // невалидная сумма без валидных частей/валюты — операция пропускается
+  txs.push(Object.assign({ id: 'broken', splits: [{ category: 'А', amount: 100 }] }, base));
+  const n = F.normalizeData({ version: 1, transactions: txs });
+  const byId = Object.fromEntries(n.transactions.map((t) => [t.id, t]));
+  for (let i = 0; i < badAmounts.length; i++) {
+    assert.equal(byId['s' + i].amount, 10000, 'amount из частей: ' + JSON.stringify(badAmounts[i]));
+    assert.deepEqual(byId['s' + i].splits, splits);
+    assert.equal(byId['s' + i].category, 'Продукты');
+  }
+  assert.equal(byId.fx.amount, 819726, 'amount из валютной тройки');
+  assert.equal(byId.fx.currency, 'USD');
+  assert.equal('broken' in byId, false, 'без валидной суммы и частей — брак');
+  assert.equal(n.transactions.length, badAmounts.length + 1);
+  // импорт JSON с валидными частями и без amount тоже принимает операцию
+  const imp = F.importData(JSON.stringify({ format: 'fintech-backup', version: 1, transactions: [{ id: 'imp1', type: 'expense', category: 'Старая', date: '2026-12-28', comment: '', createdAt: 1, splits: splits }] }));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.data.transactions[0].amount, 10000);
+  assert.equal(imp.data.transactions[0].splits.length, 2);
+});
+
+test('0.7.2: split — разбивки, бюджеты, отчёт и поиск учитывают части', () => {
+  let d = F.emptyData();
+  d = F.addTransaction(d, { type: 'expense', splits: [{ category: 'Продукты', subcategory: 'Хлеб', amount: '600' }, { category: 'Кафе и рестораны', subcategory: 'Ужин', amount: '400' }], date: '2026-12-28', comment: 'Чек', tags: 'поездка' }, { now: 1, id: 'sp1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '200', category: 'Продукты', subcategory: 'Молочное', date: '2026-12-28' }, { now: 2, id: 'e2' }).data;
+  d = F.addTransaction(d, { type: 'income', amount: '5000', category: 'Зарплата', date: '2026-12-28' }, { now: 3, id: 'i1' }).data;
+  const view = { mode: 'month', anchor: '2026-12-28' };
+  const txs = F.listTransactions(d, { view });
+  assert.equal(F.computeKpis(txs).expense, 120000, 'итог по расходам не изменился');
+  const cats = F.categoryBreakdown(txs, 'expense');
+  assert.deepEqual(cats.map((c) => [c.category, c.amount]), [['Продукты', 80000], ['Кафе и рестораны', 40000]]);
+  assert.equal(cats[0].share, 80000 / 120000);
+  const subP = F.subcategoryBreakdown(txs, 'expense', 'Продукты');
+  assert.deepEqual(subP.map((x) => [x.subcategory, x.amount]), [['Хлеб', 60000], ['Молочное', 20000]]);
+  const subAll = F.subcategoryBreakdown(txs, 'expense', '');
+  assert.deepEqual(subAll.map((x) => [x.subcategory, x.amount]), [['Хлеб', 60000], ['Ужин', 40000], ['Молочное', 20000]]);
+  // бюджеты
+  d = F.addBudget(d, { category: 'Продукты', limit: '500' }, { now: 4, id: 'b1' }).data;
+  d = F.addBudget(d, { category: 'Кафе и рестораны', limit: '1000' }, { now: 5, id: 'b2' }).data;
+  const bs = F.budgetStatus(d, view);
+  assert.equal(bs.find((b) => b.category === 'Продукты').spent, 80000);
+  assert.equal(bs.find((b) => b.category === 'Продукты').over, true);
+  assert.equal(bs.find((b) => b.category === 'Кафе и рестораны').spent, 40000);
+  // отчёт: категории и подкатегории (у split-операции подкатегории внутри частей)
+  const rep = F.periodReport(d, view);
+  assert.equal(rep.current.expense, 120000);
+  assert.equal(rep.categories.find((c) => c.category === 'Продукты').amount, 80000);
+  assert.equal(rep.categories.find((c) => c.category === 'Кафе и рестораны').amount, 40000);
+  assert.deepEqual(Object.keys(rep.subcategories).sort(), ['Кафе и рестораны', 'Продукты']);
+  assert.deepEqual(rep.subcategories['Продукты'].map((x) => [x.subcategory, x.amount]), [['Хлеб', 60000], ['Молочное', 20000]]);
+  assert.deepEqual(rep.subcategories['Кафе и рестораны'].map((x) => [x.subcategory, x.amount]), [['Ужин', 40000]]);
+  // поиск по категории/подкатегории части и фильтр по тегу
+  assert.deepEqual(F.listTransactions(d, { view, query: 'кафе' }).map((t) => t.id), ['sp1']);
+  assert.deepEqual(F.listTransactions(d, { view, query: 'ужин' }).map((t) => t.id), ['sp1']);
+  assert.deepEqual(F.listTransactions(d, { view, query: 'молоч' }).map((t) => t.id), ['e2']);
+  assert.deepEqual(F.listTransactions(d, { view, query: 'хлеб' }).map((t) => t.id), ['sp1']);
+  assert.deepEqual(F.listTransactions(d, { view, query: 'продукты хлеб' }), [], 'поля не склеиваются');
+  assert.deepEqual(F.listTransactions(d, { view, tag: 'поездка' }).map((t) => t.id), ['sp1']);
+});
+
+test('0.7.2: split — CSV выгружает части отдельными строками, импорт создаёт обычные операции', () => {
+  let d = F.emptyData();
+  d = F.addTransaction(d, { type: 'expense', splits: [{ category: 'Продукты', subcategory: 'Хлеб', amount: '600' }, { category: 'Кафе и рестораны', amount: '400' }], date: '2026-12-28', comment: 'Чек; обед', tags: 'магазин' }, { now: 1, id: 'sp1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '100', category: 'Связь', date: '2026-12-27' }, { now: 2, id: 'e2' }).data;
+  const csv = F.toCsv(d);
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю');
+  assert.equal(lines[1], '2026-12-27;Расход;Связь;;-100,00;;Основной;;;;;;;');
+  assert.equal(lines[2], '2026-12-28;Расход;Продукты;Хлеб;-600,00;"Чек; обед";Основной;;магазин;;;;;');
+  assert.equal(lines[3], '2026-12-28;Расход;Кафе и рестораны;;-400,00;"Чек; обед";Основной;;;;;;;');
+  assert.equal(lines.length, 5);
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 3, 'каждая часть — отдельная строка');
+  assert.equal(parsed.transactions[1].category, 'Продукты');
+  assert.equal(parsed.transactions[1].subcategory, 'Хлеб');
+  assert.equal(parsed.transactions[1].amount, 60000);
+  assert.deepEqual(parsed.transactions[1].tags, ['магазин']);
+  assert.equal(parsed.transactions[2].amount, 40000);
+  assert.equal('tags' in parsed.transactions[2], false);
+  const imp = F.importCsvTransactions(F.emptyData(), parsed.transactions, { now: 10 });
+  assert.equal(imp.added, 3);
+  assert.equal(imp.data.transactions.every((t) => !('splits' in t)), true);
+  // JSON-бэкап сохраняет split целиком
+  const exp = F.exportData(d, 20);
+  assert.equal(exp.transactions.find((t) => t.id === 'sp1').splits.length, 2);
+  const back = F.importData(JSON.stringify(exp)).data;
+  assert.equal(back.transactions.find((t) => t.id === 'sp1').splits.length, 2);
+});
+
+test('0.7.2: теги регулярных платежей — добавление, правка, применение, нормализация, бэкап', () => {
+  const today = '2026-12-01';
+  let r = F.addRecurring(F.emptyData(), { type: 'expense', amount: '500', category: 'Связь', day: 5, comment: 'Тариф', tags: 'связь, ежемесячно' }, { now: 10, today: today, id: 'r1' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.recurring.tags, ['связь', 'ежемесячно']);
+  // ошибки тегов
+  assert.equal(F.buildRecurring({ type: 'expense', amount: '10', category: 'Связь', day: 5, tags: 'x'.repeat(31) }).error, 'tags');
+  assert.equal(F.buildRecurring({ type: 'expense', amount: '10', category: 'Связь', day: 5, tags: 'a,b,c,d,e,f,g,h,i' }).error, 'tags');
+  assert.equal(F.buildRecurring({ type: 'expense', amount: '10', category: 'Связь', day: 5, tags: 123 }).error, 'tags');
+  // без тегов поля нет
+  const noTags = F.addRecurring(r.data, { type: 'expense', amount: '100', category: 'Связь', day: 3 }, { now: 11, today: today, id: 'r2' });
+  assert.equal('tags' in noTags.recurring, false);
+  // правка: замена тегов, сохранение без patch.tags, очистка
+  let e = F.editRecurring(r.data, 'r1', { tags: 'дом, #Связь' }, { now: 12 });
+  assert.equal(e.ok, true);
+  assert.deepEqual(e.recurring.tags, ['дом', 'Связь']);
+  e = F.editRecurring(e.data, 'r1', { comment: 'Новый тариф' }, { now: 13 });
+  assert.deepEqual(e.recurring.tags, ['дом', 'Связь']);
+  e = F.editRecurring(e.data, 'r1', { tags: '' }, { now: 14 });
+  assert.equal(e.ok, true);
+  assert.equal('tags' in e.recurring, false);
+  // применение переносит теги в созданные операции и сохраняет у шаблона
+  r = F.editRecurring(r.data, 'r1', { tags: 'связь' }, { now: 15 });
+  let ap = F.applyRecurring(r.data, '2026-12-10', { now: 20 });
+  assert.equal(ap.added >= 1, true);
+  const created = ap.transactions[0];
+  assert.equal(created.id, 'rec-r1-2026-12-05');
+  assert.deepEqual(created.tags, ['связь']);
+  const kept = ap.data.recurring.find((x) => x.id === 'r1');
+  assert.deepEqual(kept.tags, ['связь']);
+  assert.equal(ap.data.recurring.length, 1);
+  // нормализация терпимая
+  const n = F.normalizeData({ version: 1, transactions: [], recurring: [
+    { id: 'a', type: 'expense', amount: 100, category: 'Связь', day: 5, tags: ' #Дом , дом, ' + 'я'.repeat(40) },
+    { id: 'b', type: 'expense', amount: 100, category: 'Связь', day: 5, tags: 42 },
+    { id: 'c', type: 'expense', amount: 100, category: 'Связь', day: 5, tags: 'a,b,c,d,e,f,g,h,i' }
+  ] });
+  const recs = Object.fromEntries(n.recurring.map((x) => [x.id, x]));
+  assert.deepEqual(recs.a.tags, ['Дом', 'я'.repeat(30)]);
+  assert.equal('tags' in recs.b, false);
+  assert.equal(recs.c.tags.length, 8);
+  // экспорт/импорт JSON и старые данные без тегов
+  const exp = F.exportData(r.data, 30);
+  assert.deepEqual(exp.recurring.find((x) => x.id === 'r1').tags, ['связь']);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.deepEqual(imp.data.recurring.find((x) => x.id === 'r1').tags, ['связь']);
+  const fresh = F.buildRecurring({ type: 'expense', amount: '10', category: 'Связь', day: 5, tags: ' ' }, { now: 1, today });
+  assert.equal(fresh.ok, true);
+  assert.equal('tags' in fresh.recurring, false);
+});
+
+test('0.7.2: статические сторожа split/тегов регулярных в модели', () => {
+  assert.equal(F.MAX_SPLITS, 10);
+  // split-поля не попадают в шаблон частой операции
+  const tp = F.buildTemplate({ type: 'expense', amount: '500', category: 'Продукты', splits: [{ category: 'А', amount: '1' }, { category: 'Б', amount: '1' }] });
+  assert.equal(tp.ok, true);
+  assert.equal('splits' in tp.template, false);
+});
+
+test('smoke 0.7.2: split, теги регулярных, фильтр тегов и фото чеков — разметка, обработчики, стили и версии', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  const app = read('app.js');
+  const css = read('styles.css');
+  const model = read('model.js');
+  // модель
+  assert.ok(model.includes('function parseSplitsInput'));
+  assert.ok(model.includes('function txCategoryParts'));
+  assert.ok(model.includes('function parseStoredSplits'));
+  // разметка
+  for (const id of ['txAmountBlock', 'txSplitBlock', 'splitToggle', 'splitEditor', 'splitRows', 'splitAddBtn', 'splitTotal',
+    'receiptBlock', 'receiptInput', 'receiptAddBtn', 'receiptPreview', 'receiptRemoveBtn', 'receiptNote',
+    'recTagsInput', 'tagFilter', 'tagFilterWrap']) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  assert.ok(html.includes('Разделить по категориям'), 'подпись split в форме');
+  assert.ok(html.includes('Добавить фото чека'), 'кнопка фото чека');
+  assert.ok(html.includes('Тег в списке'), 'подпись фильтра тегов');
+  // обработчики и ключевые функции
+  for (const needle of [
+    'function splitActive', 'function startFormSplit', 'function resetFormSplit', 'function readSplitRows',
+    'function updateSplitTotal', 'function renderSplitRows', 'function refreshSplitCategories',
+    'function saveTx', 'function renderTagFilter', 'function renderList', 'renderReceiptForm', 'loadReceiptIds',
+    'persistReceiptForTx', 'removeReceiptForTx', 'clearReceiptsForIds', 'compressReceiptFile',
+    "splitToggle').addEventListener", "splitAddBtn').addEventListener", "splitRows').addEventListener",
+    "receiptInput').addEventListener", "receiptAddBtn').addEventListener", "receiptRemoveBtn').addEventListener",
+    "tagFilter').addEventListener", "recTagsInput').value",
+    'idbReceiptPut', 'idbReceiptGet', 'idbReceiptDelete', 'idbReceiptKeys', 'indexedDB',
+    'RECEIPT_MAX_SIDE = 1280'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  // фото чеков не попадают в модель/JSON-бэкап и не пишутся в localStorage
+  assert.ok(!/receipt/i.test(model), 'в модели не должно быть чеков');
+  assert.ok(app.includes('Фото сжимается и хранится только на этом устройстве'), 'подпись про хранение фото');
+  assert.ok(app.includes('Шаблон для разделённой операции не сохраняется.'), 'запрет шаблона для split');
+  // стили
+  for (const cls of ['.split-rows', '.split-row', '.split-cat', '.split-sub', '.split-amount', '.split-del', '.split-foot', '.split-total', '.receipt-add', '.receipt-preview', '.list-filters']) {
+    assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
+  }
+  // версии оболочки
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.5');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.5'), 'версия в README');
+  // шрифты и внешние ссылки не появлялись
+  assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
+  assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
+});
+
+test('smoke 0.7.1: валюты и курсы — разметка, обработчики, мосты exe/APK, стили и версии', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  for (const id of [
+    'txCurrencyBlock', 'currencySelect', 'txFxBlock', 'rateInput', 'rateUnit', 'fxPreview', 'fxHint',
+    'amountLabel', 'amountCur', 'dataRatesBtn', 'dataRatesSub', 'ratesDialog', 'ratesDialogTitle',
+    'ratesCloseBtn', 'ratesStatus', 'ratesAutoCheck', 'ratesUpdateBtn', 'ratesError',
+    'ratesCurrencySelect', 'ratesRateInput', 'ratesSaveBtn', 'ratesList', 'ratesEmpty', 'ratesDoneBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  assert.ok(html.includes('Курсы валют'), 'пункт «Курсы валют»');
+  assert.ok(html.includes('Обновить из ЦБ РФ'), 'кнопка обновления курсов');
+  const app = read('app.js');
+  for (const needle of [
+    'M.parseCbrRates', 'M.applyCbrRates', 'M.setManualRate', 'M.loadRates', 'M.saveRates',
+    'M.parseRateInput', 'M.formatRate', 'M.formatForeign', 'M.convertFx', 'M.CBR_CURRENCIES',
+    'function renderFxBlock', 'function updateFxPreview', 'function renderRatesDialog',
+    'function refreshRatesFromCbr', 'function maybeAutoUpdateRates', 'function nativeRatesKind',
+    'function applyCbrXml', 'window.__finRatesCb', 'ratesResult', 'fetchRates', 'RATES_AUTO_KEY',
+    'dataRatesSub', 'maybeAutoUpdateRates();', 'input.currency = cur', 'input.fxAmount',
+    "M.formatForeign(t.fxAmount, t.currency) + ' × ' + M.formatRate(t.rate)"
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  // мосты нативных обёрток: запрос курсов ЦБ РФ без CORS (+ структурные сторожа
+  // критичных мест, которые не ловят строковые проверки)
+  const cs = read('desktop/Program.cs');
+  for (const needle of [
+    'fetchRates', 'XML_daily.asp', 'ratesResult', 'Encoding.GetEncoding(1251)', 'nativeRates=',
+    'reply["type"] = "ratesResult";', 'reply["requestId"] = requestId;', 'reply["ok"] = ok;',
+    'SecurityProtocolType.Tls12', 'data = FetchCbrXml(15000)', 'req.Timeout = timeoutMs;',
+    'FinishSelfTest(ok, (json ?? "(null)") + " nativeRates=" + ratesCheck + " nativeFolder=" + folderCheck)'
+  ]) {
+    assert.ok(cs.includes(needle), 'в desktop/Program.cs нет ' + needle);
+  }
+  const java = read('android/src/ru/pigibabay/fintech/MainActivity.java');
+  for (const needle of [
+    'fetchRates', 'XML_daily.asp', 'window.__finRatesCb', 'windows-1251', 'HttpURLConnection', 'jsString',
+    '(ok ? "true" : "false")', "sb.append('\\\\').append(c)", 'sb.append("\\\\n")',
+    'setConnectTimeout(15000)', 'setReadTimeout(15000)', 'notifyRatesJs(requestId, ok, data, error)',
+    'new InputStreamReader(conn.getInputStream(), "windows-1251")'
+  ]) {
+    assert.ok(java.includes(needle), 'в MainActivity.java нет ' + needle);
+  }
+  // гонка ручного и авто-запроса курсов: кнопка управляется общим sync,
+  // вытесненный запрос получает 'superseded'
+  assert.ok(app.includes('function syncRatesUpdateButton()'));
+  assert.ok(app.includes("btn.disabled = !!ratesPending;"));
+  assert.ok(app.includes("prev.cb(false, 'superseded')"));
+  assert.ok((app.match(/syncRatesUpdateButton\(\);/g) || []).length >= 4);
+  const refreshFn = /function refreshRatesFromCbr\(manual\) \{([\s\S]*?)\n  \}/.exec(app);
+  assert.ok(refreshFn, 'refreshRatesFromCbr в app.js');
+  assert.ok(!refreshFn[1].includes('.disabled'), 'ручной запрос не должен сам менять disabled в обход sync');
+  const css = read('styles.css');
+  for (const cls of ['.fx-preview', '.rates-actions', '.rates-add', '.rates-list', '.rate-item', '.rate-code', '.rate-name', '.rate-val']) {
+    assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
+  }
+  // версия 0.7.1
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных');
+  assert.ok(read('README.md').includes('Версия: 0.7.5'), 'версия в README');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.5');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+});
+
+// ============================ 0.7.3: smoke автополучения операций ============================
+
+test('smoke 0.7.3: шаринг, уведомления банка, автоимпорт папки и подсказка — разметка, обработчики, мосты, стили', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  const app = read('app.js');
+  const css = read('styles.css');
+  for (const id of [
+    'dataCsvHelpBtn', 'dataBankNotesBtn', 'dataBankNotesSub', 'dataImportFolderBtn', 'dataImportFolderSub',
+    'bankNotesBar', 'bankNotesBarText', 'bankNotesDialog', 'bankNotesForm', 'bankNotesStatus',
+    'bankNotesSettingsBtn', 'bankNotesList', 'bankNotesEmpty', 'bankNotesFields',
+    'bankNotesAccountSelect', 'bankNotesError', 'bankNotesSkipBtn', 'bankNotesCancelBtn',
+    'bankNotesAddBtn', 'bankNotesCloseBtn', 'importFolderDialog', 'importFolderStatus',
+    'importFolderError', 'importFolderChooseBtn', 'importFolderScanBtn', 'importFolderClearBtn',
+    'importFolderCloseBtn', 'importFolderDoneBtn', 'csvHelpBtn', 'csvHelpDialog',
+    'csvHelpCloseBtn', 'csvHelpDoneBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  for (const sym of ['i-bell', 'i-folder']) {
+    assert.ok(html.includes('id="' + sym + '"'), 'нет иконки #' + sym);
+  }
+  assert.ok(html.includes('Где выгрузить выписку'), 'подсказка по выписке');
+  for (const bank of ['СберБанк', 'Т-Банк', 'Альфа-Банк', 'ВТБ', 'Другие банки']) {
+    assert.ok(html.includes(bank), 'в подсказке нет банка: ' + bank);
+  }
+  assert.ok(html.includes('Поделиться'), 'упоминание «Поделиться» в подсказке');
+  assert.ok(html.includes('Уведомления банка'), 'диалог/пункт уведомлений банка');
+  assert.ok(html.includes('Автоимпорт из папки'), 'диалог автоимпорта из папки');
+  for (const needle of [
+    'function desktopCall', 'function loadAutomationSettings', 'function androidTakeSharedJson',
+    'function androidNotifyGranted', 'function androidBankNotes', 'function pullBankNotifications',
+    'function renderBankNotesDialog', 'function openBankNotesDialog', 'function submitBankNotes',
+    'function skipBankNotes', 'function processSharedPayload', 'function checkSharedPayload',
+    'function flushPendingShare', 'function onAutomationResume', 'function maybeAutoScanImportFolder',
+    'function scanImportFolder', 'function openCsvHelpDialog', 'function openCsvFromParsed',
+    'function renderBankNotesBar', 'function renderImportFolderDialog',
+    'M.collectBankCandidates', 'M.mergeBankProcessed', 'M.parseBankNotification', 'M.addTransaction',
+    'M.BANK_PROCESSED_KEY', 'desktopCall(\'chooseImportFolder\'', 'desktopCall(\'scanImportFolder\'',
+    'importFolderResult', 'importFolderScan', 'window.__finTechShared', 'window.__finTechResume',
+    'share-\' + Date.now()', 'sourceLabel', 'pendingFolderFiles', 'importSeen',
+    'bankNotesBar\').addEventListener', 'dataBankNotesBtn\').addEventListener',
+    'dataImportFolderBtn\').addEventListener', 'dataCsvHelpBtn\').addEventListener',
+    'csvHelpBtn\').addEventListener'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  // Android: манифест и нативные классы
+  const mf = read('android/AndroidManifest.xml');
+  for (const needle of [
+    'android.permission.INTERNET', 'launchMode="singleTask"', 'android.intent.action.SEND',
+    'text/csv', '.BankNotificationService', 'BIND_NOTIFICATION_LISTENER_SERVICE',
+    'android.service.notification.NotificationListenerService', 'android.intent.action.VIEW'
+  ]) {
+    assert.ok(mf.includes(needle), 'в AndroidManifest.xml нет ' + needle);
+  }
+  const main = read('android/src/ru/pigibabay/fintech/MainActivity.java');
+  for (const needle of [
+    'handleShareIntent', 'takeShared', 'notificationsGranted', 'openNotificationSettings',
+    'takeBankNotifications', 'readSharedUri', 'decodeSharedText', 'OpenableColumns.DISPLAY_NAME',
+    'ACTION_NOTIFICATION_LISTENER_SETTINGS', 'window.__finTechShared', 'window.__finTechResume',
+    'onNewIntent', 'onResume', 'windows-1251', 'CodingErrorAction.REPORT', '2 * 1024 * 1024'
+  ]) {
+    assert.ok(main.includes(needle), 'в MainActivity.java нет ' + needle);
+  }
+  const svc = read('android/src/ru/pigibabay/fintech/BankNotificationService.java');
+  for (const needle of [
+    'extends NotificationListenerService', 'onNotificationPosted', 'fintech_bank_notes',
+    'MAX_NOTES', 'OP_RE', 'CUR_RE', 'getSharedPreferences',
+    'arr.put(o)', 'getPackageName()'
+  ]) {
+    assert.ok(svc.includes(needle), 'в BankNotificationService.java нет ' + needle);
+  }
+  // Windows: мост папки в C#
+  const cs = read('desktop/Program.cs');
+  for (const needle of [
+    'chooseImportFolder', 'scanImportFolder', 'importFolderResult', 'importFolderScan',
+    'HandleChooseImportFolder', 'HandleScanImportFolder', 'ScanCsvFolder', 'FolderBrowserDialog',
+    'GetFiles("*.csv")', 'ReadCsvFileText', 'Encoding.GetEncoding(1251)', 'nativeFolder=',
+    'hasAutomation', '2 * 1024 * 1024', '4 * 1024 * 1024', 'LastWriteTimeUtc', 'all.Length > 30'
+  ]) {
+    assert.ok(cs.includes(needle), 'в desktop/Program.cs нет ' + needle);
+  }
+  for (const cls of ['.bank-notes-bar', '.bank-notes-list', '.bank-note-row', '.bank-note-check', '.bank-note-main', '.bank-note-title', '.bank-note-sub', '.bank-note-amount', '.csv-help-body']) {
+    assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
+  }
+  assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
+  assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
+  const readme = read('README.md');
+  assert.ok(readme.includes('Автоматическое получение операций (0.7.3)'), 'README: раздел автополучения');
+  assert.ok(readme.includes('Уведомления банка (Android)'), 'README: уведомления банка');
+  assert.ok(readme.includes('Автоимпорт из папки (Windows)'), 'README: автоимпорт папки');
+  assert.ok(readme.includes('Где выгрузить выписку'), 'README: подсказка по выписке');
+  const dev = read('DEVELOPMENT.md');
+  assert.ok(dev.includes('## Версия 0.7.3 (patch; автополучение операций)'), 'DEVELOPMENT: раздел 0.7.3');
+  assert.ok(dev.includes('195/195'), 'DEVELOPMENT: счётчик тестов');
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере 0.7.3');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.5');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+});
+
+// ============================ 0.7.4: валютные счета ============================
+
+const USD_C = 8197260000; // 81,9726 ₽ за 1 USD
+const EUR_C = 9500000000; // 95 ₽ за 1 EUR
+
+test('0.7.4: счета с валютой — создание, нормализация, правка и использование', () => {
+  let d = F.emptyData();
+  let r = F.addAccount(d, { name: 'Доллары', kind: 'card', initial: '100', currency: 'usd' }, { now: 1, id: 'usd' });
+  assert.equal(r.ok, true);
+  assert.equal(r.account.currency, 'USD');
+  assert.equal(r.account.initial, 10000);
+  d = r.data;
+  assert.equal(d.accounts[0].currency, 'USD');
+  // рубли — валюта не хранится
+  const rub = F.addAccount(d, { name: 'Рубли', kind: 'cash', initial: '500', currency: 'RUB' }, { now: 2, id: 'rub' });
+  assert.equal(rub.ok, true);
+  assert.equal('currency' in rub.account, false);
+  assert.equal(rub.account.initial, 50000);
+  d = rub.data;
+  // неизвестная валюта — ошибка
+  assert.equal(F.addAccount(d, { name: 'Крипта', kind: 'card', currency: 'BTC' }).error, 'currency');
+  assert.equal(F.addAccount(d, { name: 'Крипта', kind: 'card', currency: 123 }).error, 'currency');
+
+  // нормализация: регистр, неизвестная → рубли без поля, счёт не теряется
+  const norm = F.normalizeData({ version: 1, transactions: [], accounts: [
+    { id: 'a', name: 'Доллары', kind: 'card', initial: 10000, currency: 'usd', createdAt: 1 },
+    { id: 'b', name: 'Чужая', kind: 'card', initial: 5000, currency: 'XYZ', createdAt: 2 },
+    { id: 'c', name: 'Рубли', kind: 'card', initial: 7000, currency: 'RUB', createdAt: 3 }
+  ] });
+  assert.equal(norm.accounts[0].currency, 'USD');
+  assert.equal('currency' in norm.accounts[1], false);
+  assert.equal(norm.accounts[1].initial, 5000);
+  assert.equal('currency' in norm.accounts[2], false);
+
+  // список счетов
+  const list = F.listAccounts(d);
+  assert.equal(list.find((a) => a.id === 'usd').currency, 'USD');
+  assert.equal('currency' in list.find((a) => a.id === 'rub'), false);
+
+  // правка пустого счёта: валюта меняется
+  let e = F.editAccount(d, 'rub', { currency: 'EUR', initial: '200' }, { now: 10 });
+  assert.equal(e.ok, true);
+  assert.equal(e.account.currency, 'EUR');
+  assert.equal(e.account.initial, 20000);
+  e = F.editAccount(e.data, 'rub', { currency: 'RUB' }, { now: 11 });
+  assert.equal(e.ok, true);
+  assert.equal('currency' in e.account, false);
+  assert.equal(F.editAccount(e.data, 'rub', { currency: 'XYZ' }).error, 'currency');
+
+  // «Основной» может быть валютным и хранится явно; возврат к умолчанию убирает ключ
+  let def = F.editAccount(F.emptyData(), 'default', { currency: 'USD', initial: '50' }, { now: 20 });
+  assert.equal(def.ok, true);
+  assert.equal(def.data.accounts.length, 1);
+  assert.equal(def.data.accounts[0].id, 'default');
+  assert.equal(def.data.accounts[0].currency, 'USD');
+  assert.equal(F.listAccounts(def.data)[0].currency, 'USD');
+  def = F.editAccount(def.data, 'default', { name: 'Основной', kind: 'card', initial: 0, currency: 'RUB', excluded: false, archived: false }, { now: 21 });
+  assert.equal(def.ok, true);
+  assert.equal(def.data.accounts, undefined);
+
+  // счёт с операцией: валюту менять нельзя, остальные поля — можно
+  let used = F.addAccount(F.emptyData(), { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 1, id: 'usd' }).data;
+  used = F.addAccount(used, { name: 'Копилка', kind: 'savings', initial: '0' }, { now: 2, id: 'save' }).data;
+  assert.equal(F.accountInUse(used, 'usd'), false);
+  used = F.addTransaction(used, { type: 'income', category: 'Зарплата', date: '2026-12-01', accountId: 'usd', currency: 'USD', fxAmount: '10,00', rate: USD_C }, { now: 3, id: 'i1' }).data;
+  assert.equal(F.accountInUse(used, 'usd'), true);
+  assert.equal(F.editAccount(used, 'usd', { currency: 'EUR' }).error, 'currencyInUse');
+  const rename = F.editAccount(used, 'usd', { name: 'Доллары США', initial: '200' }, { now: 4 });
+  assert.equal(rename.ok, true);
+  assert.equal(rename.account.currency, 'USD');
+  // счёт-получатель перевода тоже занят
+  const trUsed = F.addTransaction(used, { type: 'transfer', amount: '1000', date: '2026-12-02', accountId: 'default', toAccountId: 'save' }, { now: 5, id: 'tr1' }).data;
+  assert.equal(F.accountInUse(trUsed, 'save'), true);
+  assert.equal(F.editAccount(trUsed, 'save', { currency: 'USD' }).error, 'currencyInUse');
+  // регулярный платёж
+  const recUsed = F.addRecurring(used, { type: 'expense', amount: '100', category: 'Связь', day: 5, accountId: 'save' }, { now: 6, today: '2026-12-01' }).data;
+  assert.equal(F.accountInUse(recUsed, 'save'), true);
+  assert.equal(F.editAccount(recUsed, 'save', { currency: 'USD' }).error, 'currencyInUse');
+  // шаблон частой операции тоже использование для смены валюты;
+  // удаление счёта по-прежнему шаблон не блокирует (0.7.0: шаблон остаётся, форма подставит счёт)
+  const tplUsed = F.addTemplate(used, { type: 'expense', amount: '50', category: 'Продукты', accountId: 'save' }, { now: 7, id: 'tpl1' }).data;
+  assert.equal(F.accountInUse(tplUsed, 'save'), true);
+  assert.equal(F.editAccount(tplUsed, 'save', { currency: 'USD' }).error, 'currencyInUse');
+  const rmSave = F.removeAccount(tplUsed, 'save');
+  assert.equal(rmSave.ok, true);
+  assert.equal(F.listTemplates(rmSave.data).length, 1);
+  assert.equal(F.accountInUse(used, 'nope'), false);
+
+  // JSON-бэкап переносит валюту счетов
+  const exp = F.exportData(tplUsed, 100);
+  assert.equal(exp.accounts.find((a) => a.id === 'usd').currency, 'USD');
+  assert.equal('currency' in exp.accounts.find((a) => a.id === 'save'), false);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.deepEqual(imp.data, F.normalizeData(tplUsed));
+});
+
+test('0.7.4: операции на валютном счёте — только в валюте счёта', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 1, id: 'usd' }).data;
+  d = F.addAccount(d, { name: 'Евро', kind: 'card', initial: '50', currency: 'EUR' }, { now: 2, id: 'eur' }).data;
+  d = F.addAccount(d, { name: 'Рубли', kind: 'card', initial: '10 000' }, { now: 3, id: 'rub' }).data;
+
+  // без валютной тройки на валютном счёте нельзя
+  assert.equal(F.addTransaction(d, { type: 'expense', amount: '100', category: 'Продукты', date: '2026-12-01', accountId: 'usd' }, { now: 10 }).error, 'accountCurrency');
+  assert.equal(F.addTransaction(d, { type: 'income', amount: '100', category: 'Зарплата', date: '2026-12-01', accountId: 'usd' }, { now: 10 }).error, 'accountCurrency');
+  // чужая валюта
+  assert.equal(F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-01', accountId: 'usd', currency: 'EUR', fxAmount: '10', rate: EUR_C }, { now: 11 }).error, 'accountCurrency');
+  // своя валюта без fxAmount/курса
+  assert.equal(F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-01', accountId: 'usd', currency: 'USD', fxAmount: '10' }, { now: 11 }).error, 'rate');
+  assert.equal(F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-01', accountId: 'usd', currency: 'USD', rate: USD_C }, { now: 11 }).error, 'fxAmount');
+
+  // доход и расход в USD
+  const inc = F.addTransaction(d, { type: 'income', category: 'Зарплата', date: '2026-12-01', accountId: 'usd', currency: 'USD', fxAmount: '50,00', rate: USD_C }, { now: 12, id: 'i1' });
+  assert.equal(inc.ok, true);
+  assert.equal(inc.tx.currency, 'USD');
+  assert.equal(inc.tx.fxAmount, 5000);
+  assert.equal(inc.tx.rate, USD_C);
+  assert.equal(inc.tx.amount, F.convertFx(5000, USD_C));
+  assert.equal(inc.tx.amount, 409863);
+  d = inc.data;
+  const ex = F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-02', accountId: 'usd', currency: 'USD', fxAmount: '20,00', rate: USD_C }, { now: 13, id: 'e1' });
+  assert.equal(ex.ok, true);
+  assert.equal(ex.tx.fxAmount, 2000);
+  assert.equal(ex.tx.amount, F.convertFx(2000, USD_C));
+  d = ex.data;
+
+  // рублёвый счёт: как раньше — рубли и своя валюта с пересчётом
+  const rubFx = F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-03', accountId: 'rub', currency: 'USD', fxAmount: '10,00', rate: USD_C }, { now: 14, id: 'rfx' });
+  assert.equal(rubFx.ok, true);
+  assert.equal(rubFx.tx.currency, 'USD');
+  assert.equal(rubFx.tx.amount, 81973); // 1000 × 81,9726 = 819,726 ₽ → 819,73 ₽
+  const rubPlain = F.addTransaction(rubFx.data, { type: 'expense', amount: '500', category: 'Продукты', date: '2026-12-03', accountId: 'rub' }, { now: 15, id: 'rrub' });
+  assert.equal(rubPlain.ok, true);
+  d = rubPlain.data;
+
+  // правка: комментарий сохраняет тройку
+  let e = F.editTransaction(d, 'e1', { comment: 'Кофе' }, { now: 20 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.currency, 'USD');
+  assert.equal(e.tx.fxAmount, 2000);
+  assert.equal(e.tx.rate, USD_C);
+  assert.equal(e.tx.amount, F.convertFx(2000, USD_C));
+  // правка суммы в валюте пересчитывает рубли
+  e = F.editTransaction(e.data, 'e1', { fxAmount: '30,00' }, { now: 21 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.fxAmount, 3000);
+  assert.equal(e.tx.amount, F.convertFx(3000, USD_C));
+  // сменить валюту операции на чужую нельзя, пока счёт USD
+  assert.equal(F.editTransaction(e.data, 'e1', { currency: 'EUR', fxAmount: '10', rate: EUR_C }, { now: 22 }).error, 'accountCurrency');
+  // перенос на рублёвый счёт в рублях
+  const moved = F.editTransaction(e.data, 'e1', { accountId: 'rub', currency: 'RUB', amount: '777' }, { now: 23 });
+  assert.equal(moved.ok, true);
+  assert.equal(moved.tx.amount, 77700);
+  assert.equal('currency' in moved.tx, false);
+  assert.equal(moved.tx.accountId, 'rub');
+  // перенос на рублёвый счёт без смены валюты — валютная операция допустима (как раньше)
+  const movedFx = F.editTransaction(e.data, 'e1', { accountId: 'rub' }, { now: 24 });
+  assert.equal(movedFx.ok, true);
+  assert.equal(movedFx.tx.currency, 'USD');
+  assert.equal(movedFx.tx.fxAmount, 3000);
+  // перенос рублёвой операции на валютный счёт без валюты — ошибка
+  assert.equal(F.editTransaction(d, 'rrub', { accountId: 'usd' }, { now: 25 }).error, 'accountCurrency');
+
+  // хранилище: на валютном счёте операции без валидной своей тройки отбрасываются
+  const stored = F.normalizeData({ version: 1, transactions: [
+    { id: 'ok', type: 'expense', amount: 1, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 1, accountId: 'usd', currency: 'USD', fxAmount: 2500, rate: USD_C },
+    { id: 'wrong', type: 'expense', amount: 1000, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 2, accountId: 'usd', currency: 'EUR', fxAmount: 1000, rate: EUR_C },
+    { id: 'rub', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 3, accountId: 'usd' },
+    { id: 'okrub', type: 'expense', amount: 5000, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 4, accountId: 'rub', currency: 'USD', fxAmount: 100, rate: USD_C },
+    { id: 'clean', type: 'expense', amount: 700, category: 'Продукты', date: '2026-12-01', comment: '', createdAt: 5, accountId: 'rub', currency: 'XYZ', fxAmount: 100, rate: USD_C }
+  ], accounts: [
+    { id: 'usd', name: 'Доллары', kind: 'card', initial: 10000, currency: 'USD', createdAt: 1 },
+    { id: 'rub', name: 'Рубли', kind: 'card', initial: 0, createdAt: 2 }
+  ] });
+  assert.deepEqual(stored.transactions.map((t) => t.id), ['ok', 'okrub', 'clean']);
+  assert.equal(stored.transactions[0].amount, F.convertFx(2500, USD_C));
+  assert.equal(stored.transactions[1].currency, 'USD');
+  assert.equal(stored.transactions[1].amount, 8197);
+  assert.equal(stored.transactions[2].amount, 700);
+  for (const k of ['currency', 'fxAmount', 'rate']) assert.equal(k in stored.transactions[2], false);
+});
+
+test('0.7.4: остатки валютных счетов, «Всего на счетах» по курсу и свободные деньги', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Рубли', kind: 'card', initial: '10 000' }, { now: 1, id: 'rub' }).data;
+  d = F.addAccount(d, { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 2, id: 'usd' }).data;
+  d = F.addAccount(d, { name: 'Евро', kind: 'savings', initial: '50', currency: 'EUR' }, { now: 3, id: 'eur' }).data;
+  d = F.addAccount(d, { name: 'Подотчёт', kind: 'cash', initial: '100', currency: 'USD', excluded: true }, { now: 4, id: 'rep' }).data;
+  d = F.addAccount(d, { name: 'Старые доллары', kind: 'card', initial: '10', currency: 'USD', archived: true }, { now: 5, id: 'old' }).data;
+  d = F.addTransaction(d, { type: 'income', category: 'Зарплата', date: '2026-12-01', accountId: 'usd', currency: 'USD', fxAmount: '50,00', rate: USD_C }, { now: 10, id: 'i1' }).data;
+  d = F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-02', accountId: 'usd', currency: 'USD', fxAmount: '20,00', rate: USD_C }, { now: 11, id: 'e1' }).data;
+  d = F.addTransaction(d, { type: 'expense', amount: '1 000', category: 'Продукты', date: '2026-12-03', accountId: 'rub' }, { now: 12, id: 'r1' }).data;
+
+  const rates = { USD: USD_C, EUR: EUR_C };
+  const bal = F.accountBalances(d, rates);
+  const byId = Object.fromEntries(bal.items.map((a) => [a.id, a]));
+  assert.equal(byId.rub.balance, 900000); // 10 000 − 1 000
+  assert.equal(byId.rub.balanceRub, 900000);
+  assert.equal(byId.rub.currency, 'RUB');
+  assert.equal(byId.default.balance, 0);
+  assert.equal(byId.usd.balance, 13000); // 100 + 50 − 20 USD
+  assert.equal(byId.usd.currency, 'USD');
+  assert.equal(byId.usd.balanceRub, Math.round(13000 * USD_C / 1e8));
+  assert.equal(byId.eur.balance, 5000);
+  assert.equal(byId.eur.balanceRub, 475000); // 50 EUR × 95 ₽
+  assert.equal(byId.rep.balance, 10000);
+  assert.equal(byId.rep.balanceRub, 819726);
+  assert.equal(byId.old.balance, 1000);
+  const expectRub = 900000 + Math.round(13000 * USD_C / 1e8) + 475000;
+  assert.equal(bal.total, expectRub);
+  assert.equal(bal.complete, true);
+  assert.deepEqual(bal.missingRates, []);
+
+  // курсы можно передать и нормализованным объектом (как из «Курсы валют»)
+  const normRates = F.normalizeRates({ base: 'RUB', source: 'manual', rates: rates });
+  const bal2 = F.accountBalances(d, normRates);
+  assert.equal(bal2.total, expectRub);
+
+  // без курса USD: баланс в валюте есть, рублёвого эквивалента нет, в итог не входит
+  const balNo = F.accountBalances(d, { EUR: EUR_C });
+  const usdNo = balNo.items.find((a) => a.id === 'usd');
+  assert.equal(usdNo.balance, 13000);
+  assert.equal(usdNo.balanceRub, null);
+  assert.equal(balNo.total, 900000 + 475000);
+  assert.equal(balNo.complete, false);
+  assert.deepEqual(balNo.missingRates, ['USD']);
+  // совсем без курсов
+  const balNone = F.accountBalances(d);
+  assert.equal(balNone.total, 900000);
+  assert.equal(balNone.complete, false);
+  assert.deepEqual(balNone.missingRates, ['USD', 'EUR']);
+
+  // отрицательный валютный остаток пересчитывается со знаком
+  let neg = F.addAccount(F.emptyData(), { name: 'Доллары', kind: 'card', initial: '10', currency: 'USD' }, { now: 1, id: 'usd' }).data;
+  neg = F.addTransaction(neg, { type: 'expense', category: 'Продукты', date: '2026-12-01', accountId: 'usd', currency: 'USD', fxAmount: '15,00', rate: USD_C }, { now: 2, id: 'e' }).data;
+  const negBal = F.accountBalances(neg, { USD: USD_C });
+  assert.equal(negBal.items.find((a) => a.id === 'usd').balance, -500);
+  assert.equal(negBal.items.find((a) => a.id === 'usd').balanceRub, -40986);
+  assert.equal(negBal.total, -40986);
+
+  // свободные деньги учитывают валютные счета по курсу
+  let fm = F.addAccount(F.emptyData(), { name: 'Рубли', kind: 'card', initial: '1000' }, { now: 1, id: 'rub' }).data;
+  fm = F.addAccount(fm, { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 2, id: 'usd' }).data;
+  fm = F.addRecurring(fm, { type: 'expense', amount: '100', category: 'Связь', day: 20, accountId: 'rub' }, { now: 3, today: '2026-12-01' }).data;
+  const f = F.freeMoney(fm, '2026-12-15', { mode: 'month', anchor: '2026-12-15' }, { USD: USD_C });
+  assert.equal(f.active, true);
+  assert.equal(f.balance, 100000 + 819726);
+  assert.equal(f.upcomingExpense, 10000);
+  assert.equal(f.free, 100000 + 819726 - 10000);
+  assert.equal(f.complete, true);
+  const f2 = F.freeMoney(fm, '2026-12-15', { mode: 'month', anchor: '2026-12-15' });
+  assert.equal(f2.balance, 100000);
+  assert.equal(f2.complete, false);
+});
+
+test('0.7.4: переводы между валютными счетами — одна валюта и кросс-курс', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Рубли', kind: 'card', initial: '100 000' }, { now: 1, id: 'rub' }).data;
+  d = F.addAccount(d, { name: 'Доллары', kind: 'card', initial: '1 000', currency: 'USD' }, { now: 2, id: 'usd' }).data;
+  d = F.addAccount(d, { name: 'Доллары 2', kind: 'card', initial: '0', currency: 'USD' }, { now: 3, id: 'usd2' }).data;
+  d = F.addAccount(d, { name: 'Евро', kind: 'card', initial: '500', currency: 'EUR' }, { now: 4, id: 'eur' }).data;
+  d = F.addAccount(d, { name: 'Евро 2', kind: 'card', initial: '0', currency: 'EUR' }, { now: 5, id: 'eur2' }).data;
+
+  // USD → USD: одна валюта, без полей получателя
+  const uu = F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '25,00', rate: USD_C, date: '2026-12-01', comment: 'Между долларовыми', accountId: 'usd', toAccountId: 'usd2' }, { now: 10, id: 'uu' });
+  assert.equal(uu.ok, true);
+  assert.equal(uu.tx.currency, 'USD');
+  assert.equal(uu.tx.fxAmount, 2500);
+  assert.equal(uu.tx.rate, USD_C);
+  assert.equal(uu.tx.amount, F.convertFx(2500, USD_C));
+  assert.equal('toAmount' in uu.tx, false);
+  assert.equal('toCurrency' in uu.tx, false);
+  d = uu.data;
+  // та же валюта, но to-поля переданы — отбрасываются
+  const uu2 = F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '5,00', rate: USD_C, date: '2026-12-01', accountId: 'usd', toAccountId: 'usd2', toCurrency: 'USD', toAmount: '5' }, { now: 11, id: 'uu2' });
+  assert.equal(uu2.ok, true);
+  assert.equal('toAmount' in uu2.tx, false);
+  assert.equal('toCurrency' in uu2.tx, false);
+  d = uu2.data;
+
+  // ошибки
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '1000', date: '2026-12-02', accountId: 'usd', toAccountId: 'rub' }, { now: 12 }).error, 'accountCurrency');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '1000', date: '2026-12-02', accountId: 'rub', toAccountId: 'usd', currency: 'USD', fxAmount: '10', rate: USD_C, toAmount: '10' }, { now: 12 }).error, 'accountCurrency');
+  assert.equal(F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '10', rate: USD_C, date: '2026-12-02', accountId: 'usd', toAccountId: 'rub' }, { now: 12 }).error, 'toAmount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '10', rate: USD_C, date: '2026-12-02', accountId: 'usd', toAccountId: 'eur' }, { now: 12 }).error, 'accountCurrency');
+  assert.equal(F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '10', rate: USD_C, date: '2026-12-02', accountId: 'usd', toAccountId: 'eur', toCurrency: 'EUR' }, { now: 12 }).error, 'toAmount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '10', rate: USD_C, date: '2026-12-02', accountId: 'usd', toAccountId: 'eur', toCurrency: 'XYZ', toAmount: '9' }, { now: 12 }).error, 'toCurrency');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-02', accountId: 'rub', toAccountId: 'usd', toCurrency: 'USD' }, { now: 12 }).error, 'toAmount');
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', date: '2026-12-02', accountId: 'rub', toAccountId: 'usd', toCurrency: 'EUR', toAmount: '1' }, { now: 12 }).error, 'accountCurrency');
+  // RUB→RUB с лишними to-полями в рублях: сумма получателю игнорируется, валюта получателя — ошибка
+  const rrClean = F.addTransaction(d, { type: 'transfer', amount: '100', toAmount: '200', date: '2026-12-02', accountId: 'rub', toAccountId: 'default' }, { now: 12, id: 'rrClean' });
+  assert.equal(rrClean.ok, true);
+  assert.equal('toAmount' in rrClean.tx, false);
+  assert.equal('toCurrency' in rrClean.tx, false);
+  assert.equal(F.addTransaction(d, { type: 'transfer', amount: '100', toCurrency: 'USD', toAmount: '1', date: '2026-12-02', accountId: 'rub', toAccountId: 'default' }, { now: 12 }).error, 'accountCurrency');
+
+  // RUB → USD
+  const ru = F.addTransaction(d, { type: 'transfer', amount: '8 197,26', toCurrency: 'USD', toAmount: '100,00', date: '2026-12-02', accountId: 'rub', toAccountId: 'usd', comment: 'Купил доллары' }, { now: 13, id: 'ru' });
+  assert.equal(ru.ok, true);
+  assert.equal(ru.tx.amount, 819726);
+  assert.equal(ru.tx.toAmount, 10000);
+  assert.equal(ru.tx.toCurrency, 'USD');
+  assert.equal('currency' in ru.tx, false);
+  d = ru.data;
+  // USD → RUB: списание в USD, зачисление в рублях (toAmount), amount — рублёвый эквивалент списания
+  const ur = F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '100,00', rate: USD_C, toAmount: '8 000,00', date: '2026-12-03', accountId: 'usd', toAccountId: 'rub' }, { now: 14, id: 'ur' });
+  assert.equal(ur.ok, true);
+  assert.equal(ur.tx.currency, 'USD');
+  assert.equal(ur.tx.fxAmount, 10000);
+  assert.equal(ur.tx.rate, USD_C);
+  assert.equal(ur.tx.amount, 819726);
+  assert.equal(ur.tx.toAmount, 800000);
+  assert.equal('toCurrency' in ur.tx, false);
+  d = ur.data;
+  // USD → EUR
+  const ue = F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '100,00', rate: USD_C, toCurrency: 'EUR', toAmount: '90,00', date: '2026-12-04', accountId: 'usd', toAccountId: 'eur' }, { now: 15, id: 'ue' });
+  assert.equal(ue.ok, true);
+  assert.equal(ue.tx.toCurrency, 'EUR');
+  assert.equal(ue.tx.toAmount, 9000);
+  d = ue.data;
+
+  // остатки: USD 1000 − 25 − 5 + 100 − 100 − 100 = 870; USD2 30; EUR 500 + 90 = 590; RUB 100000 − 8197,26 + 8000 = 99802,74
+  const bal = F.accountBalances(d, { USD: USD_C, EUR: EUR_C });
+  const items = Object.fromEntries(bal.items.map((a) => [a.id, a]));
+  assert.equal(items.usd.balance, 87000);
+  assert.equal(items.usd2.balance, 3000);
+  assert.equal(items.eur.balance, 59000);
+  assert.equal(items.rub.balance, 9980274);
+  assert.equal(items.rub.balanceRub, 9980274);
+  assert.equal(items.eur.balanceRub, Math.round(59000 * EUR_C / 1e8));
+  assert.equal(items.usd.balanceRub, Math.round(87000 * USD_C / 1e8));
+  assert.equal(bal.total, 9980274 + Math.round(59000 * EUR_C / 1e8) +
+    Math.round(87000 * USD_C / 1e8) + Math.round(3000 * USD_C / 1e8));
+
+  // правка: комментарий сохраняет валюту и поля получателя
+  let e = F.editTransaction(d, 'ue', { comment: 'Обмен' }, { now: 20 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.toCurrency, 'EUR');
+  assert.equal(e.tx.toAmount, 9000);
+  assert.equal(e.tx.currency, 'USD');
+  assert.equal(e.tx.fxAmount, 10000);
+  // правка суммы получателя
+  e = F.editTransaction(e.data, 'ue', { toAmount: '95,50' }, { now: 21 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.toAmount, 9550);
+  // меняем получателя на рублёвый счёт
+  e = F.editTransaction(e.data, 'ue', { toAccountId: 'rub', toCurrency: '', toAmount: '9 000,00' }, { now: 22 });
+  assert.equal(e.ok, true);
+  assert.equal(e.tx.toAccountId, 'rub');
+  assert.equal('toCurrency' in e.tx, false);
+  assert.equal(e.tx.toAmount, 900000);
+  // обратно на EUR
+  const e2 = F.editTransaction(e.data, 'ue', { toAccountId: 'eur', toCurrency: 'EUR', toAmount: '90' }, { now: 23 });
+  assert.equal(e2.ok, true);
+  assert.equal(e2.tx.toCurrency, 'EUR');
+  assert.equal(e2.tx.toAmount, 9000);
+  // правка суммы списания в валюте
+  const e3 = F.editTransaction(e2.data, 'ue', { fxAmount: '50,00' }, { now: 24 });
+  assert.equal(e3.ok, true);
+  assert.equal(e3.tx.fxAmount, 5000);
+  assert.equal(e3.tx.amount, F.convertFx(5000, USD_C));
+  // перенос получателя на другой счёт той же валюты сохраняет валюту и сумму зачисления
+  const e4 = F.editTransaction(e3.data, 'ue', { toAccountId: 'eur2' }, { now: 24.5 });
+  assert.equal(e4.ok, true);
+  assert.equal(e4.tx.toAccountId, 'eur2');
+  assert.equal(e4.tx.toCurrency, 'EUR');
+  assert.equal(e4.tx.toAmount, 9000);
+  // нельзя указать получателя в валюте другого счёта
+  assert.equal(F.editTransaction(e2.data, 'ue', { toCurrency: 'GBP' }, { now: 25 }).error, 'accountCurrency');
+  // RUB→RUB перевод: поля получателя очищаются
+  const rr = F.editTransaction(d, 'ru', { toAccountId: 'default', toCurrency: '', toAmount: '', amount: '100' }, { now: 26 });
+  assert.equal(rr.ok, true);
+  assert.equal(rr.tx.amount, 10000);
+  assert.equal('toAmount' in rr.tx, false);
+  assert.equal('toCurrency' in rr.tx, false);
+
+  // хранилище: валидные кросс-переводы сохраняются, битые отбрасываются
+  const storedTr = F.normalizeData({ version: 1, transactions: [
+    { id: 'uu', type: 'transfer', amount: 1, category: '', date: '2026-12-01', comment: '', createdAt: 1, accountId: 'usd', toAccountId: 'usd2', currency: 'USD', fxAmount: 2500, rate: USD_C },
+    { id: 'ue', type: 'transfer', amount: 1, category: '', date: '2026-12-01', comment: '', createdAt: 2, accountId: 'usd', toAccountId: 'eur', currency: 'USD', fxAmount: 1000, rate: USD_C, toCurrency: 'EUR', toAmount: 900 },
+    { id: 'ur', type: 'transfer', amount: 819726, category: '', date: '2026-12-01', comment: '', createdAt: 3, accountId: 'usd', toAccountId: 'rub', currency: 'USD', fxAmount: 10000, rate: USD_C },
+    { id: 'ru', type: 'transfer', amount: 819726, category: '', date: '2026-12-01', comment: '', createdAt: 4, accountId: 'rub', toAccountId: 'usd', toCurrency: 'USD', toAmount: 10000 },
+    { id: 'noFx', type: 'transfer', amount: 1000, category: '', date: '2026-12-01', comment: '', createdAt: 5, accountId: 'usd', toAccountId: 'rub' },
+    { id: 'wrongFx', type: 'transfer', amount: 1000, category: '', date: '2026-12-01', comment: '', createdAt: 6, accountId: 'usd', toAccountId: 'rub', currency: 'EUR', fxAmount: 1000, rate: EUR_C, toAmount: 1000 },
+    { id: 'noTo', type: 'transfer', amount: 1000, category: '', date: '2026-12-01', comment: '', createdAt: 7, accountId: 'usd', toAccountId: 'eur', currency: 'USD', fxAmount: 1000, rate: USD_C, toCurrency: 'EUR' },
+    { id: 'wrongTo', type: 'transfer', amount: 1000, category: '', date: '2026-12-01', comment: '', createdAt: 8, accountId: 'usd', toAccountId: 'eur', currency: 'USD', fxAmount: 1000, rate: USD_C, toCurrency: 'GBP', toAmount: 900 },
+    { id: 'ruBad', type: 'transfer', amount: 1000, category: '', date: '2026-12-01', comment: '', createdAt: 9, accountId: 'rub', toAccountId: 'usd', toCurrency: 'USD' },
+    { id: 'rubToEur', type: 'transfer', amount: 5000, category: '', date: '2026-12-01', comment: '', createdAt: 10, accountId: 'rub', toAccountId: 'eur', currency: 'USD', fxAmount: 100, rate: USD_C, toCurrency: 'EUR', toAmount: 900 },
+    { id: 'rubClean', type: 'transfer', amount: 5000, category: '', date: '2026-12-01', comment: '', createdAt: 11, accountId: 'rub', toAccountId: 'rub2', currency: 'USD', fxAmount: 100, rate: USD_C }
+  ], accounts: [
+    { id: 'usd', name: 'Доллары', kind: 'card', currency: 'USD', createdAt: 1 },
+    { id: 'usd2', name: 'Доллары 2', kind: 'card', currency: 'USD', createdAt: 2 },
+    { id: 'eur', name: 'Евро', kind: 'card', currency: 'EUR', createdAt: 3 },
+    { id: 'rub', name: 'Рубли', kind: 'card', createdAt: 4 },
+    { id: 'rub2', name: 'Рубли 2', kind: 'card', createdAt: 5 }
+  ] });
+  assert.deepEqual(storedTr.transactions.map((t) => t.id), ['uu', 'ue', 'ur', 'ru', 'rubToEur', 'rubClean']);
+  const tById = Object.fromEntries(storedTr.transactions.map((t) => [t.id, t]));
+  assert.equal(tById.uu.amount, F.convertFx(2500, USD_C));
+  assert.equal(tById.ue.toAmount, 900);
+  assert.equal(tById.ue.toCurrency, 'EUR');
+  assert.equal(tById.ur.toAmount, 819726);
+  assert.equal('toCurrency' in tById.ur, false);
+  assert.equal(tById.ru.toAmount, 10000);
+  assert.equal(tById.ru.toCurrency, 'USD');
+  assert.equal(tById.ur.amount, F.convertFx(10000, USD_C));
+  assert.equal(tById.rubToEur.amount, 5000);
+  assert.equal(tById.rubToEur.toCurrency, 'EUR');
+  assert.equal(tById.rubToEur.toAmount, 900);
+  assert.equal('currency' in tById.rubToEur, false);
+  assert.equal(tById.rubClean.amount, 5000);
+  for (const k of ['currency', 'fxAmount', 'rate', 'toAmount', 'toCurrency']) assert.equal(k in tById.rubClean, false);
+
+  // JSON-бэкап: кросс-валютные переводы туда и обратно без потерь
+  let j = F.emptyData();
+  j = F.addAccount(j, { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 1, id: 'usd' }).data;
+  j = F.addAccount(j, { name: 'Евро', kind: 'card', initial: '50', currency: 'EUR' }, { now: 2, id: 'eur' }).data;
+  j = F.addAccount(j, { name: 'Рубли', kind: 'card', initial: '1000' }, { now: 3, id: 'rub' }).data;
+  j = F.addTransaction(j, { type: 'transfer', currency: 'USD', fxAmount: '25,00', rate: USD_C, toCurrency: 'EUR', toAmount: '22,00', date: '2026-12-01', comment: 'Обмен', accountId: 'usd', toAccountId: 'eur' }, { now: 4, id: 'x1' }).data;
+  j = F.addTransaction(j, { type: 'transfer', amount: '8000', toCurrency: 'USD', toAmount: '100,00', date: '2026-12-02', accountId: 'rub', toAccountId: 'usd' }, { now: 5, id: 'x2' }).data;
+  const je = F.exportData(j, 100);
+  const jt1 = je.transactions.find((t) => t.id === 'x1');
+  assert.equal(jt1.currency, 'USD');
+  assert.equal(jt1.fxAmount, 2500);
+  assert.equal(jt1.rate, USD_C);
+  assert.equal(jt1.toAmount, 2200);
+  assert.equal(jt1.toCurrency, 'EUR');
+  const jt2 = je.transactions.find((t) => t.id === 'x2');
+  assert.equal(jt2.toAmount, 10000);
+  assert.equal(jt2.toCurrency, 'USD');
+  const ji = F.importData(JSON.stringify(je));
+  assert.equal(ji.ok, true);
+  assert.deepEqual(ji.data, F.normalizeData(j));
+});
+
+test('0.7.4: CSV и импорт — валютные счета и кросс-валютные переводы без потерь', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Рубли', kind: 'card', initial: '0' }, { now: 1, id: 'rub' }).data;
+  d = F.addAccount(d, { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 2, id: 'usd' }).data;
+  d = F.addAccount(d, { name: 'Доллары 2', kind: 'card', initial: '0', currency: 'USD' }, { now: 3, id: 'usd2' }).data;
+  d = F.addAccount(d, { name: 'Евро', kind: 'card', initial: '50', currency: 'EUR' }, { now: 4, id: 'eur' }).data;
+  d = F.addTransaction(d, { type: 'expense', category: 'Продукты', date: '2026-12-01', accountId: 'usd', currency: 'USD', fxAmount: '10,00', rate: USD_C }, { now: 10, id: 'e1' }).data;
+  d = F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '25,00', rate: USD_C, toCurrency: 'EUR', toAmount: '22,00', date: '2026-12-02', comment: 'Обмен; выгодный', accountId: 'usd', toAccountId: 'eur' }, { now: 11, id: 'tr1' }).data;
+  d = F.addTransaction(d, { type: 'transfer', amount: '8197,26', toCurrency: 'USD', toAmount: '100,00', date: '2026-12-03', comment: 'Купил', accountId: 'rub', toAccountId: 'usd2' }, { now: 12, id: 'tr2' }).data;
+  d = F.addTransaction(d, { type: 'transfer', currency: 'USD', fxAmount: '100,00', rate: USD_C, toAmount: '8000,00', date: '2026-12-04', accountId: 'usd', toAccountId: 'rub' }, { now: 13, id: 'tr3' }).data;
+  const csv = F.toCsv(d);
+  const lines = csv.split('\r\n');
+  assert.equal(lines[0], 'Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю');
+  assert.equal(lines[1], '2026-12-01;Расход;Продукты;;-819,73;;Доллары;;;USD;-10,00;81,9726;;');
+  assert.equal(lines[2], '2026-12-02;Перевод;;;2049,32;"Обмен; выгодный";Доллары;Евро;;USD;25,00;81,9726;EUR;22,00');
+  assert.equal(lines[3], '2026-12-03;Перевод;;;8197,26;Купил;Рубли;Доллары 2;;;;;USD;100,00');
+  assert.equal(lines[4], '2026-12-04;Перевод;;;8197,26;;Доллары;Рубли;;USD;100,00;81,9726;;8000,00');
+  const parsed = F.parseCsvTransactions(csv);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.transactions.length, 4);
+  const pExp = parsed.transactions[0];
+  assert.equal(pExp.currency, 'USD');
+  assert.equal(pExp.fxAmount, 1000);
+  assert.equal(pExp.accountName, 'Доллары');
+  const pTr1 = parsed.transactions[1];
+  assert.equal(pTr1.type, 'transfer');
+  assert.equal(pTr1.accountName, 'Доллары');
+  assert.equal(pTr1.toAccountName, 'Евро');
+  assert.equal(pTr1.currency, 'USD');
+  assert.equal(pTr1.fxAmount, 2500);
+  assert.equal(pTr1.rate, USD_C);
+  assert.equal(pTr1.toCurrency, 'EUR');
+  assert.equal(pTr1.toAmount, 2200);
+  const pTr2 = parsed.transactions[2];
+  assert.equal('currency' in pTr2, false);
+  assert.equal(pTr2.toCurrency, 'USD');
+  assert.equal(pTr2.toAmount, 10000);
+  const pTr3 = parsed.transactions[3];
+  assert.equal(pTr3.currency, 'USD');
+  assert.equal('toCurrency' in pTr3, false);
+  assert.equal(pTr3.toAmount, 800000);
+
+  // импорт в профиль с теми же (другими id) счетами восстанавливает всё
+  let target = F.addAccount(F.emptyData(), { name: 'Рубли', kind: 'card' }, { now: 1, id: 'r2' }).data;
+  target = F.addAccount(target, { name: 'Доллары', kind: 'card', currency: 'USD' }, { now: 2, id: 'u2' }).data;
+  target = F.addAccount(target, { name: 'Доллары 2', kind: 'card', currency: 'USD' }, { now: 3, id: 'u3' }).data;
+  target = F.addAccount(target, { name: 'Евро', kind: 'card', currency: 'EUR' }, { now: 4, id: 'e2' }).data;
+  const imp = F.importCsvTransactions(target, parsed.transactions, { now: 20 });
+  assert.equal(imp.added, 4);
+  assert.equal(imp.skipped, 0);
+  const itr1 = imp.data.transactions.find((t) => t.comment === 'Обмен; выгодный');
+  assert.equal(itr1.accountId, 'u2');
+  assert.equal(itr1.toAccountId, 'e2');
+  assert.equal(itr1.currency, 'USD');
+  assert.equal(itr1.fxAmount, 2500);
+  assert.equal(itr1.toCurrency, 'EUR');
+  assert.equal(itr1.toAmount, 2200);
+  assert.equal(itr1.amount, F.convertFx(2500, USD_C));
+  const itr2 = imp.data.transactions.find((t) => t.comment === 'Купил');
+  assert.equal(itr2.accountId, 'r2');
+  assert.equal(itr2.toAccountId, 'u3');
+  assert.equal(itr2.amount, 819726);
+  assert.equal(itr2.toAmount, 10000);
+  assert.equal(itr2.toCurrency, 'USD');
+  const itr3 = imp.data.transactions.find((t) => t.date === '2026-12-04');
+  assert.equal(itr3.toAmount, 800000);
+  assert.equal('toCurrency' in itr3, false);
+  // повторный импорт — дубли
+  const again = F.importCsvTransactions(imp.data, parsed.transactions, { now: 30 });
+  assert.equal(again.added, 0);
+  assert.equal(again.duplicates, 4);
+  // импорт в рублёвые счета: валютная операция расхода допустима как раньше,
+  // кросс-валютные переводы (с валютой/суммой получателя) и валютный перевод с USD-счёта — пропускаются
+  let rubOnly = F.addAccount(F.emptyData(), { name: 'Рубли', kind: 'card' }, { now: 1, id: 'r' }).data;
+  rubOnly = F.addAccount(rubOnly, { name: 'Доллары', kind: 'card' }, { now: 2, id: 'u' }).data;
+  rubOnly = F.addAccount(rubOnly, { name: 'Доллары 2', kind: 'card' }, { now: 3, id: 'u2' }).data;
+  rubOnly = F.addAccount(rubOnly, { name: 'Евро', kind: 'card' }, { now: 4, id: 'e' }).data;
+  const impRub = F.importCsvTransactions(rubOnly, parsed.transactions, { now: 40 });
+  assert.equal(impRub.added, 1);
+  assert.equal(impRub.skipped, 3);
+
+  // старый CSV без новых колонок — рубли, как раньше
+  const oldCsv = F.parseCsvTransactions('Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс\n28.12.2026;Перевод;;;1000,00;Снять;Основной;Доллары;;;;;\n');
+  assert.equal(oldCsv.ok, true);
+  assert.equal(oldCsv.transactions[0].type, 'transfer');
+  assert.equal(oldCsv.transactions[0].amount, 100000);
+  assert.equal('currency' in oldCsv.transactions[0], false);
+  assert.equal('toAmount' in oldCsv.transactions[0], false);
+  assert.equal('toCurrency' in oldCsv.transactions[0], false);
+  // битые новые колонки — строка пропускается
+  const badTo = F.parseCsvTransactions('Дата;Тип;Сумма;Счёт;Счёт получателя;Валюта получателя;Сумма получателю\n28.12.2026;Перевод;1000;Рубли;Доллары;USD;abc\n');
+  assert.deepEqual(badTo, { ok: false, error: 'empty', skipped: 1 });
+  const badCur = F.parseCsvTransactions('Дата;Тип;Сумма;Счёт;Счёт получателя;Валюта получателя;Сумма получателю\n28.12.2026;Перевод;1000;Рубли;Доллары;XYZ;100\n');
+  assert.deepEqual(badCur, { ok: false, error: 'empty', skipped: 1 });
+  // отрицательная сумма зачисления — невалидная строка, а не положительная сумма
+  const negTo = F.parseCsvTransactions('Дата;Тип;Сумма;Счёт;Счёт получателя;Валюта получателя;Сумма получателю\n28.12.2026;Перевод;1000;Рубли;Доллары;USD;-100,00\n');
+  assert.deepEqual(negTo, { ok: false, error: 'empty', skipped: 1 });
+});
+
+test('0.7.4: регулярные платежи и шаблоны — только рублёвые счета', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Доллары', kind: 'card', initial: '100', currency: 'USD' }, { now: 1, id: 'usd' }).data;
+  d = F.addAccount(d, { name: 'Рубли', kind: 'card', initial: '1000' }, { now: 2, id: 'rub' }).data;
+  assert.equal(F.addRecurring(d, { type: 'expense', amount: '10', category: 'Связь', day: 5, accountId: 'usd' }, { now: 3, today: '2026-12-01' }).error, 'accountCurrency');
+  assert.equal(F.addRecurring(d, { type: 'income', amount: '10', category: 'Зарплата', day: 5, accountId: 'usd' }, { now: 3, today: '2026-12-01' }).error, 'accountCurrency');
+  const r = F.addRecurring(d, { type: 'expense', amount: '100', category: 'Связь', day: 5, accountId: 'rub' }, { now: 4, today: '2026-12-01', id: 'rec1' });
+  assert.equal(r.ok, true);
+  const rmove = F.editRecurring(r.data, 'rec1', { accountId: 'usd' }, { now: 5 });
+  assert.equal(rmove.ok, false);
+  assert.equal(rmove.error, 'accountCurrency');
+  // «Основной» сделали валютным — регулярный на него тоже нельзя
+  const defUsd = F.editAccount(F.emptyData(), 'default', { currency: 'USD' }, { now: 1 }).data;
+  assert.equal(F.addRecurring(defUsd, { type: 'expense', amount: '100', category: 'Связь', day: 5 }, { now: 2, today: '2026-12-01' }).error, 'accountCurrency');
+  // шаблоны
+  assert.equal(F.addTemplate(d, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'usd' }, { now: 6 }).error, 'accountCurrency');
+  assert.equal(F.addTemplate(d, { type: 'income', amount: '100', category: 'Зарплата', accountId: 'usd' }, { now: 6 }).error, 'accountCurrency');
+  const tpl = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'rub' }, { now: 7, id: 'tpl1' });
+  assert.equal(tpl.ok, true);
+  // в битом файле регулярный/шаблон на валютном счёте отбрасываются
+  const broken = F.normalizeData({ version: 1, transactions: [], accounts: [
+    { id: 'usd', name: 'Доллары', kind: 'card', currency: 'USD', createdAt: 1 },
+    { id: 'rub', name: 'Рубли', kind: 'card', createdAt: 2 }
+  ], recurring: [
+    { id: 'bad', type: 'expense', amount: 100, category: 'Связь', comment: '', day: 5, active: true, startDate: '2026-12-05', nextDate: '2026-12-05', createdAt: 1, accountId: 'usd' },
+    { id: 'good', type: 'expense', amount: 100, category: 'Связь', comment: '', day: 5, active: true, startDate: '2026-12-05', nextDate: '2026-12-05', createdAt: 2, accountId: 'rub' }
+  ], templates: [
+    { id: 'tbad', type: 'expense', amount: 100, category: 'Продукты', comment: '', createdAt: 1, accountId: 'usd' },
+    { id: 'tgood', type: 'expense', amount: 100, category: 'Продукты', comment: '', createdAt: 2, accountId: 'rub' }
+  ] });
+  assert.deepEqual(broken.recurring.map((x) => x.id), ['good']);
+  assert.deepEqual(broken.templates.map((x) => x.id), ['tgood']);
+});
+
+// ============================ 0.7.4: smoke валютных счетов ============================
+
+test('smoke 0.7.4: валютные счета — разметка, обработчики, стили, документация и версии', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  const app = read('app.js');
+  const css = read('styles.css');
+  for (const id of [
+    'accountCurrencySelect', 'accountCurrencyHint', 'accountInitialLabel',
+    'toAmountBlock', 'toAmountInput', 'toAmountLabel', 'toAmountCur', 'toAmountHint',
+    'currencyLockNote'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  assert.ok(html.includes('Валюта счёта'), 'подпись «Валюта счёта»');
+  assert.ok(html.includes('Сумма зачисления'), 'подпись «Сумма зачисления»');
+  for (const needle of [
+    'function accountCurrencyById', 'function currencyUnit', 'function fillAccountCurrencySelect',
+    'function updateAccountCurrencyUi', 'function activeFormCurrency', 'function renderTransferDest',
+    'function suggestTransferToAmount', 'function convertRubToFx', 'M.accountInUse',
+    'M.accountBalances(state.data, getRates())', 'M.freeMoney(state.data, M.todayStr(), state.view, getRates())',
+    "accountCurrencySelect').addEventListener", "toAmountInput').addEventListener",
+    "rubOnly: true", "currencyInUse", "accountCurrency", "toCurrency", "'toAmount'",
+    "if (!targetAccount)", "нужен активный рублёвый счёт", "else if (!rateInput.value.trim())",
+    "sel.disabled = isTransfer || accCur !== M.BASE_CURRENCY;",
+    "list = list.filter(function (a) { return (a.currency || M.BASE_CURRENCY) === M.BASE_CURRENCY; });",
+    "if (accountCurrencyById(state.formAccount) !== M.BASE_CURRENCY) $('txSaveTplBtn').hidden = true;",
+    "const conv = (fx !== null && pr.ok) ? M.convertFx(fx, pr.rate) : null;",
+    "$('amountInput').value = (conv !== null && conv > 0) ? formatAmountForInput(conv) : '';",
+    "$('txSplitBlock').hidden = state.formType !== 'expense' || accountCurrencyById(state.formAccount) !== M.BASE_CURRENCY;",
+    "const ariaAmount = t.currency ? M.formatForeign(t.fxAmount, t.currency) : M.formatKopecks(t.amount);"
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  for (const cls of ['.accounts-total.is-incomplete', '#toAmountBlock']) {
+    assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
+  }
+  assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
+  assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
+  const readme = read('README.md');
+  assert.ok(readme.includes('Валютные счета (0.7.4)'), 'README: раздел валютных счетов');
+  assert.ok(readme.includes('Валюта получателя'), 'README: колонки получателя в CSV');
+  assert.ok(readme.includes('Сумма получателю'), 'README: сумма получателю в CSV');
+  const dev = read('DEVELOPMENT.md');
+  assert.ok(dev.includes('## Версия 0.7.4 (patch; валютные счета)'), 'DEVELOPMENT: раздел 0.7.4');
+  assert.ok(dev.includes('195/195'), 'DEVELOPMENT: счётчик тестов');
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере 0.7.4');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных 0.7.4');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.5');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.5'), 'версия в README');
+});
+
+// ============================ 0.7.5: уведомления банка и авто-курс ============================
+
+test('0.7.5: parseBankNotification — «потратил/трата» распознаются как расход', () => {
+  const ts = new Date(2026, 11, 29, 12, 0, 0).getTime();
+  const parse = (text) => F.parseBankNotification({ title: 'Банк', text: text, ts: ts }, { now: ts });
+  for (const text of ['Вы потратили 549 ₽', 'Трата 549 ₽', 'Потрачено 549 ₽ в кафе', 'Траты 549 ₽']) {
+    const r = parse(text);
+    assert.equal(r.ok, true, text);
+    assert.equal(r.item.type, 'expense', text);
+    assert.equal(r.item.amountKopecks, 54900, text);
+  }
+});
+
+test('smoke 0.7.5: уведомления банка — активные уведомления, диагностика, настройки приложения; авто-курс по умолчанию', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const html = read('index.html');
+  const app = read('app.js');
+  const css = read('styles.css');
+  assert.ok(html.includes('id="bankNotesAppSettingsBtn"'), 'нет кнопки «Настройки приложения»');
+  for (const needle of [
+    'function androidBankInfo', 'function bankNotesEmptyText',
+    "bankNotesAppSettingsBtn').addEventListener", 'openAppSettings',
+    "getItem(RATES_AUTO_KEY) !== '0'",
+    'Служба уведомлений ещё не подключилась', 'Разрешить ограниченные настройки'
+  ]) {
+    assert.ok(app.includes(needle), 'в app.js нет ' + needle);
+  }
+  assert.ok(!app.includes("getItem(RATES_AUTO_KEY) === '1'"), 'старый дефолт авто-курса');
+  assert.ok(html.includes('Служба уведомлений ещё не подключилась') || app.includes('Служба уведомлений ещё не подключилась'), 'подсказка диагностики');
+  assert.ok(indexText(html).includes('признаками операции и суммой в рублях'), 'текст о приватности');
+  const main = read('android/src/ru/pigibabay/fintech/MainActivity.java');
+  for (const needle of ['bankNotificationsInfo', 'openAppSettings', 'ACTION_APPLICATION_DETAILS_SETTINGS', 'connectedAt', 'saved']) {
+    assert.ok(main.includes(needle), 'в MainActivity.java нет ' + needle);
+  }
+  const svc = read('android/src/ru/pigibabay/fintech/BankNotificationService.java');
+  for (const needle of [
+    'onListenerConnected', 'onListenerDisconnected', 'getActiveNotifications()', 'requestRebind',
+    'EXTRA_TEXT_LINES', 'EXTRA_SUB_TEXT', 'KEY_CONNECTED_AT', 'KEY_LAST_POST_AT', 'KEY_LAST_SAVE_AT',
+    'KEY_SEEN', 'KEY_MATCHED', 'KEY_SAVED', 'потрат', 'трат', 'получен', 'пришл'
+  ]) {
+    assert.ok(svc.includes(needle), 'в BankNotificationService.java нет ' + needle);
+  }
+  const model = read('model.js');
+  assert.ok(model.includes('потрат[а-яё]*|потрач[а-яё]*|трат[а-яё]*'), 'в model.js нет слов «потратил/потрачено/трата»');
+  const readme = read('README.md');
+  assert.ok(readme.includes('Разрешить ограниченные настройки'), 'README: ограниченные настройки');
+  assert.ok(readme.includes('уже висят в шторке'), 'README: активные уведомления');
+  assert.ok(readme.includes('включено по умолчанию'), 'README: авто-курс по умолчанию');
+  const dev = read('DEVELOPMENT.md');
+  assert.ok(dev.includes('## Версия 0.7.5 (patch; уведомления банка и авто-курс)'), 'DEVELOPMENT: раздел 0.7.5');
+  assert.ok(dev.includes('197/197'), 'DEVELOPMENT: счётчик тестов 0.7.5');
+  assert.ok(dev.includes("отсутствие ключа\n  означает «включено»") || dev.includes('отсутствие ключа'), 'DEVELOPMENT: дефолт авто-курса');
+  assert.ok(html.includes('FinTech 0.7.5'), 'версия в футере 0.7.5');
+  assert.ok(html.includes('Версия 0.7.5'), 'версия в диалоге данных 0.7.5');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.5');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.5';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.5'), 'версия в README');
+  assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
+  assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
+});
+
+function indexText(html) {
+  return String(html).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+}

@@ -1,0 +1,4674 @@
+/* FinTech — чистая модель учёта личных финансов (без DOM, сети и хранилища).
+ *
+ * Подключается в index.html как классический скрипт (window.FinModel)
+ * и импортируется тестами в Node (module.exports).
+ *
+ * Деньги хранятся целыми копейками (никаких плавающих рублей).
+ * Даты — строками 'YYYY-MM-DD' по локальному календарю пользователя.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.FinModel = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const DATA_VERSION = 1;
+  const APP_ID = 'fintech';
+  const STORAGE_KEY = 'fintech.data.v1';
+  const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
+  const PROFILES_KEY = 'fintech.profiles.v1';
+  const PROFILE_KEY_PREFIX = 'fintech.data.p.';
+  const MAX_PROFILES = 20;
+  const MAX_PROFILE_NAME_LEN = 40;
+  const LEGACY_PROFILE_NAME = 'Основной';
+
+  const MAX_AMOUNT_KOPECKS = 1000000000000; // 10 млрд ₽
+  const MAX_CATEGORY_LEN = 60;
+  const MAX_CATEGORIES = 40; // категорий одного типа (доходы/расходы)
+  const MAX_COMMENT_LEN = 200;
+  const MAX_GOAL_TITLE_LEN = 60;
+
+  // Счета и переводы (0.5.0)
+  const DEFAULT_ACCOUNT_ID = 'default';
+  const DEFAULT_ACCOUNT_NAME = 'Основной';
+  const MAX_ACCOUNTS = 20;
+  const MAX_ACCOUNT_NAME_LEN = 40;
+  const ACCOUNT_KINDS = [
+    { key: 'cash', label: 'Наличные', icon: 'wallet' },
+    { key: 'card', label: 'Карта', icon: 'card' },
+    { key: 'savings', label: 'Накопления', icon: 'target' },
+    { key: 'other', label: 'Другое', icon: 'briefcase' }
+  ];
+  const MAX_PLANS = 50; // пунктов плана на профиль
+
+  // Детализация трат (0.7.0)
+  const MAX_TAGS = 8;
+  const MAX_TAG_LEN = 30;
+  const MAX_SUBCATEGORY_LEN = 40;
+  const MAX_SUBCATEGORIES_PER_CAT = 30;
+  const MAX_CATEGORY_STYLES = 100; // стилей на тип (доходы/расходы)
+  const MAX_TEMPLATES = 30;
+  const MAX_SPLITS = 10; // частей в разделённой операции расхода (0.7.2)
+  // Только иконки, реально объявленные в index.html (symbol id="i-…").
+  const CATEGORY_ICONS = [
+    'tag', 'wallet', 'briefcase', 'gift', 'percent', 'rotate', 'circle',
+    'bag', 'car', 'home', 'utensils', 'phone', 'heart', 'plane', 'party',
+    'book', 'cart', 'dots', 'target', 'card', 'repeat', 'refresh', 'user',
+    'file', 'trending'
+  ];
+
+  // Словари с ключами-категориями (стили, подкатегории): имена вроде «__proto__»
+  // и «constructor» не должны менять прототип или теряться — читаем и пишем
+  // только собственные свойства.
+  function hasOwnProp(obj, key) {
+    return !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function setOwnProp(obj, key, value) {
+    Object.defineProperty(obj, key, { value: value, enumerable: true, configurable: true, writable: true });
+    return value;
+  }
+
+  const CATEGORY_SETS = {
+    income: [
+      { key: 'Зарплата', icon: 'wallet' },
+      { key: 'Фриланс', icon: 'briefcase' },
+      { key: 'Подарки', icon: 'gift' },
+      { key: 'Проценты', icon: 'percent' },
+      { key: 'Возврат', icon: 'rotate' },
+      { key: 'Другое', icon: 'circle' }
+    ],
+    expense: [
+      { key: 'Продукты', icon: 'bag' },
+      { key: 'Транспорт', icon: 'car' },
+      { key: 'Жильё', icon: 'home' },
+      { key: 'Кафе и рестораны', icon: 'utensils' },
+      { key: 'Связь', icon: 'phone' },
+      { key: 'Здоровье', icon: 'heart' },
+      { key: 'Путешествия', icon: 'plane' },
+      { key: 'Развлечения', icon: 'party' },
+      { key: 'Обучение', icon: 'book' },
+      { key: 'Покупки', icon: 'cart' },
+      { key: 'Подарки', icon: 'gift' },
+      { key: 'Другое', icon: 'dots' }
+    ]
+  };
+
+  // ============================ Валюты и курсы (0.7.1) ============================
+  const BASE_CURRENCY = 'RUB';
+  const RATES_KEY = 'fintech.rates.v1';
+  const RATE_SCALE = 100000000; // курс × 1e8 (8 знаков после запятой)
+  const MAX_RATE = 100000 * RATE_SCALE; // до 100 000 ед. базовой валюты за 1 единицу
+
+  // Валюты, по которым ЦБ РФ публикует курс (XML_daily): RUB — база;
+  // XDR (СДР МВФ) — расчётная единица, а не валюта счёта, поэтому её нет.
+  const CBR_CURRENCIES = [
+    { code: 'RUB', name: 'Российский рубль' },
+    { code: 'AUD', name: 'Австралийский доллар' },
+    { code: 'AZN', name: 'Азербайджанский манат' },
+    { code: 'AMD', name: 'Армянский драм' },
+    { code: 'AED', name: 'Дирхам ОАЭ' },
+    { code: 'BDT', name: 'Бангладешская така' },
+    { code: 'BHD', name: 'Бахрейнский динар' },
+    { code: 'BYN', name: 'Белорусский рубль' },
+    { code: 'BOB', name: 'Боливиано' },
+    { code: 'BRL', name: 'Бразильский реал' },
+    { code: 'GBP', name: 'Фунт стерлингов' },
+    { code: 'HUF', name: 'Венгерский форинт' },
+    { code: 'VND', name: 'Вьетнамский донг' },
+    { code: 'HKD', name: 'Гонконгский доллар' },
+    { code: 'GEL', name: 'Грузинский лари' },
+    { code: 'DKK', name: 'Датская крона' },
+    { code: 'DZD', name: 'Алжирский динар' },
+    { code: 'USD', name: 'Доллар США' },
+    { code: 'EUR', name: 'Евро' },
+    { code: 'EGP', name: 'Египетский фунт' },
+    { code: 'INR', name: 'Индийская рупия' },
+    { code: 'IDR', name: 'Индонезийская рупия' },
+    { code: 'IRR', name: 'Иранский риал' },
+    { code: 'KZT', name: 'Казахстанский тенге' },
+    { code: 'CAD', name: 'Канадский доллар' },
+    { code: 'QAR', name: 'Катарский риал' },
+    { code: 'KGS', name: 'Киргизский сом' },
+    { code: 'CNY', name: 'Китайский юань' },
+    { code: 'CUP', name: 'Кубинское песо' },
+    { code: 'MDL', name: 'Молдавский лей' },
+    { code: 'MNT', name: 'Монгольский тугрик' },
+    { code: 'NGN', name: 'Нигерийская найра' },
+    { code: 'NZD', name: 'Новозеландский доллар' },
+    { code: 'NOK', name: 'Норвежская крона' },
+    { code: 'OMR', name: 'Оманский риал' },
+    { code: 'PLN', name: 'Польский злотый' },
+    { code: 'SAR', name: 'Саудовский риял' },
+    { code: 'RON', name: 'Румынский лей' },
+    { code: 'SGD', name: 'Сингапурский доллар' },
+    { code: 'TJS', name: 'Таджикский сомони' },
+    { code: 'THB', name: 'Таиландский бат' },
+    { code: 'TRY', name: 'Турецкая лира' },
+    { code: 'TMT', name: 'Туркменский манат' },
+    { code: 'UZS', name: 'Узбекский сум' },
+    { code: 'UAH', name: 'Украинская гривна' },
+    { code: 'CZK', name: 'Чешская крона' },
+    { code: 'SEK', name: 'Шведская крона' },
+    { code: 'CHF', name: 'Швейцарский франк' },
+    { code: 'ETB', name: 'Эфиопский быр' },
+    { code: 'RSD', name: 'Сербский динар' },
+    { code: 'ZAR', name: 'Южноафриканский рэнд' },
+    { code: 'KRW', name: 'Южнокорейская вона' },
+    { code: 'JPY', name: 'Японская иена' },
+    { code: 'MMK', name: 'Мьянманский кьят' }
+  ];
+
+  function isKnownCurrency(code) {
+    return typeof code === 'string' && CBR_CURRENCIES.some(function (c) { return c.code === code; });
+  }
+
+  /** Код валюты из ввода: '' — базовая (RUB), null — неизвестная валюта или не строка. */
+  function normalizeCurrencyCode(raw) {
+    if (raw === undefined || raw === null) return '';
+    if (typeof raw !== 'string') return null;
+    const c = raw.trim().toUpperCase();
+    if (!c || c === BASE_CURRENCY) return '';
+    return isKnownCurrency(c) ? c : null;
+  }
+
+  function currencyName(code) {
+    const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
+    const found = CBR_CURRENCIES.find(function (x) { return x.code === c; });
+    return found ? found.name : c;
+  }
+
+  /** Пересчёт копеек валюты в копейки базовой валюты (округление до копейки, BigInt). */
+  function convertFx(amountKopecks, rate) {
+    if (!Number.isSafeInteger(amountKopecks) || amountKopecks < 0) return null;
+    if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return null;
+    const scale = BigInt(RATE_SCALE);
+    const q = (BigInt(amountKopecks) * BigInt(rate) + scale / BigInt(2)) / scale;
+    if (q > BigInt(MAX_AMOUNT_KOPECKS)) return null;
+    return Number(q);
+  }
+
+  /** Курс из строки («81,9726») или числа (ед. базовой валюты за 1 единицу) → целое × RATE_SCALE. */
+  function parseRateInput(input) {
+    let s;
+    if (typeof input === 'number') {
+      if (!Number.isFinite(input) || input <= 0) return { ok: false, error: 'rate' };
+      s = String(input);
+      if (/e/i.test(s)) {
+        const scaled = Math.round(input * RATE_SCALE);
+        if (!Number.isSafeInteger(scaled) || scaled <= 0 || scaled > MAX_RATE) return { ok: false, error: 'rate' };
+        return { ok: true, rate: scaled };
+      }
+    } else if (typeof input === 'string') {
+      s = input.trim().replace(/[\u00A0\u202F\s]/g, '');
+    } else {
+      return { ok: false, error: 'rate' };
+    }
+    s = s.replace(',', '.');
+    const m = /^(\d+)(?:\.(\d{1,8}))?$/.exec(s);
+    if (!m) return { ok: false, error: 'rate' };
+    const intPart = Number(m[1]);
+    const frac = (m[2] || '').padEnd(8, '0');
+    const rate = intPart * RATE_SCALE + Number(frac);
+    if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return { ok: false, error: 'rate' };
+    return { ok: true, rate: rate };
+  }
+
+  /** Курс ×RATE_SCALE → строка «81,9726» (без лишних нулей, до 8 знаков). */
+  function formatRate(rate) {
+    if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return '';
+    const intPart = Math.floor(rate / RATE_SCALE);
+    const frac = String(rate % RATE_SCALE).padStart(8, '0').replace(/0+$/, '');
+    return frac ? String(intPart) + ',' + frac : String(intPart);
+  }
+
+  /** Сумма в валюте: для базовой — как formatKopecks, иначе «100,00 USD». */
+  function formatForeign(kopecks, code) {
+    const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
+    if (!c || c === BASE_CURRENCY) return formatKopecks(kopecks);
+    return formatKopecks(kopecks).replace(' ₽', ' ' + c);
+  }
+
+  /**
+   * Разбор ответа ЦБ РФ `XML_daily.asp` (строка уже декодирована из windows-1251):
+   * `{ok:true, date:'YYYY-MM-DD'|'', rates:{USD: 8197260000, …}, count}` | `{ok:false, error}`.
+   * Курс — за 1 единицу валюты (Nominal учитывается), ×RATE_SCALE.
+   */
+  function parseCbrRates(xml) {
+    if (typeof xml !== 'string' || !xml.trim()) return { ok: false, error: 'empty' };
+    if (xml.indexOf('<ValCurs') === -1) return { ok: false, error: 'format' };
+    const dm = /<ValCurs\b[^>]*\bDate="(\d{2})\.(\d{2})\.(\d{4})"/.exec(xml);
+    const date = dm ? dm[3] + '-' + dm[2] + '-' + dm[1] : '';
+    const rates = {};
+    let count = 0;
+    const re = /<Valute\b[^>]*>([\s\S]*?)<\/Valute>/g;
+    let m;
+    while ((m = re.exec(xml))) {
+      const body = m[1];
+      const cc = /<CharCode>\s*([A-Za-z]{3})\s*<\/CharCode>/.exec(body);
+      const nom = /<Nominal>\s*(\d+)\s*<\/Nominal>/.exec(body);
+      const val = /<Value>\s*([0-9\s\u00A0]+(?:[.,][0-9]+)?)\s*<\/Value>/.exec(body);
+      if (!cc || !nom || !val) continue;
+      const code = cc[1].toUpperCase();
+      if (code === BASE_CURRENCY) continue;
+      const nominal = Number(nom[1]);
+      if (!Number.isSafeInteger(nominal) || nominal <= 0) continue;
+      const raw = val[1].replace(/[\s\u00A0]/g, '').replace(',', '.');
+      if (!/^\d+(\.\d+)?$/.test(raw)) continue;
+      const perUnit = Number(raw) / nominal;
+      if (!Number.isFinite(perUnit) || perUnit <= 0) continue;
+      const rate = Math.round(perUnit * RATE_SCALE);
+      if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) continue;
+      if (hasOwnProp(rates, code)) continue;
+      setOwnProp(rates, code, rate);
+      count += 1;
+    }
+    if (!count) return { ok: false, error: 'format' };
+    return { ok: true, date: isValidDateStr(date) ? date : '', rates: rates, count: count };
+  }
+
+  /** Нормализует объект курсов (хранилище/импорт); пустой/битый → null. */
+  function normalizeRates(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (raw.base !== undefined && raw.base !== BASE_CURRENCY) return null;
+    const src = raw.rates;
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return null;
+    const rates = {};
+    let count = 0;
+    Object.keys(src).forEach(function (k) {
+      const c = typeof k === 'string' ? k.trim().toUpperCase() : '';
+      if (!c || c === BASE_CURRENCY || !isKnownCurrency(c)) return;
+      const v = src[k];
+      if (!Number.isSafeInteger(v) || v <= 0 || v > MAX_RATE) return;
+      if (hasOwnProp(rates, c)) return;
+      setOwnProp(rates, c, v);
+      count += 1;
+    });
+    if (!count) return null;
+    return {
+      version: 1,
+      base: BASE_CURRENCY,
+      source: raw.source === 'cbr' ? 'cbr' : 'manual',
+      date: typeof raw.date === 'string' && isValidDateStr(raw.date) ? raw.date : '',
+      fetchedAt: Number.isSafeInteger(raw.fetchedAt) && raw.fetchedAt > 0 ? raw.fetchedAt : 0,
+      rates: rates
+    };
+  }
+
+  /** Курсы из разобранного ответа ЦБ → нормализованный объект для сохранения. */
+  function applyCbrRates(parsed, opts) {
+    opts = opts || {};
+    if (!parsed || parsed.ok !== true || !parsed.rates || typeof parsed.rates !== 'object') return { ok: false, error: 'format' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const out = normalizeRates({
+      version: 1, base: BASE_CURRENCY, source: 'cbr',
+      date: typeof parsed.date === 'string' ? parsed.date : '',
+      fetchedAt: now, rates: parsed.rates
+    });
+    if (!out) return { ok: false, error: 'empty' };
+    return { ok: true, rates: out };
+  }
+
+  /** Ручной ввод курса валюты (добавляет/заменяет одну валюту, остальные сохраняет). */
+  function setManualRate(current, code, value, opts) {
+    opts = opts || {};
+    const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
+    if (!c || c === BASE_CURRENCY || !isKnownCurrency(c)) return { ok: false, error: 'currency' };
+    const pr = parseRateInput(value);
+    if (!pr.ok) return { ok: false, error: 'rate' };
+    const base = normalizeRates(current);
+    const rates = {};
+    if (base) Object.keys(base.rates).forEach(function (k) { setOwnProp(rates, k, base.rates[k]); });
+    setOwnProp(rates, c, pr.rate);
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const out = normalizeRates({
+      version: 1, base: BASE_CURRENCY, source: 'manual', date: todayStr(now),
+      fetchedAt: now, rates: rates
+    });
+    if (!out) return { ok: false, error: 'rate' };
+    return { ok: true, rates: out, code: c, rate: pr.rate };
+  }
+
+  function loadRates(storage) {
+    if (!storage || typeof storage.getItem !== 'function') return null;
+    let raw = null;
+    try { raw = storage.getItem(RATES_KEY); } catch (e) { raw = null; }
+    if (!raw) return null;
+    try { return normalizeRates(JSON.parse(raw)); } catch (e) { return null; }
+  }
+
+  function saveRates(storage, raw) {
+    if (!storage || typeof storage.setItem !== 'function') return false;
+    const norm = normalizeRates(raw);
+    if (!norm) return false;
+    try { storage.setItem(RATES_KEY, JSON.stringify(norm)); return true; } catch (e) { return false; }
+  }
+
+  const MONTHS_NOM = [
+    'январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
+    'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'
+  ];
+  const MONTHS_GEN = [
+    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
+  ];
+  const MONTHS_SHORT = [
+    'янв', 'фев', 'мар', 'апр', 'май', 'июн',
+    'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'
+  ];
+  const WEEKDAY_SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  const PERIOD_MODES = ['day', 'week', 'month', 'year'];
+
+  // ============================ Деньги ============================
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  /**
+   * Разбирает сумму в рублях (строку или число) в целые копейки.
+   * Возвращает null, если это не положительная сумма с точностью до копейки.
+   * Примеры: '1 234,56' → 123456, '99.5' → 9950, 0 → null.
+   */
+  function parseAmountToKopecks(input) {
+    if (typeof input === 'number') {
+      if (!Number.isFinite(input)) return null;
+      input = String(input);
+    }
+    if (typeof input !== 'string') return null;
+    const s = input.trim().replace(/[\u00A0\u202F]/g, ' ');
+    if (!s) return null;
+    const m = /^(\d{1,3}(?: \d{3})+|\d+)(?:[.,](\d{1,2}))?$/.exec(s);
+    if (!m) return null;
+    const digits = m[1].replace(/ /g, '');
+    const frac = (m[2] || '').padEnd(2, '0');
+    const kopecks = Number(digits) * 100 + Number(frac);
+    if (!Number.isSafeInteger(kopecks) || kopecks <= 0 || kopecks > MAX_AMOUNT_KOPECKS) return null;
+    return kopecks;
+  }
+
+  /**
+   * Форматирует целые копейки в строку вида «1 234,56 ₽» (или «-100,50 ₽»).
+   */
+  function formatKopecks(kopecks) {
+    if (typeof kopecks !== 'number' || !Number.isFinite(kopecks)) kopecks = 0;
+    const v = Math.round(kopecks);
+    const neg = v < 0;
+    const abs = Math.abs(v);
+    const rub = Math.floor(abs / 100);
+    const kop = pad2(abs % 100);
+    const grouped = String(rub).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return (neg ? '-' : '') + grouped + ',' + kop + ' ₽';
+  }
+
+  // ============================ Даты и периоды ============================
+
+  const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+  /** Разбирает 'YYYY-MM-DD' в локальный Date (полдень) или возвращает null. */
+  function parseDateStr(s) {
+    if (typeof s !== 'string') return null;
+    const m = DATE_RE.exec(s);
+    if (!m) return null;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (mo < 1 || mo > 12 || d < 1) return null;
+    const date = new Date(y, mo - 1, d, 12, 0, 0, 0);
+    if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d) return null;
+    return date;
+  }
+
+  function isValidDateStr(s) {
+    return parseDateStr(s) !== null;
+  }
+
+  function toDateStr(date) {
+    return date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+  }
+
+  /** Сегодняшняя локальная дата 'YYYY-MM-DD'. */
+  function todayStr(now) {
+    let d = now === undefined ? new Date() : (now instanceof Date ? now : new Date(now));
+    if (isNaN(d.getTime())) d = new Date();
+    return toDateStr(d);
+  }
+
+  /** Число дней в месяце (month: 1–12). */
+  function daysInMonth(year, month) {
+    return new Date(year, month, 0).getDate();
+  }
+
+  function addDaysStr(anchor, n) {
+    const d = parseDateStr(anchor);
+    if (!d) return anchor;
+    d.setDate(d.getDate() + n);
+    return toDateStr(d);
+  }
+
+  /**
+   * Описание периода для вида { mode: 'day'|'week'|'month'|'year', anchor: 'YYYY-MM-DD' }.
+   * monthStart (2..28) — «месяц начинается с N-го числа» (по умолчанию 1).
+   * Возвращает { mode, anchor, start, end, days, label, hint } или null.
+   * Неделя — с понедельника по воскресенье.
+   */
+  function getPeriod(view, monthStart) {
+    if (!view || typeof view !== 'object') return null;
+    const mode = view.mode;
+    const anchor = view.anchor;
+    const base = parseDateStr(anchor);
+    if (!base || PERIOD_MODES.indexOf(mode) === -1) return null;
+    const y = base.getFullYear();
+    const m = base.getMonth() + 1;
+    const d = base.getDate();
+    const mstart = normalizeMonthStart(monthStart);
+    let start, end, label, hint;
+
+    if (mode === 'day') {
+      start = anchor;
+      end = anchor;
+      label = 'Статистика за ' + d + ' ' + MONTHS_GEN[m - 1] + ' ' + y;
+      hint = 'за день';
+    } else if (mode === 'week') {
+      const dow = (base.getDay() + 6) % 7; // Пн = 0 … Вс = 6
+      const mon = new Date(y, m - 1, d - dow, 12, 0, 0, 0);
+      const sun = new Date(y, m - 1, d - dow + 6, 12, 0, 0, 0);
+      start = toDateStr(mon);
+      end = toDateStr(sun);
+      const sy = mon.getFullYear(), sm = mon.getMonth() + 1, sd = mon.getDate();
+      const ey = sun.getFullYear(), em = sun.getMonth() + 1, ed = sun.getDate();
+      if (sy === ey && sm === em) {
+        label = 'Статистика за ' + sd + '–' + ed + ' ' + MONTHS_GEN[sm - 1] + ' ' + sy;
+      } else if (sy === ey) {
+        label = 'Статистика за ' + sd + ' ' + MONTHS_GEN[sm - 1] + ' — ' + ed + ' ' + MONTHS_GEN[em - 1] + ' ' + ey;
+      } else {
+        label = 'Статистика за ' + sd + ' ' + MONTHS_GEN[sm - 1] + ' ' + sy + ' — ' + ed + ' ' + MONTHS_GEN[em - 1] + ' ' + ey;
+      }
+      hint = 'за неделю (пн–вс)';
+    } else if (mode === 'month') {
+      if (mstart === 1) {
+        const last = daysInMonth(y, m);
+        start = y + '-' + pad2(m) + '-01';
+        end = y + '-' + pad2(m) + '-' + pad2(last);
+        label = 'Статистика за ' + MONTHS_NOM[m - 1] + ' ' + y;
+        hint = 'за месяц';
+      } else {
+        let sy = y, sm = m;
+        if (d < mstart) { sm -= 1; if (sm < 1) { sm = 12; sy -= 1; } }
+        const startD = new Date(sy, sm - 1, mstart, 12, 0, 0, 0);
+        const endD = new Date(sy, sm, mstart - 1, 12, 0, 0, 0);
+        start = toDateStr(startD);
+        end = toDateStr(endD);
+        const ey = endD.getFullYear(), em = endD.getMonth() + 1, ed = endD.getDate();
+        label = 'Статистика за ' + mstart + ' ' + MONTHS_GEN[sm - 1] + ' ' + sy + ' — ' + ed + ' ' + MONTHS_GEN[em - 1] + ' ' + ey;
+        hint = 'месяц с ' + mstart + '-го числа';
+      }
+    } else {
+      start = y + '-01-01';
+      end = y + '-12-31';
+      label = 'Статистика за ' + y + ' год';
+      hint = 'за год';
+    }
+
+    const ms = parseDateStr(end).getTime() - parseDateStr(start).getTime();
+    const days = Math.round(ms / 86400000) + 1;
+    return { mode, anchor, start, end, days, label, hint };
+  }
+
+  /** Сдвигает якорь периода на шаг вперёд (dir > 0) или назад (dir < 0). */
+  function shiftAnchor(view, dir, monthStart) {
+    if (!view || typeof view !== 'object') return view && view.anchor;
+    const base = parseDateStr(view.anchor);
+    if (!base || PERIOD_MODES.indexOf(view.mode) === -1) return view.anchor;
+    const step = dir < 0 ? -1 : 1;
+    const y = base.getFullYear();
+    const m = base.getMonth() + 1;
+    const d = base.getDate();
+    const ms = normalizeMonthStart(monthStart);
+
+    if (view.mode === 'day') return addDaysStr(view.anchor, step);
+    if (view.mode === 'week') return addDaysStr(view.anchor, step * 7);
+    if (view.mode === 'month') {
+      if (ms === 1) {
+        let ny = y;
+        let nm = m + step;
+        if (nm > 12) { nm = 1; ny += 1; } else if (nm < 1) { nm = 12; ny -= 1; }
+        const nd = Math.min(d, daysInMonth(ny, nm));
+        return ny + '-' + pad2(nm) + '-' + pad2(nd);
+      }
+      const p = getPeriod(view, ms);
+      const sd = parseDateStr(p.start);
+      const target = new Date(sd.getFullYear(), sd.getMonth() + step, 1, 12, 0, 0, 0);
+      return target.getFullYear() + '-' + pad2(target.getMonth() + 1) + '-' + pad2(ms);
+    }
+    const ny = y + step;
+    const nd = Math.min(d, daysInMonth(ny, m));
+    return ny + '-' + pad2(m) + '-' + pad2(nd);
+  }
+
+  /** Можно ли перейти вперёд: только если текущий период полностью в прошлом. */
+  function canGoForward(view, today, monthStart) {
+    const p = getPeriod(view, monthStart);
+    if (!p) return false;
+    const t = isValidDateStr(today) ? today : todayStr();
+    return p.end < t;
+  }
+
+  // ============================ Транзакции ============================
+
+  let idSeq = 0;
+
+  function generateId(now) {
+    idSeq += 1;
+    const base = now === undefined ? Date.now() : now;
+    return 'tx-' + Number(base).toString(36) + '-' + idSeq.toString(36) + '-' +
+      Math.floor(Math.random() * 0x100000).toString(36);
+  }
+
+  function emptyData() {
+    return { version: DATA_VERSION, transactions: [], recurring: [] };
+  }
+
+  /**
+   * Собирает канонический объект данных, перенося необязательные разделы
+   * (budgets, goals, categories, accounts, plans, settings, а с 0.7.0 —
+   * subcategories, categoryStyles, templates через `more`). Пустые/стандартные
+   * разделы не добавляются — форма данных без них остаётся прежней
+   * (обратная совместимость).
+   */
+  function composeData(txs, recurring, budgets, goals, categories, accounts, plans, settings, more) {
+    const out = { version: DATA_VERSION, transactions: txs, recurring: recurring };
+    if (Array.isArray(budgets) && budgets.length) out.budgets = budgets;
+    if (Array.isArray(goals) && goals.length) out.goals = goals;
+    if (categories && typeof categories === 'object') {
+      out.categories = {
+        expense: Array.isArray(categories.expense) ? categories.expense.slice() : [],
+        income: Array.isArray(categories.income) ? categories.income.slice() : []
+      };
+    }
+    const acc = normalizeAccounts(accounts);
+    if (acc) out.accounts = acc;
+    const pl = normalizePlanList(plans);
+    if (pl.length) out.plans = pl;
+    const st = normalizeSettings(settings);
+    if (st) out.settings = st;
+    if (more && typeof more === 'object') {
+      const sub = normalizeSubcategories(more.subcategories);
+      if (sub) out.subcategories = sub;
+      const styles = normalizeCategoryStyles(more.categoryStyles);
+      if (styles) out.categoryStyles = styles;
+      const tpls = normalizeTemplateList(more.templates, acc);
+      if (tpls.length) out.templates = tpls;
+    }
+    return out;
+  }
+
+  /** Необязательные разделы 0.7.0 из нормализованных данных (для мутаторов). */
+  function extrasOf(base) {
+    return {
+      subcategories: base ? base.subcategories : null,
+      categoryStyles: base ? base.categoryStyles : null,
+      templates: base ? base.templates : null
+    };
+  }
+
+  /**
+   * Пересобирает данные, сохраняя необязательные разделы 0.7.0; в `patch`
+   * можно заменить любой из них (undefined — оставить как в base).
+   */
+  function withExtras(base, patch) {
+    const more = extrasOf(base);
+    if (patch && typeof patch === 'object') {
+      if (patch.subcategories !== undefined) more.subcategories = patch.subcategories;
+      if (patch.categoryStyles !== undefined) more.categoryStyles = patch.categoryStyles;
+      if (patch.templates !== undefined) more.templates = patch.templates;
+    }
+    return composeData(base.transactions, base.recurring, base.budgets, base.goals,
+      base.categories, base.accounts, base.plans, base.settings, more);
+  }
+
+  // ---------- 0.7.0: теги (общие помощники) ----------
+
+  /** Строка тега: trim, без ведущих «#», внутренние пробелы схлопнуты. */
+  function cleanTagText(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/^#+/, '').trim().replace(/\s+/g, ' ');
+  }
+
+  /**
+   * Строгий разбор тегов из формы: массив или строка через запятую.
+   * Ошибка 'tags' — если тег длиннее MAX_TAG_LEN или тегов больше MAX_TAGS.
+   */
+  function parseTagsInput(input) {
+    let parts;
+    if (input === undefined || input === null) parts = [];
+    else if (typeof input === 'string') parts = input.split(',');
+    else if (Array.isArray(input)) parts = input;
+    else return { ok: false, error: 'tags' };
+    const out = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < parts.length; i++) {
+      const raw = parts[i];
+      if (typeof raw !== 'string') continue;
+      const tag = cleanTagText(raw);
+      if (!tag) continue;
+      if (tag.length > MAX_TAG_LEN) return { ok: false, error: 'tags' };
+      const k = tag.toLowerCase();
+      if (seen[k]) continue;
+      seen[k] = true;
+      out.push(tag);
+      if (out.length > MAX_TAGS) return { ok: false, error: 'tags' };
+    }
+    return { ok: true, tags: out };
+  }
+
+  /** Терпимая чистка тегов из хранилища/импорта: лишнее отбрасывается молча. */
+  function normalizeStoredTags(input) {
+    let parts;
+    if (typeof input === 'string') parts = input.split(',');
+    else if (Array.isArray(input)) parts = input;
+    else return [];
+    const out = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < parts.length && out.length < MAX_TAGS; i++) {
+      const tag = cleanTagText(parts[i]).slice(0, MAX_TAG_LEN).trim();
+      if (!tag) continue;
+      const k = tag.toLowerCase();
+      if (seen[k]) continue;
+      seen[k] = true;
+      out.push(tag);
+    }
+    return out;
+  }
+
+  // ---------- 0.7.2: split-операции (одна трата на несколько категорий) ----------
+
+  /** Часть разделённой операции: { category, subcategory?, amount (копейки > 0) }. */
+  function normalizeSplitPart(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category || category.length > MAX_CATEGORY_LEN) return null;
+    const subcategory = typeof raw.subcategory === 'string' ? raw.subcategory.trim().replace(/\s+/g, ' ') : '';
+    if (subcategory.length > MAX_SUBCATEGORY_LEN) return null;
+    let amount;
+    if (raw.amountKopecks !== undefined) {
+      if (!Number.isSafeInteger(raw.amountKopecks) || raw.amountKopecks <= 0 || raw.amountKopecks > MAX_AMOUNT_KOPECKS) return null;
+      amount = raw.amountKopecks;
+    } else {
+      amount = parseAmountToKopecks(raw.amount);
+      if (amount === null) return null;
+    }
+    const part = { category: category, amount: amount };
+    if (subcategory) part.subcategory = subcategory;
+    return part;
+  }
+
+  /** Строгий разбор частей разделения (buildTransaction/editTransaction): 2..MAX_SPLITS. */
+  function parseSplitsInput(input) {
+    if (!Array.isArray(input)) return { ok: false, error: 'splits' };
+    if (input.length < 2 || input.length > MAX_SPLITS) return { ok: false, error: 'splits' };
+    const out = [];
+    let total = 0;
+    for (let i = 0; i < input.length; i++) {
+      const part = normalizeSplitPart(input[i]);
+      if (!part) return { ok: false, error: 'splits' };
+      total += part.amount;
+      if (!Number.isSafeInteger(total) || total > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'splitAmount' };
+      out.push(part);
+    }
+    return { ok: true, splits: out, total: total };
+  }
+
+  /** Терпимый разбор сохранённых частей (amount уже в копейках, как в данных). */
+  function parseStoredSplits(list) {
+    if (!Array.isArray(list) || list.length < 2 || list.length > MAX_SPLITS) return null;
+    const out = [];
+    let total = 0;
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      if (!raw || typeof raw !== 'object') return null;
+      const category = typeof raw.category === 'string' ? raw.category.trim() : '';
+      if (!category || category.length > MAX_CATEGORY_LEN) return null;
+      const subcategory = typeof raw.subcategory === 'string' ? raw.subcategory.trim().replace(/\s+/g, ' ') : '';
+      if (subcategory.length > MAX_SUBCATEGORY_LEN) return null;
+      const amount = raw.amountKopecks !== undefined ? raw.amountKopecks : raw.amount;
+      if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_AMOUNT_KOPECKS) return null;
+      total += amount;
+      if (!Number.isSafeInteger(total) || total > MAX_AMOUNT_KOPECKS) return null;
+      const part = { category: category, amount: amount };
+      if (subcategory) part.subcategory = subcategory;
+      out.push(part);
+    }
+    return { splits: out, total: total };
+  }
+
+  /** Части из сохранённой операции → вход для buildTransaction (amountKopecks). */
+  function storedSplitsToInput(list) {
+    return list.map(function (p) {
+      const o = { category: p.category, amountKopecks: p.amount };
+      if (p.subcategory) o.subcategory = p.subcategory;
+      return o;
+    });
+  }
+
+  /** Части операции для разбивок по категориям: у split-операции — её части, иначе она сама. */
+  function txCategoryParts(t) {
+    if (t && Array.isArray(t.splits) && t.splits.length) return t.splits;
+    return [t || { category: '', subcategory: '', amount: 0 }];
+  }
+
+  /**
+   * Проверяет и собирает новую транзакцию.
+   * input: { type ('income'|'expense'|'transfer'), amount (рубли строкой/числом) |
+   *          amountKopecks, category (для дохода/расхода), date, comment?,
+   *          accountId?, toAccountId? (для перевода) }
+   * opts: { now, id, createdAt }
+   * Возвращает { ok: true, tx } или { ok: false, error: 'type'|'amount'|'category'|'date'|'comment'|'account'|'toAccount' }.
+   */
+  function buildTransaction(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const type = input.type;
+    if (type !== 'income' && type !== 'expense' && type !== 'transfer') return { ok: false, error: 'type' };
+
+    // Валюта операции/списания перевода: '' — рубли (0.7.4: у перевода — валюта счёта-источника).
+    let currency = '';
+    let fxAmount = 0;
+    let rate = 0;
+    const cur = normalizeCurrencyCode(input.currency);
+    if (cur === null) return { ok: false, error: 'currency' };
+    currency = cur;
+
+    // Split-операции (0.7.2): только расход в рублях; у перевода splits игнорируется.
+    let splitsInput = null;
+    if (type !== 'transfer') {
+      const rawSplits = input.splits;
+      const hasSplits = rawSplits !== undefined && rawSplits !== null && rawSplits !== '' &&
+        !(Array.isArray(rawSplits) && rawSplits.length === 0);
+      if (hasSplits) {
+        if (type !== 'expense' || currency) return { ok: false, error: 'splits' };
+        splitsInput = rawSplits;
+      }
+    }
+
+    let amount;
+    let splits = null;
+    if (splitsInput !== null) {
+      const ps = parseSplitsInput(splitsInput);
+      if (!ps.ok) return { ok: false, error: ps.error };
+      splits = ps.splits;
+      const amountGiven = input.amountKopecks !== undefined ||
+        (input.amount !== undefined && input.amount !== null && input.amount !== '');
+      if (amountGiven) {
+        let given;
+        if (input.amountKopecks !== undefined) {
+          if (!Number.isSafeInteger(input.amountKopecks) || input.amountKopecks <= 0 || input.amountKopecks > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+          given = input.amountKopecks;
+        } else {
+          given = parseAmountToKopecks(input.amount);
+          if (given === null) return { ok: false, error: 'amount' };
+        }
+        if (given !== ps.total) return { ok: false, error: 'splitAmount' };
+      }
+      amount = ps.total;
+    } else if (currency) {
+      // Сумма в валюте (fxAmount) и курс к рублю; сумма в рублях считается из них.
+      if (input.fxAmountKopecks !== undefined) {
+        const k = input.fxAmountKopecks;
+        if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'fxAmount' };
+        fxAmount = k;
+      } else {
+        fxAmount = parseAmountToKopecks(input.fxAmount);
+        if (fxAmount === null) return { ok: false, error: 'fxAmount' };
+      }
+      rate = input.rate;
+      if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return { ok: false, error: 'rate' };
+      const conv = convertFx(fxAmount, rate);
+      if (conv === null) return { ok: false, error: 'amount' };
+      if (conv <= 0) return { ok: false, error: 'fxAmount' };
+      amount = conv;
+    } else if (input.amountKopecks !== undefined) {
+      const k = input.amountKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      amount = k;
+    } else {
+      amount = parseAmountToKopecks(input.amount);
+      if (amount === null) return { ok: false, error: 'amount' };
+    }
+
+    const date = typeof input.date === 'string' ? input.date.trim() : '';
+    if (!isValidDateStr(date)) return { ok: false, error: 'date' };
+
+    let accountId = '';
+    if (input.accountId !== undefined && input.accountId !== null) {
+      const s = typeof input.accountId === 'string' ? input.accountId.trim() : '';
+      if (s && !validAccountId(s)) return { ok: false, error: 'account' };
+      if (s && s !== DEFAULT_ACCOUNT_ID) accountId = s;
+    }
+
+    const comment = typeof input.comment === 'string' ? input.comment.trim() : '';
+    if (comment.length > MAX_COMMENT_LEN) return { ok: false, error: 'comment' };
+
+    // У перевода теги не хранятся — невалидные теги у перевода просто игнорируются.
+    let tags = [];
+    if (type !== 'transfer') {
+      const parsedTags = parseTagsInput(input.tags);
+      if (!parsedTags.ok) return { ok: false, error: 'tags' };
+      tags = parsedTags.tags;
+    }
+
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = opts.id !== undefined && String(opts.id).trim() ? String(opts.id).trim() : generateId(now);
+
+    if (type === 'transfer') {
+      const to = typeof input.toAccountId === 'string' ? input.toAccountId.trim() : '';
+      if (!validAccountId(to)) return { ok: false, error: 'toAccount' };
+      const from = accountId || DEFAULT_ACCOUNT_ID;
+      if (to === from) return { ok: false, error: 'toAccount' };
+
+      // 0.7.4: зачисление на счёт получателя — своя валюта/сумма при кросс-валютном переводе.
+      const toCur = normalizeCurrencyCode(input.toCurrency);
+      if (toCur === null) return { ok: false, error: 'toCurrency' };
+      let toAmount = 0;
+      let hasToAmount = false;
+      if (input.toAmountKopecks !== undefined) {
+        const k = input.toAmountKopecks;
+        if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'toAmount' };
+        toAmount = k;
+        hasToAmount = true;
+      } else if (input.toAmount !== undefined && input.toAmount !== null && input.toAmount !== '') {
+        const k = parseAmountToKopecks(input.toAmount);
+        if (k === null) return { ok: false, error: 'toAmount' };
+        toAmount = k;
+        hasToAmount = true;
+      }
+      if (toCur && toCur !== currency && !hasToAmount) return { ok: false, error: 'toAmount' };
+
+      const tx = { id, type: 'transfer', amount, category: '', date, comment, createdAt };
+      if (accountId) tx.accountId = accountId;
+      tx.toAccountId = to;
+      if (currency) {
+        tx.currency = currency;
+        tx.fxAmount = fxAmount;
+        tx.rate = rate;
+      }
+      if (toCur && toCur !== currency) {
+        tx.toCurrency = toCur;
+        tx.toAmount = toAmount;
+      } else if (hasToAmount && currency && !toCur) {
+        // Иностранный источник → рублёвый получатель (счёт получателя уточняет validateTxAccounts).
+        tx.toAmount = toAmount;
+      }
+      return { ok: true, tx: tx };
+    }
+
+    let category;
+    let subcategory;
+    if (splits) {
+      // У split-операции категория — первая часть, родительской подкатегории нет.
+      category = splits[0].category;
+      subcategory = '';
+    } else {
+      category = typeof input.category === 'string' ? input.category.trim() : '';
+      if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
+      subcategory = typeof input.subcategory === 'string' ? input.subcategory.trim().replace(/\s+/g, ' ') : '';
+      if (subcategory.length > MAX_SUBCATEGORY_LEN) return { ok: false, error: 'subcategory' };
+    }
+
+    const tx = { id, type, amount, category, date, comment, createdAt };
+    if (subcategory) tx.subcategory = subcategory;
+    if (tags.length) tx.tags = tags;
+    if (splits) tx.splits = splits;
+    if (currency) {
+      tx.currency = currency;
+      tx.fxAmount = fxAmount;
+      tx.rate = rate;
+    }
+    if (accountId) tx.accountId = accountId;
+    return { ok: true, tx: tx };
+  }
+
+  /** Валидная валютная тройка из хранилища/импорта (не RUB); иначе null. */
+  function parseStoredFx(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (raw.currency === undefined || raw.currency === null) return null;
+    const c = normalizeCurrencyCode(raw.currency);
+    if (!c) return null;
+    const fx = raw.fxAmount;
+    const rt = raw.rate;
+    if (!Number.isSafeInteger(fx) || fx <= 0 || fx > MAX_AMOUNT_KOPECKS) return null;
+    if (!Number.isSafeInteger(rt) || rt <= 0 || rt > MAX_RATE) return null;
+    const conv = convertFx(fx, rt);
+    if (conv === null || conv <= 0) return null;
+    return { currency: c, fxAmount: fx, rate: rt, amount: conv };
+  }
+
+  function normalizeStoredTx(raw, legacy, idx, accounts) {
+    if (!raw || typeof raw !== 'object') return null;
+    const type = raw.type;
+    if (type !== 'income' && type !== 'expense' && type !== 'transfer') return null;
+    if (legacy && type === 'transfer') return null;
+
+    let amount = 0;
+    let amountValid = false;
+    if (legacy) {
+      const n = Number(raw.amount);
+      if (!Number.isFinite(n)) return null;
+      amount = Math.round(n * 100);
+      if (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_AMOUNT_KOPECKS) return null;
+      amountValid = true;
+    } else {
+      amount = raw.amount;
+      amountValid = Number.isSafeInteger(amount) && amount > 0 && amount <= MAX_AMOUNT_KOPECKS;
+      // У расхода сумму можно восстановить из валидной валютной тройки или
+      // валидных частей разделения (проверяются ниже); иначе — брак.
+      if (!amountValid && type !== 'expense') return null;
+    }
+
+    let createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt
+      : (Number.isFinite(raw.ts) ? raw.ts : null);
+
+    let date = typeof raw.date === 'string' ? raw.date.trim() : '';
+    if (!isValidDateStr(date)) {
+      // Дату из времени создания выводим только для старого формата (там был ts,
+      // а поле date могло отсутствовать). В новом формате битая дата — брак.
+      if (!legacy || createdAt === null) return null;
+      const basis = new Date(createdAt);
+      if (isNaN(basis.getTime())) return null;
+      date = toDateStr(basis);
+    }
+    if (createdAt === null) createdAt = parseDateStr(date).getTime();
+
+    let comment = typeof raw.comment === 'string' ? raw.comment.trim() : '';
+    comment = comment.slice(0, MAX_COMMENT_LEN);
+
+    let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
+    if (!id) id = (legacy ? 'legacy-' : 'tx-') + idx;
+
+    let accountId = (typeof raw.accountId === 'string') ? raw.accountId.trim() : '';
+    if (accountId === DEFAULT_ACCOUNT_ID) accountId = '';
+    if (accountId && (legacy || !accountExists(accounts, accountId))) accountId = '';
+
+    if (type === 'transfer') {
+      const to = (typeof raw.toAccountId === 'string') ? raw.toAccountId.trim() : '';
+      if (!to || !accountExists(accounts, to)) return null;
+      const from = accountId || DEFAULT_ACCOUNT_ID;
+      if (to === from) return null;
+      const fromCur = accountCurrencyFromList(accounts, from);
+      const toCur = accountCurrencyFromList(accounts, to);
+      // 0.7.4: валюта списания — валюта счёта-источника (у рублёвого тройка не хранится).
+      let fx = null;
+      if (fromCur !== BASE_CURRENCY) {
+        fx = parseStoredFx(raw);
+        if (!fx || fx.currency !== fromCur) return null;
+      }
+      const txAmount = fx ? fx.amount : raw.amount;
+      let toAmount = 0;
+      let toCurrency = '';
+      if (fromCur !== toCur) {
+        if (toCur === BASE_CURRENCY) {
+          // Иностранный источник → рубли: зачисление в рублях (если не задано — равно рублёвому эквиваленту).
+          const ta = raw.toAmount;
+          toAmount = (Number.isSafeInteger(ta) && ta > 0 && ta <= MAX_AMOUNT_KOPECKS) ? ta : txAmount;
+        } else {
+          const tc = normalizeCurrencyCode(raw.toCurrency);
+          const ta = raw.toAmount;
+          if (tc !== toCur) return null;
+          if (!Number.isSafeInteger(ta) || ta <= 0 || ta > MAX_AMOUNT_KOPECKS) return null;
+          toCurrency = toCur;
+          toAmount = ta;
+        }
+      }
+      const tx = { id, type: 'transfer', amount: txAmount, category: '', date, comment, createdAt };
+      if (accountId) tx.accountId = accountId;
+      tx.toAccountId = to;
+      if (fx) {
+        tx.currency = fx.currency;
+        tx.fxAmount = fx.fxAmount;
+        tx.rate = fx.rate;
+      }
+      if (toAmount) {
+        if (toCurrency) tx.toCurrency = toCurrency;
+        tx.toAmount = toAmount;
+      }
+      return tx;
+    }
+
+    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category) category = 'Другое';
+    category = category.slice(0, MAX_CATEGORY_LEN);
+
+    let subcategory = typeof raw.subcategory === 'string' ? raw.subcategory.trim().replace(/\s+/g, ' ') : '';
+    subcategory = subcategory.slice(0, MAX_SUBCATEGORY_LEN).trim();
+    const tags = normalizeStoredTags(raw.tags);
+
+    // Валюта операции: принимаем только полную валидную тройку currency/fxAmount/rate,
+    // сумму в рублях пересчитываем из неё; битое молча отбрасываем (amount остаётся).
+    let currency = '';
+    let fxAmount = 0;
+    let rate = 0;
+    if (!legacy && raw.currency !== undefined && raw.currency !== null) {
+      const c = normalizeCurrencyCode(raw.currency);
+      const fx = raw.fxAmount;
+      const rt = raw.rate;
+      if (c && Number.isSafeInteger(fx) && fx > 0 && fx <= MAX_AMOUNT_KOPECKS &&
+          Number.isSafeInteger(rt) && rt > 0 && rt <= MAX_RATE) {
+        const conv = convertFx(fx, rt);
+        if (conv !== null && conv > 0) {
+          currency = c;
+          fxAmount = fx;
+          rate = rt;
+          amount = conv;
+          amountValid = true;
+        }
+      }
+    }
+
+    // 0.7.4: операция на валютном счёте должна быть в валюте этого счёта.
+    const storedAccCur = accountCurrencyFromList(accounts, accountId || DEFAULT_ACCOUNT_ID);
+    if (storedAccCur !== BASE_CURRENCY && (!currency || currency !== storedAccCur)) return null;
+
+    // Split-операции (0.7.2): валидные части только у расхода в рублях;
+    // сумма операции = сумма частей, категория — первая часть. Битое отбрасываем.
+    let splits = null;
+    if (!legacy && !currency && type === 'expense' && Array.isArray(raw.splits) && raw.splits.length) {
+      const ps = parseStoredSplits(raw.splits);
+      if (ps) {
+        splits = ps.splits;
+        amount = ps.total;
+        amountValid = true;
+        category = splits[0].category;
+        subcategory = '';
+      }
+    }
+    // Валидной валютной тройки или частей не нашлось — сумма из файла обязательна.
+    if (!amountValid) return null;
+
+    const tx = { id, type, amount, category, date, comment, createdAt };
+    if (subcategory) tx.subcategory = subcategory;
+    if (tags.length) tx.tags = tags;
+    if (splits) tx.splits = splits;
+    if (currency) {
+      tx.currency = currency;
+      tx.fxAmount = fxAmount;
+      tx.rate = rate;
+    }
+    if (accountId) tx.accountId = accountId;
+    return tx;
+  }
+
+  function normalizeList(list, legacy, accounts) {
+    const out = [];
+    const seen = Object.create(null);
+    let skipped = 0;
+    for (let i = 0; i < list.length; i++) {
+      const tx = normalizeStoredTx(list[i], legacy, i, accounts);
+      if (!tx || seen[tx.id]) {
+        skipped += 1;
+        continue;
+      }
+      seen[tx.id] = true;
+      out.push(tx);
+    }
+    return { transactions: out, skipped };
+  }
+
+  // ============================ Регулярные платежи (шаблоны) ============================
+
+  /** Булево «включён» из разных представлений (true/false, 1/0, "true"/"false"). */
+  function toActive(v) {
+    return !(v === false || v === 0 || v === '0' || v === 'false');
+  }
+
+  /**
+   * Нормализует один шаблон регулярного платежа.
+   * Шаблон: { id, type, amount (копейки), category, comment, day (1–31),
+   *           active, startDate ('YYYY-MM-DD'), nextDate ('YYYY-MM-DD'), createdAt }.
+   * nextDate — дата следующего срабатывания: сдвигается при создании операций,
+   * поэтому удалённая пользователем операция не создаётся заново.
+   */
+  function normalizeRecurring(raw, idx, accounts) {
+    if (!raw || typeof raw !== 'object') return null;
+    const type = raw.type;
+    if (type !== 'income' && type !== 'expense') return null;
+    if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) return null;
+    const day = Number(raw.day);
+    if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category) category = 'Другое';
+    category = category.slice(0, MAX_CATEGORY_LEN);
+    const comment = typeof raw.comment === 'string' ? raw.comment.trim().slice(0, MAX_COMMENT_LEN) : '';
+    const active = toActive(raw.active);
+    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+    let startDate = typeof raw.startDate === 'string' && isValidDateStr(raw.startDate) ? raw.startDate : '';
+    if (!startDate) startDate = firstRecurringDate(day, todayStr());
+    let nextDate = typeof raw.nextDate === 'string' && isValidDateStr(raw.nextDate) ? raw.nextDate : startDate;
+    if (nextDate < startDate) nextDate = startDate;
+    let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
+    if (!id) id = 'rec-' + idx;
+    const out = { id, type, amount: raw.amount, category, comment, day, active, startDate, nextDate, createdAt };
+    const acc = (typeof raw.accountId === 'string') ? raw.accountId.trim() : '';
+    if (acc && acc !== DEFAULT_ACCOUNT_ID && accountExists(accounts, acc)) out.accountId = acc;
+    // 0.7.4: регулярные платежи — только для рублёвых счетов.
+    if (accountCurrencyFromList(accounts, out.accountId || DEFAULT_ACCOUNT_ID) !== BASE_CURRENCY) return null;
+    const tags = normalizeStoredTags(raw.tags);
+    if (tags.length) out.tags = tags;
+    return out;
+  }
+
+  function normalizeRecurringList(list, accounts) {
+    const out = [];
+    const seen = Object.create(null);
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length; i++) {
+      const r = normalizeRecurring(list[i], i, accounts);
+      if (!r || seen[r.id]) continue;
+      seen[r.id] = true;
+      out.push(r);
+    }
+    return out;
+  }
+
+  // ============================ Бюджеты и цели (0.3.0) ============================
+
+  /**
+   * Нормализует бюджет: { id, category, limit (копейки, > 0), createdAt }.
+   * Бюджет — месячный лимит расходов по категории.
+   */
+  function normalizeBudget(raw, idx) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (!Number.isSafeInteger(raw.limit) || raw.limit <= 0 || raw.limit > MAX_AMOUNT_KOPECKS) return null;
+    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category) return null;
+    category = category.slice(0, MAX_CATEGORY_LEN);
+    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+    let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
+    if (!id) id = 'budget-' + idx;
+    return { id, category, limit: raw.limit, createdAt };
+  }
+
+  function normalizeBudgetList(list) {
+    const out = [];
+    const seenId = Object.create(null);
+    const seenCat = Object.create(null);
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length; i++) {
+      const b = normalizeBudget(list[i], i);
+      if (!b) continue;
+      const ck = b.category.toLowerCase();
+      if (seenId[b.id] || seenCat[ck]) continue;
+      seenId[b.id] = true;
+      seenCat[ck] = true;
+      out.push(b);
+    }
+    return out;
+  }
+
+  /** Нормализует цель накопления: { id, title, target, saved, deadline, createdAt }. */
+  function normalizeGoal(raw, idx) {
+    if (!raw || typeof raw !== 'object') return null;
+    let title = typeof raw.title === 'string' ? raw.title.trim() : '';
+    if (!title) return null;
+    title = title.slice(0, MAX_GOAL_TITLE_LEN);
+    if (!Number.isSafeInteger(raw.target) || raw.target <= 0 || raw.target > MAX_AMOUNT_KOPECKS) return null;
+    const saved = (raw.saved === undefined || raw.saved === null) ? 0 : raw.saved;
+    if (!Number.isSafeInteger(saved) || saved < 0 || saved > MAX_AMOUNT_KOPECKS) return null;
+    let deadline = typeof raw.deadline === 'string' ? raw.deadline.trim() : '';
+    if (deadline && !isValidDateStr(deadline)) return null;
+    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+    let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
+    if (!id) id = 'goal-' + idx;
+    return { id, title, target: raw.target, saved, deadline, createdAt };
+  }
+
+  function normalizeGoalList(list) {
+    const out = [];
+    const seen = Object.create(null);
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length; i++) {
+      const g = normalizeGoal(list[i], i);
+      if (!g || seen[g.id]) continue;
+      seen[g.id] = true;
+      out.push(g);
+    }
+    return out;
+  }
+
+  // ============================ Свои категории (0.3.0) ============================
+
+  function defaultCategoryNames(type) {
+    return (CATEGORY_SETS[type] || []).map(function (c) { return c.key; });
+  }
+
+  function sameStringList(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  /** Чистит список названий категорий одного типа: строки, trim, без дублей, ≤ MAX_CATEGORY_LEN. */
+  function normalizeCategoryList(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      if (typeof raw !== 'string') continue;
+      const name = raw.trim();
+      if (!name || name.length > MAX_CATEGORY_LEN) continue;
+      const k = name.toLowerCase();
+      if (seen[k]) continue;
+      seen[k] = true;
+      out.push(name);
+    }
+    return out;
+  }
+
+  /**
+   * Нормализует необязательный раздел categories: { expense: [...], income: [...] }.
+   * Пустой/битый список типа заменяется стандартным набором. Если оба набора
+   * совпадают со стандартными — возвращает null (ключ в данных не хранится).
+   */
+  function normalizeCategories(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const defExpense = defaultCategoryNames('expense');
+    const defIncome = defaultCategoryNames('income');
+    const rawExpense = normalizeCategoryList(raw.expense);
+    const rawIncome = normalizeCategoryList(raw.income);
+    const expense = (rawExpense && rawExpense.length) ? rawExpense : defExpense.slice();
+    const income = (rawIncome && rawIncome.length) ? rawIncome : defIncome.slice();
+    if (sameStringList(expense, defExpense) && sameStringList(income, defIncome)) return null;
+    return { expense, income };
+  }
+
+  function categoryIcon(type, key) {
+    const set = CATEGORY_SETS[type] || [];
+    const low = typeof key === 'string' ? key.toLowerCase() : '';
+    const found = set.find(function (c) { return c.key.toLowerCase() === low; });
+    return found ? found.icon : 'tag';
+  }
+
+  function isValidHexColor(c) {
+    return typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c);
+  }
+
+  /** Стиль категории по нормализованным данным: { icon, color|null } (null — авто-цвет). */
+  function styleOfBase(base, type, category) {
+    const map = (base && base.categoryStyles && base.categoryStyles[type]) || null;
+    let st = map && typeof map === 'object' && hasOwnProp(map, category) ? map[category] : null;
+    if (!st && map && typeof map === 'object' && category) {
+      const low = category.toLowerCase();
+      const k = Object.keys(map).find(function (key) { return key.toLowerCase() === low; });
+      if (k) st = map[k];
+    }
+    return {
+      icon: (st && st.icon) ? st.icon : categoryIcon(type, category),
+      color: (st && st.color) ? st.color : null
+    };
+  }
+
+  /** Стиль категории: { icon, color } (color=null — цвет по умолчанию). */
+  function categoryStyle(data, type, category) {
+    if (type !== 'income' && type !== 'expense') return { icon: 'tag', color: null };
+    const base = normalizeData(data);
+    return styleOfBase(base, type, typeof category === 'string' ? category.trim() : '');
+  }
+
+  /** Нормализует необязательный раздел categoryStyles (пустой → null). */
+  function normalizeCategoryStyles(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    for (const type of ['expense', 'income']) {
+      const src = raw[type];
+      if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+      const dst = {};
+      const canon = Object.create(null);
+      let count = 0;
+      const keys = Object.keys(src);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i].trim();
+        if (!key || key.length > MAX_CATEGORY_LEN) continue;
+        const v = src[keys[i]];
+        if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+        // Ключи категорий, отличающиеся только регистром, сводим к одному (первому) написанию.
+        const low = key.toLowerCase();
+        const name = hasOwnProp(canon, low) ? canon[low] : key;
+        const prev = hasOwnProp(dst, name) ? dst[name] : {};
+        const entry = {};
+        if (prev.icon) entry.icon = prev.icon;
+        if (prev.color) entry.color = prev.color;
+        if (typeof v.icon === 'string' && CATEGORY_ICONS.indexOf(v.icon) !== -1) entry.icon = v.icon;
+        if (isValidHexColor(v.color)) entry.color = v.color.toLowerCase();
+        if (!entry.icon && !entry.color) continue;
+        if (!hasOwnProp(dst, name)) {
+          if (count >= MAX_CATEGORY_STYLES) continue;
+          count += 1;
+          canon[low] = name;
+        }
+        setOwnProp(dst, name, entry);
+      }
+      if (count) out[type] = dst;
+    }
+    return (out.expense || out.income) ? out : null;
+  }
+
+  function cloneCategoryStyles(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const type of ['expense', 'income']) {
+      const map = raw[type];
+      if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
+      const dst = {};
+      Object.keys(map).forEach(function (key) {
+        const v = map[key];
+        if (!v || typeof v !== 'object') return;
+        const entry = {};
+        if (v.icon) entry.icon = v.icon;
+        if (v.color) entry.color = v.color;
+        if (entry.icon || entry.color) setOwnProp(dst, key, entry);
+      });
+      if (Object.keys(dst).length) out[type] = dst;
+    }
+    return out;
+  }
+
+  /**
+   * Меняет иконку/цвет категории. patch: { icon?: string|null, color?: '#rrggbb'|null };
+   * null/'' сбрасывает поле; когда оба пусты — запись стиля удаляется.
+   */
+  function setCategoryStyle(data, type, category, patch) {
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, error: 'icon' };
+    const base = normalizeData(data);
+    const cat = typeof category === 'string' ? category.trim() : '';
+    const list = (base.categories && Array.isArray(base.categories[type]))
+      ? base.categories[type]
+      : defaultCategoryNames(type);
+    const canon = cat ? list.find(function (k) { return k.toLowerCase() === cat.toLowerCase(); }) : '';
+    if (!canon) return { ok: false, error: 'category' };
+    const rawMap = (base.categoryStyles && base.categoryStyles[type]) || {};
+    // Существующий стиль категории ищем без учёта регистра ключа (после импорта
+    // ключ может быть записан иначе): иначе частичный патч терял бы второе поле.
+    const rawKey = Object.keys(rawMap).find(function (k) { return k.toLowerCase() === canon.toLowerCase(); });
+    const rawEntry = rawKey ? rawMap[rawKey] : {};
+    const next = { icon: rawEntry.icon || undefined, color: rawEntry.color || undefined };
+    if (patch.icon !== undefined) {
+      if (patch.icon === null || patch.icon === '') next.icon = undefined;
+      else if (typeof patch.icon !== 'string' || CATEGORY_ICONS.indexOf(patch.icon) === -1) return { ok: false, error: 'icon' };
+      else next.icon = patch.icon;
+    }
+    if (patch.color !== undefined) {
+      if (patch.color === null || patch.color === '') next.color = undefined;
+      else if (!isValidHexColor(patch.color)) return { ok: false, error: 'color' };
+      else next.color = patch.color.toLowerCase();
+    }
+    const styles = cloneCategoryStyles(base.categoryStyles);
+    const lower = canon.toLowerCase();
+    const sameKey = function (k) { return k.toLowerCase() === lower; };
+    if (next.icon || next.color) {
+      if (!styles[type]) styles[type] = {};
+      Object.keys(styles[type]).forEach(function (k) { if (sameKey(k)) delete styles[type][k]; });
+      const entry = {};
+      if (next.icon) entry.icon = next.icon;
+      if (next.color) entry.color = next.color;
+      setOwnProp(styles[type], canon, entry);
+    } else if (styles[type]) {
+      Object.keys(styles[type]).forEach(function (k) { if (sameKey(k)) delete styles[type][k]; });
+      if (!Object.keys(styles[type]).length) delete styles[type];
+    }
+    const dataNext = withExtras(base, { categoryStyles: styles });
+    return { ok: true, data: dataNext, style: styleOfBase(dataNext, type, canon) };
+  }
+
+  /** Действующий список категорий типа: [{ key, icon, color }] (с учётом своих стилей). */
+  function listCategories(data, type) {
+    if (type !== 'income' && type !== 'expense') return [];
+    const base = normalizeData(data);
+    const names = (base.categories && Array.isArray(base.categories[type]))
+      ? base.categories[type]
+      : defaultCategoryNames(type);
+    return names.map(function (key) {
+      const st = styleOfBase(base, type, key);
+      return { key: key, icon: st.icon, color: st.color };
+    });
+  }
+
+  /** Пересобирает данные с новыми списками категорий (если вернулись к стандартным — без ключа). */
+  function withCategories(base, expense, income, more) {
+    const cats = normalizeCategories({ expense: expense, income: income });
+    return composeData(base.transactions, base.recurring, base.budgets, base.goals, cats,
+      base.accounts, base.plans, base.settings, more !== undefined ? more : extrasOf(base));
+  }
+
+  /** Добавляет свою категорию в список типа. */
+  function addCategory(data, type, name) {
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    const nm = typeof name === 'string' ? name.trim() : '';
+    if (!nm || nm.length > MAX_CATEGORY_LEN) return { ok: false, error: 'name' };
+    const base = normalizeData(data);
+    const cur = listCategories(base, type).map(function (c) { return c.key; });
+    const key = nm.toLowerCase();
+    if (cur.some(function (k) { return k.toLowerCase() === key; })) return { ok: false, error: 'duplicate' };
+    if (cur.length >= MAX_CATEGORIES) return { ok: false, error: 'limit' };
+    const next = cur.concat([nm]);
+    const dataNext = type === 'expense'
+      ? withCategories(base, next, listCategories(base, 'income').map(function (c) { return c.key; }))
+      : withCategories(base, listCategories(base, 'expense').map(function (c) { return c.key; }), next);
+    const st = styleOfBase(dataNext, type, nm);
+    return { ok: true, data: dataNext, category: { key: nm, icon: st.icon, color: st.color } };
+  }
+
+  /** Удаляет категорию из списка типа (транзакции/бюджеты с ней не меняются; стиль сохраняется). */
+  function removeCategory(data, type, name) {
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    const nm = typeof name === 'string' ? name.trim().toLowerCase() : '';
+    const base = normalizeData(data);
+    const cur = listCategories(base, type).map(function (c) { return c.key; });
+    const idx = cur.findIndex(function (k) { return k.toLowerCase() === nm; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    if (cur.length <= 1) return { ok: false, error: 'last' };
+    const next = cur.filter(function (_, i) { return i !== idx; });
+    const removed = cur[idx];
+    // Подкатегории удалённой категории больше не нужны; стиль оставляем (старые операции).
+    const subs = cloneSubcategories(base.subcategories);
+    if (subs[type]) {
+      Object.keys(subs[type]).forEach(function (key) {
+        if (key.toLowerCase() === removed.toLowerCase()) delete subs[type][key];
+      });
+      if (!Object.keys(subs[type]).length) delete subs[type];
+    }
+    const more = { subcategories: subs, categoryStyles: base.categoryStyles, templates: base.templates };
+    const dataNext = type === 'expense'
+      ? withCategories(base, next, listCategories(base, 'income').map(function (c) { return c.key; }), more)
+      : withCategories(base, listCategories(base, 'expense').map(function (c) { return c.key; }), next, more);
+    return { ok: true, data: dataNext, removed: removed };
+  }
+
+  /** Возвращает стандартные категории (удаляет свои, подкатегории; стили категорий сохраняются). */
+  function resetCategories(data) {
+    const base = normalizeData(data);
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, null,
+        base.accounts, base.plans, base.settings, { subcategories: null, categoryStyles: base.categoryStyles, templates: base.templates })
+    };
+  }
+
+  // ============================ Подкатегории (0.7.0) ============================
+
+  function normalizeSubcategoryName(raw) {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/\s+/g, ' ');
+  }
+
+  function findCanonicalCategory(base, type, category) {
+    const cat = typeof category === 'string' ? category.trim() : '';
+    if (!cat) return '';
+    const list = (base.categories && Array.isArray(base.categories[type]))
+      ? base.categories[type]
+      : defaultCategoryNames(type);
+    return list.find(function (k) { return k.toLowerCase() === cat.toLowerCase(); }) || '';
+  }
+
+  /** Нормализует необязательный раздел subcategories (пустой → null). */
+  function normalizeSubcategories(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    for (const type of ['expense', 'income']) {
+      const src = raw[type];
+      if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+      const dst = {};
+      const canon = Object.create(null);
+      const keys = Object.keys(src);
+      for (let i = 0; i < keys.length; i++) {
+        const cat = typeof keys[i] === 'string' ? keys[i].trim() : '';
+        if (!cat || cat.length > MAX_CATEGORY_LEN) continue;
+        // Ключи категорий, отличающиеся только регистром, сводим к одному (первому) написанию.
+        const low = cat.toLowerCase();
+        const name = hasOwnProp(canon, low) ? canon[low] : cat;
+        canon[low] = name;
+        if (!hasOwnProp(dst, name)) setOwnProp(dst, name, []);
+        const clean = dst[name];
+        const list = Array.isArray(src[keys[i]]) ? src[keys[i]] : [];
+        const seen = Object.create(null);
+        for (let j = 0; j < clean.length; j++) seen[clean[j].toLowerCase()] = true;
+        for (let j = 0; j < list.length && clean.length < MAX_SUBCATEGORIES_PER_CAT; j++) {
+          let nm = normalizeSubcategoryName(list[j]);
+          if (nm.length > MAX_SUBCATEGORY_LEN) nm = nm.slice(0, MAX_SUBCATEGORY_LEN).trim();
+          if (!nm) continue;
+          const k = nm.toLowerCase();
+          if (seen[k]) continue;
+          seen[k] = true;
+          clean.push(nm);
+        }
+      }
+      Object.keys(dst).forEach(function (k) { if (!dst[k].length) delete dst[k]; });
+      if (Object.keys(dst).length) out[type] = dst;
+    }
+    return (out.expense || out.income) ? out : null;
+  }
+
+  function cloneSubcategories(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const type of ['expense', 'income']) {
+      const map = raw[type];
+      if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
+      const dst = {};
+      Object.keys(map).forEach(function (k) {
+        if (Array.isArray(map[k]) && map[k].length) setOwnProp(dst, k, map[k].slice());
+      });
+      if (Object.keys(dst).length) out[type] = dst;
+    }
+    return out;
+  }
+
+  /** Подкатегории категории (доход/расход), в порядке добавления. */
+  function listSubcategories(data, type, category) {
+    if (type !== 'income' && type !== 'expense') return [];
+    const base = normalizeData(data);
+    const map = base.subcategories && base.subcategories[type];
+    if (!map) return [];
+    const cat = typeof category === 'string' ? category.trim().toLowerCase() : '';
+    if (!cat) return [];
+    const key = Object.keys(map).find(function (k) { return k.toLowerCase() === cat; });
+    return key ? map[key].slice() : [];
+  }
+
+  /** Добавляет подкатегорию к существующей категории типа. */
+  function addSubcategory(data, type, category, name) {
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    const base = normalizeData(data);
+    const canon = findCanonicalCategory(base, type, category);
+    if (!canon) return { ok: false, error: 'category' };
+    let nm = normalizeSubcategoryName(name);
+    if (!nm || nm.length > MAX_SUBCATEGORY_LEN) return { ok: false, error: 'name' };
+    const cur = listSubcategories(base, type, canon);
+    if (cur.some(function (k) { return k.toLowerCase() === nm.toLowerCase(); })) return { ok: false, error: 'duplicate' };
+    if (cur.length >= MAX_SUBCATEGORIES_PER_CAT) return { ok: false, error: 'limit' };
+    const subs = cloneSubcategories(base.subcategories);
+    if (!subs[type]) subs[type] = {};
+    const low = canon.toLowerCase();
+    Object.keys(subs[type]).forEach(function (k) { if (k.toLowerCase() === low) delete subs[type][k]; });
+    setOwnProp(subs[type], canon, cur.concat([nm]));
+    return { ok: true, data: withExtras(base, { subcategories: subs }), subcategory: nm };
+  }
+
+  /** Удаляет подкатегорию из списка категории (операции сохраняют своё значение). */
+  function removeSubcategory(data, type, category, name) {
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    const base = normalizeData(data);
+    const canon = findCanonicalCategory(base, type, category);
+    if (!canon) return { ok: false, error: 'category' };
+    const nm = normalizeSubcategoryName(name).toLowerCase();
+    const cur = listSubcategories(base, type, canon);
+    const idx = cur.findIndex(function (k) { return k.toLowerCase() === nm; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const subs = cloneSubcategories(base.subcategories);
+    const low = canon.toLowerCase();
+    Object.keys(subs[type]).forEach(function (k) { if (k.toLowerCase() === low) delete subs[type][k]; });
+    const next = cur.filter(function (_, i) { return i !== idx; });
+    if (next.length) setOwnProp(subs[type], canon, next);
+    else if (!Object.keys(subs[type]).length) delete subs[type];
+    return { ok: true, data: withExtras(base, { subcategories: subs }), removed: cur[idx] };
+  }
+
+  // ============================ Шаблоны частых операций (0.7.0) ============================
+
+  function generateTemplateId(now) {
+    idSeq += 1;
+    const base = now === undefined ? Date.now() : now;
+    return 'tpl-' + Number(base).toString(36) + '-' + idSeq.toString(36) + '-' +
+      Math.floor(Math.random() * 0x100000).toString(36);
+  }
+
+  function templateSignature(t) {
+    return [
+      t.type, t.amount, String(t.category || '').trim().toLowerCase(),
+      String(t.subcategory || '').trim().toLowerCase(), String(t.comment || '').trim(),
+      // Порядок тегов в шаблоне не важен: «еда, дом» и «дом, еда» — тот же набор.
+      (Array.isArray(t.tags) ? t.tags : []).map(function (x) { return String(x).toLowerCase(); }).sort().join(','),
+      t.accountId || ''
+    ].join('|');
+  }
+
+  /**
+   * Проверяет и собирает шаблон дохода/расхода (без даты и без переводов).
+   * input: { type, amount|amountKopecks, category, subcategory?, comment?, tags?, accountId? }.
+   */
+  function buildTemplate(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const type = input.type;
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    let amount;
+    if (input.amountKopecks !== undefined) {
+      const k = input.amountKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      amount = k;
+    } else {
+      amount = parseAmountToKopecks(input.amount);
+      if (amount === null) return { ok: false, error: 'amount' };
+    }
+    const category = typeof input.category === 'string' ? input.category.trim() : '';
+    if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
+    const subcategory = typeof input.subcategory === 'string' ? input.subcategory.trim().replace(/\s+/g, ' ') : '';
+    if (subcategory.length > MAX_SUBCATEGORY_LEN) return { ok: false, error: 'subcategory' };
+    const comment = typeof input.comment === 'string' ? input.comment.trim() : '';
+    if (comment.length > MAX_COMMENT_LEN) return { ok: false, error: 'comment' };
+    const parsedTags = parseTagsInput(input.tags);
+    if (!parsedTags.ok) return { ok: false, error: 'tags' };
+    let accountId = '';
+    if (input.accountId !== undefined && input.accountId !== null) {
+      const s = typeof input.accountId === 'string' ? input.accountId.trim() : '';
+      if (s && !validAccountId(s)) return { ok: false, error: 'account' };
+      if (s && s !== DEFAULT_ACCOUNT_ID) accountId = s;
+    }
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = opts.id !== undefined && String(opts.id).trim() ? String(opts.id).trim() : generateTemplateId(now);
+    const tpl = { id: id, type: type, amount: amount, category: category, comment: comment, createdAt: createdAt };
+    if (subcategory) tpl.subcategory = subcategory;
+    if (parsedTags.tags.length) tpl.tags = parsedTags.tags;
+    if (accountId) tpl.accountId = accountId;
+    return { ok: true, template: tpl };
+  }
+
+  function normalizeTemplate(raw, idx, accounts) {
+    if (!raw || typeof raw !== 'object') return null;
+    const type = raw.type;
+    if (type !== 'income' && type !== 'expense') return null;
+    if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) return null;
+    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category) return null;
+    category = category.slice(0, MAX_CATEGORY_LEN);
+    let subcategory = typeof raw.subcategory === 'string' ? raw.subcategory.trim().replace(/\s+/g, ' ') : '';
+    subcategory = subcategory.slice(0, MAX_SUBCATEGORY_LEN).trim();
+    const comment = (typeof raw.comment === 'string' ? raw.comment.trim() : '').slice(0, MAX_COMMENT_LEN);
+    const tags = normalizeStoredTags(raw.tags);
+    let accountId = typeof raw.accountId === 'string' ? raw.accountId.trim() : '';
+    if (accountId === DEFAULT_ACCOUNT_ID || (accountId && !validAccountId(accountId))) accountId = '';
+    // 0.7.4: шаблоны — только для рублёвых счетов.
+    if (accountCurrencyFromList(accounts, accountId || DEFAULT_ACCOUNT_ID) !== BASE_CURRENCY) return null;
+    let id = typeof raw.id === 'string' ? raw.id.trim() : '';
+    if (!id) id = 'tpl-' + idx;
+    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+    const tpl = { id: id, type: type, amount: raw.amount, category: category, comment: comment, createdAt: createdAt };
+    if (subcategory) tpl.subcategory = subcategory;
+    if (tags.length) tpl.tags = tags;
+    if (accountId) tpl.accountId = accountId;
+    return tpl;
+  }
+
+  function normalizeTemplateList(list, accounts) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < list.length && out.length < MAX_TEMPLATES; i++) {
+      const tpl = normalizeTemplate(list[i], i, accounts);
+      if (!tpl || seen[tpl.id]) continue;
+      seen[tpl.id] = true;
+      out.push(tpl);
+    }
+    return out;
+  }
+
+  function listTemplates(data) {
+    return (normalizeData(data).templates || []).slice();
+  }
+
+  /** Сохраняет частую операцию как шаблон (тот же набор полей не дублируется). */
+  function addTemplate(data, input, opts) {
+    const built = buildTemplate(input, opts);
+    if (!built.ok) return built;
+    const base = normalizeData(data);
+    // 0.7.4: шаблоны — только для рублёвых счетов.
+    const accId = built.template.accountId || DEFAULT_ACCOUNT_ID;
+    const acc = listAccounts(base).find(function (a) { return a.id === accId; });
+    if (acc && accountCurrencyOf(acc) !== BASE_CURRENCY) return { ok: false, error: 'accountCurrency' };
+    const list = base.templates || [];
+    const sig = templateSignature(built.template);
+    if (list.some(function (t) { return templateSignature(t) === sig; })) return { ok: false, error: 'duplicate' };
+    if (list.some(function (t) { return t.id === built.template.id; })) return { ok: false, error: 'duplicate' };
+    if (list.length >= MAX_TEMPLATES) return { ok: false, error: 'limit' };
+    const next = list.concat([built.template]);
+    return { ok: true, data: withExtras(base, { templates: next }), template: built.template };
+  }
+
+  function removeTemplate(data, id) {
+    const base = normalizeData(data);
+    const list = base.templates || [];
+    const idx = list.findIndex(function (t) { return t.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const next = list.filter(function (_, i) { return i !== idx; });
+    return { ok: true, data: withExtras(base, { templates: next }), template: list[idx] };
+  }
+
+  // ============================ Счета и переводы (0.5.0) ============================
+
+  function validAccountId(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(id);
+  }
+
+  function normalizeAccountName(name) {
+    if (typeof name !== 'string') return null;
+    const nm = name.trim().replace(/\s+/g, ' ');
+    if (!nm || nm.length > MAX_ACCOUNT_NAME_LEN) return null;
+    return nm;
+  }
+
+  function accountKindOf(kind) {
+    for (let i = 0; i < ACCOUNT_KINDS.length; i++) {
+      if (ACCOUNT_KINDS[i].key === kind) return kind;
+    }
+    return null;
+  }
+
+  function defaultAccount() {
+    return {
+      id: DEFAULT_ACCOUNT_ID, name: DEFAULT_ACCOUNT_NAME, kind: 'card',
+      initial: 0, excluded: false, archived: false, createdAt: 0
+    };
+  }
+
+  /** Валюта счёта: у рублёвого поля currency нет ('' → RUB). */
+  function accountCurrencyOf(acc) {
+    return acc && typeof acc.currency === 'string' && acc.currency ? acc.currency : BASE_CURRENCY;
+  }
+
+  /** Валюта счёта по id из нормализованного списка счетов (неявный «Основной» — рубли). */
+  function accountCurrencyFromList(accounts, id) {
+    const aid = id || DEFAULT_ACCOUNT_ID;
+    if (!Array.isArray(accounts)) return BASE_CURRENCY;
+    const a = accounts.find(function (x) { return x.id === aid; });
+    return accountCurrencyOf(a);
+  }
+
+  function cloneAccount(a) {
+    const out = {
+      id: a.id, name: a.name, kind: a.kind, initial: a.initial,
+      excluded: !!a.excluded, archived: !!a.archived, createdAt: a.createdAt
+    };
+    if (a.currency) out.currency = a.currency;
+    return out;
+  }
+
+  function isDefaultAccount(a) {
+    return !!a && a.id === DEFAULT_ACCOUNT_ID && a.name === DEFAULT_ACCOUNT_NAME &&
+      a.kind === 'card' && a.initial === 0 && !a.excluded && !a.archived && !a.currency;
+  }
+
+  /** Нормализует один счёт; битые записи отбрасываются. */
+  function normalizeAccount(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (!validAccountId(raw.id)) return null;
+    const name = normalizeAccountName(raw.name);
+    if (!name) return null;
+    const kind = accountKindOf(raw.kind) || 'other';
+    let initial = 0;
+    if (raw.initial !== undefined && raw.initial !== null) {
+      if (!Number.isSafeInteger(raw.initial) || raw.initial < 0 || raw.initial > MAX_AMOUNT_KOPECKS) return null;
+      initial = raw.initial;
+    }
+    // 0.7.4: валюта счёта; неизвестная/рубли — счёт остаётся рублёвым (поле не хранится).
+    const cur = normalizeCurrencyCode(raw.currency);
+    const createdAt = (Number.isFinite(raw.createdAt) && raw.createdAt > 0) ? Math.floor(raw.createdAt) : 0;
+    const out = {
+      id: raw.id, name: name, kind: kind, initial: initial,
+      excluded: !!raw.excluded, archived: !!raw.archived, createdAt: createdAt
+    };
+    if (cur) out.currency = cur;
+    return out;
+  }
+
+  /**
+   * Чистит список счетов: валидные, без дублей id/имени, не больше MAX_ACCOUNTS
+   * вместе с «Основным» (неявным или явным). Имя неявного «Основного» занято,
+   * пока он не переименован явной записью.
+   */
+  function normalizeAccountList(list) {
+    const out = [];
+    const seenId = Object.create(null);
+    const seenName = Object.create(null);
+    if (!Array.isArray(list)) return out;
+    const items = [];
+    for (let i = 0; i < list.length; i++) {
+      const a = normalizeAccount(list[i]);
+      if (a) items.push(a);
+    }
+    const defEntry = items.find(function (a) { return a.id === DEFAULT_ACCOUNT_ID; }) || null;
+    const reservedName = (defEntry ? defEntry.name : DEFAULT_ACCOUNT_NAME).toLowerCase();
+    let others = 0;
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i];
+      const nk = a.name.toLowerCase();
+      if (a.id === DEFAULT_ACCOUNT_ID) {
+        if (seenId[a.id]) continue;
+        seenId[a.id] = true;
+        seenName[nk] = true;
+        out.push(a);
+        continue;
+      }
+      if (others >= MAX_ACCOUNTS - 1) continue;
+      if (seenId[a.id] || seenName[nk] || nk === reservedName) continue;
+      seenId[a.id] = true;
+      seenName[nk] = true;
+      others += 1;
+      out.push(a);
+    }
+    return out;
+  }
+
+  /** Необязательный раздел accounts; null, если пусто или только умолчание. */
+  function normalizeAccounts(raw) {
+    if (!Array.isArray(raw)) return null;
+    const list = normalizeAccountList(raw);
+    if (!list.length) return null;
+    if (list.length === 1 && isDefaultAccount(list[0])) return null;
+    return list;
+  }
+
+  function accountExists(accounts, id) {
+    if (id === DEFAULT_ACCOUNT_ID) return true;
+    if (!Array.isArray(accounts)) return false;
+    for (let i = 0; i < accounts.length; i++) if (accounts[i].id === id) return true;
+    return false;
+  }
+
+  /** Все счета (неявный «Основной» первым). */
+  function listAccounts(data) {
+    const base = normalizeData(data);
+    const list = base.accounts ? base.accounts.map(cloneAccount) : [];
+    const i = list.findIndex(function (a) { return a.id === DEFAULT_ACCOUNT_ID; });
+    let def;
+    if (i === -1) def = defaultAccount();
+    else { def = list[i]; list.splice(i, 1); }
+    return [def].concat(list);
+  }
+
+  /** Карта курсов из нормализованного объекта ({rates:{...}}) или сырой map {USD: rate}. */
+  function rateMapFrom(rates) {
+    const map = Object.create(null);
+    if (!rates || typeof rates !== 'object' || Array.isArray(rates)) return map;
+    let src = rates;
+    if (rates.rates && typeof rates.rates === 'object' && !Array.isArray(rates.rates)) src = rates.rates;
+    Object.keys(src).forEach(function (k) {
+      if (k === 'version' || k === 'base' || k === 'source' || k === 'date' || k === 'fetchedAt') return;
+      if (typeof k !== 'string') return;
+      const c = k.trim().toUpperCase();
+      if (!c || c === BASE_CURRENCY || !isKnownCurrency(c)) return;
+      const v = src[k];
+      if (Number.isSafeInteger(v) && v > 0 && v <= MAX_RATE) setOwnProp(map, c, v);
+    });
+    return map;
+  }
+
+  /** Пересчёт произвольной (в т.ч. отрицательной) суммы валюты в рубли по курсу ×RATE_SCALE. */
+  function convertSignedFx(amountKopecks, rate) {
+    if (!Number.isSafeInteger(amountKopecks)) return null;
+    if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return null;
+    const neg = amountKopecks < 0;
+    const abs = neg ? -amountKopecks : amountKopecks;
+    const scale = BigInt(RATE_SCALE);
+    const q = (BigInt(abs) * BigInt(rate) + scale / BigInt(2)) / scale;
+    if (q > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+    const n = Number(q);
+    return neg ? -n : n;
+  }
+
+  /**
+   * Остатки по счетам и «Всего на счетах» (без excluded и архивных).
+   * 0.7.4: balance — в валюте счёта, balanceRub — в рублях по курсу (null, если курса нет),
+   * total — сумма balanceRub учитываемых счетов; complete/missingRates — полнота итога.
+   */
+  function accountBalances(data, rates) {
+    const base = normalizeData(data);
+    const accounts = listAccounts(base);
+    const rateMap = rateMapFrom(rates);
+    const accCur = function (id) {
+      const a = accounts.find(function (x) { return x.id === id; });
+      return accountCurrencyOf(a);
+    };
+    const stats = Object.create(null);
+    accounts.forEach(function (a) {
+      stats[a.id] = { income: 0, expense: 0, transferIn: 0, transferOut: 0 };
+    });
+    for (let i = 0; i < base.transactions.length; i++) {
+      const t = base.transactions[i];
+      const from = t.accountId || DEFAULT_ACCOUNT_ID;
+      if (t.type === 'income') {
+        if (stats[from]) {
+          const fc = accCur(from);
+          stats[from].income += (fc !== BASE_CURRENCY && t.currency === fc) ? t.fxAmount : t.amount;
+        }
+      } else if (t.type === 'expense') {
+        if (stats[from]) {
+          const fc = accCur(from);
+          stats[from].expense += (fc !== BASE_CURRENCY && t.currency === fc) ? t.fxAmount : t.amount;
+        }
+      } else if (t.type === 'transfer') {
+        const fromCur = accCur(from);
+        const toId = t.toAccountId;
+        const toCur = toId && stats[toId] ? accCur(toId) : '';
+        if (stats[from]) {
+          stats[from].transferOut += (fromCur !== BASE_CURRENCY && t.currency === fromCur) ? t.fxAmount : t.amount;
+        }
+        if (toId && stats[toId]) {
+          let credit;
+          if (toCur === fromCur) {
+            credit = (fromCur !== BASE_CURRENCY && t.currency === fromCur) ? t.fxAmount : t.amount;
+          } else {
+            credit = Number.isSafeInteger(t.toAmount) ? t.toAmount : (toCur === BASE_CURRENCY ? t.amount : 0);
+          }
+          stats[toId].transferIn += credit;
+        }
+      }
+    }
+    let total = 0;
+    const missingRates = [];
+    const items = accounts.map(function (a) {
+      const st = stats[a.id];
+      const cur = accountCurrencyOf(a);
+      const balance = a.initial + st.income - st.expense + st.transferIn - st.transferOut;
+      let balanceRub = balance;
+      let rate = 0;
+      if (cur !== BASE_CURRENCY) {
+        rate = rateMap[cur] || 0;
+        balanceRub = rate ? convertSignedFx(balance, rate) : null;
+      }
+      if (!a.excluded && !a.archived) {
+        if (balanceRub === null) {
+          if (missingRates.indexOf(cur) === -1) missingRates.push(cur);
+        } else {
+          total += balanceRub;
+        }
+      }
+      return {
+        id: a.id, name: a.name, kind: a.kind, initial: a.initial,
+        currency: cur, excluded: a.excluded, archived: a.archived,
+        balance: balance, balanceRub: balanceRub, rate: rate
+      };
+    });
+    return { items: items, total: total, complete: missingRates.length === 0, missingRates: missingRates };
+  }
+
+  function parseInitialKopecks(input) {
+    if (input.initialKopecks !== undefined) {
+      const k = input.initialKopecks;
+      return (Number.isSafeInteger(k) && k >= 0 && k <= MAX_AMOUNT_KOPECKS) ? k : null;
+    }
+    if (input.initial === undefined || input.initial === null) return 0;
+    if (typeof input.initial === 'number') {
+      if (!Number.isFinite(input.initial) || input.initial < 0) return null;
+      if (input.initial === 0) return 0;
+      return parseAmountToKopecks(input.initial);
+    }
+    if (typeof input.initial === 'string') {
+      const s = input.initial.trim().replace(/[\u00A0\u202F]/g, ' ');
+      if (!s) return 0;
+      if (/^0+(?:[.,]0{1,2})?$/.test(s)) return 0;
+      return parseAmountToKopecks(s);
+    }
+    return null;
+  }
+
+  let accountSeq = 0;
+
+  function generateAccountId(now) {
+    accountSeq += 1;
+    const base = now === undefined ? Date.now() : now;
+    return 'acc-' + Number(base).toString(36) + '-' + accountSeq.toString(36) + '-' +
+      Math.floor(Math.random() * 0x100000).toString(36);
+  }
+
+  /** Проверяет и собирает счёт. input: { name, kind?, initial? | initialKopecks?, currency?, excluded?, archived? }. */
+  function buildAccount(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const name = normalizeAccountName(input.name);
+    if (!name) return { ok: false, error: 'name' };
+    let kind = (input.kind === undefined || input.kind === null || input.kind === '') ? 'card' : input.kind;
+    if (!accountKindOf(kind)) return { ok: false, error: 'kind' };
+    const initial = parseInitialKopecks(input);
+    if (initial === null) return { ok: false, error: 'amount' };
+    const cur = normalizeCurrencyCode(input.currency);
+    if (cur === null) return { ok: false, error: 'currency' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = (opts.id !== undefined && validAccountId(String(opts.id).trim()))
+      ? String(opts.id).trim()
+      : generateAccountId(now);
+    const acc = {
+      id: id, name: name, kind: kind, initial: initial,
+      excluded: !!input.excluded, archived: !!input.archived, createdAt: createdAt
+    };
+    if (cur) acc.currency = cur;
+    return { ok: true, account: acc };
+  }
+
+  function addAccount(data, input, opts) {
+    const base = normalizeData(data);
+    const list = listAccounts(base);
+    if (list.length >= MAX_ACCOUNTS) return { ok: false, error: 'limit' };
+    const built = buildAccount(input, opts);
+    if (!built.ok) return built;
+    const acc = built.account;
+    if (acc.id === DEFAULT_ACCOUNT_ID) return { ok: false, error: 'duplicate' };
+    const lower = acc.name.toLowerCase();
+    if (list.some(function (a) { return a.name.toLowerCase() === lower || a.id === acc.id; })) {
+      return { ok: false, error: 'duplicate' };
+    }
+    const accounts = base.accounts ? base.accounts.slice() : [];
+    accounts.push(acc);
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
+      account: acc
+    };
+  }
+
+  /** Используется ли счёт в операциях, переводах, регулярных платежах или шаблонах. */
+  function accountInUse(data, id) {
+    const base = normalizeData(data);
+    if (!id || !listAccounts(base).some(function (a) { return a.id === id; })) return false;
+    const usedTx = base.transactions.some(function (t) {
+      return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
+    });
+    if (usedTx) return true;
+    if (base.recurring.some(function (r) { return (r.accountId || DEFAULT_ACCOUNT_ID) === id; })) return true;
+    return (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
+  }
+
+  function editAccount(data, id, patch, opts) {
+    const base = normalizeData(data);
+    const list = listAccounts(base);
+    const idx = list.findIndex(function (a) { return a.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+    const prev = list[idx];
+    const merged = {
+      name: patch.name !== undefined ? patch.name : prev.name,
+      kind: patch.kind !== undefined ? patch.kind : prev.kind,
+      currency: patch.currency !== undefined ? patch.currency : accountCurrencyOf(prev),
+      excluded: patch.excluded !== undefined ? !!patch.excluded : prev.excluded,
+      archived: patch.archived !== undefined ? !!patch.archived : prev.archived
+    };
+    if (patch.initial !== undefined) merged.initial = patch.initial;
+    else if (patch.initialKopecks !== undefined) merged.initialKopecks = patch.initialKopecks;
+    else merged.initialKopecks = prev.initial;
+    const built = buildAccount(merged, {
+      now: opts && opts.now !== undefined ? opts.now : Date.now(),
+      id: prev.id,
+      createdAt: prev.createdAt
+    });
+    if (!built.ok) return built;
+    const acc = built.account;
+    acc.createdAt = prev.createdAt;
+    // 0.7.4: валюту счёта с операциями/переводами/регулярными/шаблонами менять нельзя.
+    if (accountCurrencyOf(prev) !== accountCurrencyOf(acc) && accountInUse(base, id)) {
+      return { ok: false, error: 'currencyInUse' };
+    }
+    const lower = acc.name.toLowerCase();
+    if (list.some(function (a, i) { return i !== idx && a.name.toLowerCase() === lower; })) {
+      return { ok: false, error: 'duplicate' };
+    }
+    if (acc.archived && !prev.archived) {
+      const othersActive = list.some(function (a, i) { return i !== idx && !a.archived; });
+      if (!othersActive) return { ok: false, error: 'last' };
+    }
+    const accounts = base.accounts ? base.accounts.slice() : [];
+    const ai = accounts.findIndex(function (a) { return a.id === acc.id; });
+    if (ai === -1) accounts.push(acc);
+    else accounts[ai] = acc;
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
+      account: acc
+    };
+  }
+
+  function removeAccount(data, id) {
+    const base = normalizeData(data);
+    const list = listAccounts(base);
+    const acc = list.find(function (a) { return a.id === id; });
+    if (!acc) return { ok: false, error: 'not_found' };
+    if (id === DEFAULT_ACCOUNT_ID) return { ok: false, error: 'default' };
+    const used = base.transactions.some(function (t) {
+      return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
+    }) || base.recurring.some(function (r) { return (r.accountId || DEFAULT_ACCOUNT_ID) === id; });
+    if (used) return { ok: false, error: 'in_use' };
+    if (!acc.archived && !list.some(function (a) { return a.id !== id && !a.archived; })) {
+      return { ok: false, error: 'last' };
+    }
+    const accounts = (base.accounts || []).filter(function (a) { return a.id !== id; });
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
+      account: acc
+    };
+  }
+
+  // ============================ Планы и настройки (0.6.0) ============================
+
+  function normalizeMonthStart(value) {
+    return (Number.isInteger(value) && value >= 2 && value <= 28) ? value : 1;
+  }
+
+  function normalizeSettings(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const ms = raw.monthStart;
+    if (!Number.isInteger(ms) || ms < 2 || ms > 28) return null;
+    return { monthStart: ms };
+  }
+
+  /** Начало месячного периода из настроек данных (1 — обычный календарный месяц). */
+  function monthStartOf(data) {
+    const s = normalizeSettings(data && data.settings);
+    return s ? s.monthStart : 1;
+  }
+
+  /** Сохраняет «месяц начинается с N-го числа» (1..28; 1 — не хранится). */
+  function setMonthStart(data, value) {
+    if (!Number.isInteger(value) || value < 1 || value > 28) return { ok: false, error: 'value' };
+    const base = normalizeData(data);
+    const settings = value === 1 ? null : { monthStart: value };
+    return {
+      ok: true,
+      monthStart: value,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, settings, extrasOf(base))
+    };
+  }
+
+  function validPlanMonth(m) {
+    return typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
+  }
+
+  function normalizePlan(raw, idx) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const type = raw.type;
+    if (type !== 'income' && type !== 'expense') return null;
+    if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) return null;
+    let category = typeof raw.category === 'string' ? raw.category.trim() : '';
+    if (!category) return null;
+    category = category.slice(0, MAX_CATEGORY_LEN);
+    const comment = typeof raw.comment === 'string' ? raw.comment.trim().slice(0, MAX_COMMENT_LEN) : '';
+    const monthly = raw.monthly === undefined ? true : !!raw.monthly;
+    let month = '';
+    if (!monthly) {
+      const m = typeof raw.month === 'string' ? raw.month.trim() : '';
+      if (!validPlanMonth(m)) return null;
+      month = m;
+    }
+    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+    let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
+    if (!id) id = 'plan-' + idx;
+    return { id, type, amount: raw.amount, category, comment, monthly, month, createdAt };
+  }
+
+  function normalizePlanList(list) {
+    const out = [];
+    const seen = Object.create(null);
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length && out.length < MAX_PLANS; i++) {
+      const pl = normalizePlan(list[i], i);
+      if (!pl || seen[pl.id]) continue;
+      seen[pl.id] = true;
+      out.push(pl);
+    }
+    return out;
+  }
+
+  /** Проверяет и собирает пункт плана (доход/расход на месяц). */
+  function buildPlan(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const type = input.type;
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    let amount;
+    if (input.amountKopecks !== undefined) {
+      const k = input.amountKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      amount = k;
+    } else {
+      amount = parseAmountToKopecks(input.amount);
+      if (amount === null) return { ok: false, error: 'amount' };
+    }
+    const category = typeof input.category === 'string' ? input.category.trim() : '';
+    if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
+    const comment = typeof input.comment === 'string' ? input.comment.trim() : '';
+    if (comment.length > MAX_COMMENT_LEN) return { ok: false, error: 'comment' };
+    const monthly = input.monthly === undefined ? true : !!input.monthly;
+    let month = '';
+    if (!monthly) {
+      const m = typeof input.month === 'string' ? input.month.trim() : '';
+      if (!validPlanMonth(m)) return { ok: false, error: 'month' };
+      month = m;
+    }
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
+    return { ok: true, plan: { id, type, amount, category, comment, monthly, month, createdAt } };
+  }
+
+  function addPlan(data, input, opts) {
+    const base = normalizeData(data);
+    const list = base.plans || [];
+    if (list.length >= MAX_PLANS) return { ok: false, error: 'limit' };
+    const built = buildPlan(input, opts);
+    if (!built.ok) return built;
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, list.concat([built.plan]), base.settings, extrasOf(base)),
+      plan: built.plan
+    };
+  }
+
+  function editPlan(data, id, patch, opts) {
+    const base = normalizeData(data);
+    const list = base.plans || [];
+    const idx = list.findIndex(function (p) { return p.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+    const prev = list[idx];
+    const merged = {
+      type: patch.type !== undefined ? patch.type : prev.type,
+      category: patch.category !== undefined ? patch.category : prev.category,
+      comment: patch.comment !== undefined ? patch.comment : prev.comment,
+      monthly: patch.monthly !== undefined ? !!patch.monthly : prev.monthly,
+      month: patch.month !== undefined ? patch.month : prev.month
+    };
+    if (patch.amountKopecks !== undefined) merged.amountKopecks = patch.amountKopecks;
+    else if (patch.amount !== undefined) merged.amount = patch.amount;
+    else merged.amountKopecks = prev.amount;
+    const built = buildPlan(merged, {
+      now: opts && opts.now !== undefined ? opts.now : Date.now(),
+      id: prev.id,
+      createdAt: prev.createdAt
+    });
+    if (!built.ok) return built;
+    built.plan.createdAt = prev.createdAt;
+    const plans = list.slice();
+    plans[idx] = built.plan;
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, plans, base.settings, extrasOf(base)),
+      plan: built.plan
+    };
+  }
+
+  function removePlan(data, id) {
+    const base = normalizeData(data);
+    const list = base.plans || [];
+    if (!list.some(function (p) { return p.id === id; })) return { ok: false, error: 'not_found' };
+    const plans = list.filter(function (p) { return p.id !== id; });
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, plans, base.settings, extrasOf(base))
+    };
+  }
+
+  function detectList(raw) {
+    if (Array.isArray(raw)) return { recognized: true, legacy: true, list: raw };
+    if (raw && typeof raw === 'object' && Array.isArray(raw.transactions)) {
+      return { recognized: true, legacy: false, list: raw.transactions };
+    }
+    return { recognized: false };
+  }
+
+  /**
+   * Приводит данные к каноническому виду { version: 1, transactions: [...], recurring: [...] }
+   * плюс необязательные непустые budgets и goals. Понимает новый формат и старый
+   * массив (суммы в рублях → копейки). Битые записи и дубли id отбрасываются;
+   * на непонятный вход — пустые данные.
+   */
+  function normalizeData(raw) {
+    const det = detectList(raw);
+    if (!det.recognized) return emptyData();
+    const accounts = det.legacy ? null : normalizeAccounts(raw.accounts);
+    const n = normalizeList(det.list, det.legacy, accounts);
+    const recurring = det.legacy ? [] : normalizeRecurringList(raw.recurring, accounts);
+    const budgets = det.legacy ? [] : normalizeBudgetList(raw.budgets);
+    const goals = det.legacy ? [] : normalizeGoalList(raw.goals);
+    const categories = det.legacy ? null : normalizeCategories(raw.categories);
+    const plans = det.legacy ? [] : normalizePlanList(raw.plans);
+    const settings = det.legacy ? null : normalizeSettings(raw.settings);
+    const more = det.legacy ? null : {
+      subcategories: raw.subcategories,
+      categoryStyles: raw.categoryStyles,
+      templates: raw.templates
+    };
+    return composeData(n.transactions, recurring, budgets, goals, categories, accounts, plans, settings, more);
+  }
+
+  /**
+   * Проверяет счёт(а) операции в контексте данных: существуют и не в архиве (кроме неизменённых).
+   * 0.7.4: и совпадение валюты операции/перевода с валютой счёта (для кросс-валютного перевода —
+   * валюта и сумма зачисления). opts.allowArchived — для импорта исторических данных.
+   */
+  function validateTxAccounts(base, tx, prev, opts) {
+    opts = opts || {};
+    const list = listAccounts(base);
+    const find = function (id) { return list.find(function (a) { return a.id === id; }) || null; };
+    const accId = tx.accountId || DEFAULT_ACCOUNT_ID;
+    const acc = find(accId);
+    if (!acc) return 'account';
+    const prevFrom = prev ? (prev.accountId || DEFAULT_ACCOUNT_ID) : null;
+    if (!opts.allowArchived && acc.archived && accId !== prevFrom) return 'account';
+    const fromCur = accountCurrencyOf(acc);
+    if (tx.type !== 'transfer') {
+      if (fromCur !== BASE_CURRENCY && (tx.currency || BASE_CURRENCY) !== fromCur) return 'accountCurrency';
+      return null;
+    }
+    const to = find(tx.toAccountId);
+    if (!to) return 'toAccount';
+    const prevTo = (prev && prev.type === 'transfer') ? prev.toAccountId : null;
+    if (!opts.allowArchived && to.archived && tx.toAccountId !== prevTo) return 'toAccount';
+    if (tx.toAccountId === accId) return 'toAccount';
+    const toCur = accountCurrencyOf(to);
+    if ((tx.currency || BASE_CURRENCY) !== fromCur) return 'accountCurrency';
+    if (fromCur === toCur) {
+      if (tx.toCurrency || tx.toAmount !== undefined) return 'accountCurrency';
+      return null;
+    }
+    if ((tx.toCurrency || BASE_CURRENCY) !== toCur) return 'accountCurrency';
+    if (!Number.isSafeInteger(tx.toAmount) || tx.toAmount <= 0 || tx.toAmount > MAX_AMOUNT_KOPECKS) return 'toAmount';
+    return null;
+  }
+
+  function addTransaction(data, input, opts) {
+    const built = buildTransaction(input, opts);
+    if (!built.ok) return built;
+    const base = normalizeData(data);
+    const accErr = validateTxAccounts(base, built.tx, null);
+    if (accErr) return { ok: false, error: accErr };
+    const transactions = base.transactions.concat([built.tx]);
+    return {
+      ok: true,
+      data: composeData(transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)),
+      tx: built.tx
+    };
+  }
+
+  function editTransaction(data, id, patch, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const idx = base.transactions.findIndex(function (t) { return t.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const prev = base.transactions[idx];
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+
+    const merged = {
+      type: patch.type !== undefined ? patch.type : prev.type,
+      category: patch.category !== undefined ? patch.category : prev.category,
+      subcategory: patch.subcategory !== undefined ? patch.subcategory : (prev.subcategory || ''),
+      tags: patch.tags !== undefined ? patch.tags : (prev.tags || []),
+      date: patch.date !== undefined ? patch.date : prev.date,
+      comment: patch.comment !== undefined ? patch.comment : prev.comment,
+      accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || ''),
+      toAccountId: patch.toAccountId !== undefined ? patch.toAccountId : (prev.toAccountId || '')
+    };
+    const prevCurrency = prev.currency || '';
+    const prevType = prev.type;
+    const inherit = prevType === 'transfer';
+    const curPatch = patch.currency !== undefined ? patch.currency : (merged.type === 'transfer' && !inherit ? '' : prevCurrency);
+    const nextCur = normalizeCurrencyCode(curPatch);
+    if (merged.type === 'transfer') {
+      // 0.7.4: перевод в валюте счёта-источника и кросс-валютное зачисление.
+      if (nextCur === null) {
+        merged.currency = curPatch; // buildTransaction вернёт ошибку currency
+      } else if (nextCur) {
+        merged.currency = curPatch;
+        const hasFx = patch.fxAmount !== undefined || patch.fxAmountKopecks !== undefined;
+        if (hasFx) {
+          if (patch.fxAmountKopecks !== undefined) merged.fxAmountKopecks = patch.fxAmountKopecks;
+          else merged.fxAmount = patch.fxAmount;
+        } else if (nextCur === prevCurrency && inherit && prev.fxAmount !== undefined) {
+          merged.fxAmountKopecks = prev.fxAmount;
+        }
+        merged.rate = patch.rate !== undefined ? patch.rate : (nextCur === prevCurrency && inherit ? prev.rate : undefined);
+      } else {
+        if (patch.amountKopecks !== undefined) merged.amountKopecks = patch.amountKopecks;
+        else if (patch.amount !== undefined) merged.amount = patch.amount;
+        else merged.amountKopecks = prev.amount;
+      }
+      const destCurOld = accountCurrencyFromList(base.accounts, prev.toAccountId || '');
+      const destCurNew = accountCurrencyFromList(base.accounts, merged.toAccountId || '');
+      const sameDest = inherit && nextCur === prevCurrency &&
+        (merged.toAccountId === (prev.toAccountId || '') || destCurOld === destCurNew);
+      if (patch.toCurrency !== undefined) merged.toCurrency = patch.toCurrency;
+      else if (sameDest && prev.toCurrency) merged.toCurrency = prev.toCurrency;
+      if (patch.toAmountKopecks !== undefined) {
+        merged.toAmountKopecks = patch.toAmountKopecks;
+      } else if (patch.toAmount !== undefined) {
+        if (patch.toAmount !== null && patch.toAmount !== '') merged.toAmount = patch.toAmount;
+      } else if (sameDest && prev.toAmount !== undefined) {
+        merged.toAmountKopecks = prev.toAmount;
+      }
+    } else if (nextCur) {
+      merged.currency = curPatch;
+      const hasFx = patch.fxAmount !== undefined || patch.fxAmountKopecks !== undefined;
+      if (hasFx) {
+        if (patch.fxAmountKopecks !== undefined) merged.fxAmountKopecks = patch.fxAmountKopecks;
+        else merged.fxAmount = patch.fxAmount;
+      } else if (nextCur === prevCurrency && prev.fxAmount !== undefined) {
+        merged.fxAmountKopecks = prev.fxAmount;
+      }
+      // При смене валюты курс прошлой валюты не подходит — нужен новый (иначе ошибка rate).
+      merged.rate = patch.rate !== undefined ? patch.rate : (nextCur === prevCurrency ? prev.rate : undefined);
+      // Split-операция в валюте не поддерживается: прежние части переносим,
+      // чтобы buildTransaction вернул ошибку splits (снять — patch.splits = []).
+      if (patch.splits !== undefined) merged.splits = patch.splits;
+      else if (Array.isArray(prev.splits) && prev.splits.length) merged.splits = storedSplitsToInput(prev.splits);
+    } else if (nextCur === null) {
+      // Неизвестная валюта — пусть buildTransaction вернёт ошибку currency.
+      merged.currency = curPatch;
+      merged.amountKopecks = prev.amount;
+    } else {
+      // Рубли (в т.ч. возврат валютной операции в рубли и split-операции).
+      const prevSplits = Array.isArray(prev.splits) && prev.splits.length ? prev.splits : null;
+      if (patch.splits !== undefined) {
+        const clearing = patch.splits === null || patch.splits === '' ||
+          (Array.isArray(patch.splits) && patch.splits.length === 0);
+        if (!clearing) merged.splits = patch.splits;
+        if (patch.amount !== undefined) merged.amount = patch.amount;
+        else if (clearing) merged.amountKopecks = prev.amount;
+      } else if (prevSplits) {
+        // Правка split-операции без смены частей: сумма частей = сумма операции.
+        merged.splits = storedSplitsToInput(prevSplits);
+        if (patch.amount !== undefined) merged.amount = patch.amount;
+      } else {
+        if (patch.amount !== undefined) merged.amount = patch.amount;
+        else merged.amountKopecks = prev.amount;
+      }
+    }
+
+    const built = buildTransaction(merged, {
+      now: opts.now !== undefined ? opts.now : Date.now(),
+      id: prev.id,
+      createdAt: prev.createdAt
+    });
+    if (!built.ok) return built;
+    const accErr = validateTxAccounts(base, built.tx, prev);
+    if (accErr) return { ok: false, error: accErr };
+
+    const transactions = base.transactions.slice();
+    transactions[idx] = built.tx;
+    return {
+      ok: true,
+      data: composeData(transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)),
+      tx: built.tx
+    };
+  }
+
+  function removeTransaction(data, id) {
+    const base = normalizeData(data);
+    const idx = base.transactions.findIndex(function (t) { return t.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const transactions = base.transactions.filter(function (t) { return t.id !== id; });
+    return {
+      ok: true,
+      data: composeData(transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base))
+    };
+  }
+
+  /**
+   * Первая дата срабатывания ежемесячного шаблона с днём `day`:
+   * ближайшая дата в этом или следующем месяце (день обрезается по числу дней месяца).
+   */
+  function firstRecurringDate(day, today) {
+    const t = isValidDateStr(today) ? today : todayStr();
+    const d = parseDateStr(t);
+    const y = d.getFullYear();
+    const m = d.getMonth() + 1;
+    const td = d.getDate();
+    const target = Math.min(day, daysInMonth(y, m));
+    if (target >= td) return y + '-' + pad2(m) + '-' + pad2(target);
+    let ny = y;
+    let nm = m + 1;
+    if (nm > 12) { nm = 1; ny += 1; }
+    return ny + '-' + pad2(nm) + '-' + pad2(Math.min(day, daysInMonth(ny, nm)));
+  }
+
+  /**
+   * Проверяет и собирает шаблон регулярного платежа.
+   * input: { type, amount | amountKopecks, category, comment?, day (1–31), active? }
+   * opts: { now, today, id }
+   */
+  function buildRecurring(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const type = input.type;
+    if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+
+    let amount;
+    if (input.amountKopecks !== undefined) {
+      const k = input.amountKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      amount = k;
+    } else {
+      amount = parseAmountToKopecks(input.amount);
+      if (amount === null) return { ok: false, error: 'amount' };
+    }
+
+    const day = Number(input.day);
+    if (!Number.isInteger(day) || day < 1 || day > 31) return { ok: false, error: 'day' };
+
+    const category = typeof input.category === 'string' ? input.category.trim() : '';
+    if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
+
+    const comment = typeof input.comment === 'string' ? input.comment.trim() : '';
+    if (comment.length > MAX_COMMENT_LEN) return { ok: false, error: 'comment' };
+
+    // Теги регулярного платежа (0.7.2): переносятся в создаваемые операции.
+    const parsedTags = parseTagsInput(input.tags);
+    if (!parsedTags.ok) return { ok: false, error: 'tags' };
+
+    let accountId = '';
+    if (input.accountId !== undefined && input.accountId !== null) {
+      const s = typeof input.accountId === 'string' ? input.accountId.trim() : '';
+      if (s && !validAccountId(s)) return { ok: false, error: 'account' };
+      if (s && s !== DEFAULT_ACCOUNT_ID) accountId = s;
+    }
+
+    const today = opts.today !== undefined ? opts.today : todayStr(opts.now);
+    const startDate = (typeof input.startDate === 'string' && isValidDateStr(input.startDate))
+      ? input.startDate
+      : firstRecurringDate(day, today);
+    let nextDate = (typeof input.nextDate === 'string' && isValidDateStr(input.nextDate))
+      ? input.nextDate
+      : startDate;
+    if (nextDate < startDate) nextDate = startDate;
+    const active = toActive(input.active);
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const id = opts.id !== undefined && String(opts.id).trim() ? String(opts.id).trim() : generateId(now);
+
+    const rec = { id, type, amount, category, comment, day, active, startDate, nextDate, createdAt: now };
+    if (accountId) rec.accountId = accountId;
+    if (parsedTags.tags.length) rec.tags = parsedTags.tags;
+    return { ok: true, recurring: rec };
+  }
+
+  function validateRecurringAccount(base, rec, prev) {
+    const accId = rec.accountId || DEFAULT_ACCOUNT_ID;
+    const list = listAccounts(base);
+    const acc = list.find(function (a) { return a.id === accId; });
+    if (!acc) return 'account';
+    const prevAcc = prev ? (prev.accountId || DEFAULT_ACCOUNT_ID) : null;
+    if (acc.archived && accId !== prevAcc) return 'account';
+    // 0.7.4: регулярные платежи — только для рублёвых счетов.
+    if (accountCurrencyOf(acc) !== BASE_CURRENCY) return 'accountCurrency';
+    return null;
+  }
+
+  function addRecurring(data, input, opts) {
+    const built = buildRecurring(input, opts);
+    if (!built.ok) return built;
+    const base = normalizeData(data);
+    const accErr = validateRecurringAccount(base, built.recurring, null);
+    if (accErr) return { ok: false, error: accErr };
+    return {
+      ok: true,
+      data: composeData(base.transactions, base.recurring.concat([built.recurring]), base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)),
+      recurring: built.recurring
+    };
+  }
+
+  function editRecurring(data, id, patch, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const idx = base.recurring.findIndex(function (r) { return r.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const prev = base.recurring[idx];
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+
+    const merged = {
+      type: patch.type !== undefined ? patch.type : prev.type,
+      category: patch.category !== undefined ? patch.category : prev.category,
+      comment: patch.comment !== undefined ? patch.comment : prev.comment,
+      day: patch.day !== undefined ? patch.day : prev.day,
+      active: patch.active !== undefined ? patch.active : prev.active,
+      accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || ''),
+      tags: patch.tags !== undefined ? patch.tags : (prev.tags || []),
+      startDate: prev.startDate,
+      nextDate: prev.nextDate
+    };
+    if (patch.amount !== undefined) merged.amount = patch.amount;
+    else merged.amountKopecks = prev.amount;
+
+    const built = buildRecurring(merged, {
+      now: opts.now !== undefined ? opts.now : Date.now(),
+      today: opts.today,
+      id: prev.id,
+      startDate: prev.startDate
+    });
+    if (!built.ok) return built;
+    built.recurring.createdAt = prev.createdAt;
+    const accErr = validateRecurringAccount(base, built.recurring, prev);
+    if (accErr) return { ok: false, error: accErr };
+
+    const recurring = base.recurring.slice();
+    recurring[idx] = built.recurring;
+    return {
+      ok: true,
+      data: composeData(base.transactions, recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)),
+      recurring: built.recurring
+    };
+  }
+
+  function removeRecurring(data, id) {
+    const base = normalizeData(data);
+    const idx = base.recurring.findIndex(function (r) { return r.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const recurring = base.recurring.filter(function (r) { return r.id !== id; });
+    return {
+      ok: true,
+      data: composeData(base.transactions, recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base))
+    };
+  }
+
+  /**
+   * Создаёт операции по активным шаблонам за даты с nextDate по today
+   * включительно (даты раньше startDate не создаются). После создания операций
+   * nextDate сдвигается на следующую дату — поэтому повторный вызов дублей не
+   * делает, а удалённая пользователем операция не создаётся заново.
+   * id операции = 'rec-<id шаблона>-<YYYY-MM-DD>'.
+   */
+  function applyRecurring(data, today, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const t = isValidDateStr(today) ? today : todayStr(opts.now);
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const existing = Object.create(null);
+    for (let i = 0; i < base.transactions.length; i++) existing[base.transactions[i].id] = true;
+    const transactions = base.transactions.slice();
+    const recurring = [];
+    const added = [];
+    for (let r = 0; r < base.recurring.length; r++) {
+      const tpl = base.recurring[r];
+      const updated = {
+        id: tpl.id, type: tpl.type, amount: tpl.amount, category: tpl.category, comment: tpl.comment,
+        day: tpl.day, active: tpl.active, startDate: tpl.startDate, nextDate: tpl.nextDate, createdAt: tpl.createdAt
+      };
+      if (tpl.accountId) updated.accountId = tpl.accountId;
+      if (tpl.tags && tpl.tags.length) updated.tags = tpl.tags.slice();
+      if (tpl.active) {
+        const lower = (tpl.nextDate && tpl.nextDate > tpl.startDate) ? tpl.nextDate : tpl.startDate;
+        const start = parseDateStr(tpl.nextDate || tpl.startDate);
+        if (start) {
+          let y = start.getFullYear();
+          let m = start.getMonth() + 1;
+          let advanced = false;
+          for (let guard = 0; guard < 240; guard++) {
+            const date = y + '-' + pad2(m) + '-' + pad2(Math.min(tpl.day, daysInMonth(y, m)));
+            if (date > t) break;
+            if (date >= lower) {
+              const id = 'rec-' + tpl.id + '-' + date;
+              if (!existing[id]) {
+                existing[id] = true;
+                const tx = { id, type: tpl.type, amount: tpl.amount, category: tpl.category, date, comment: tpl.comment, createdAt: now };
+                if (tpl.accountId) tx.accountId = tpl.accountId;
+                if (tpl.tags && tpl.tags.length) tx.tags = tpl.tags.slice();
+                transactions.push(tx);
+                added.push(tx);
+              }
+            }
+            advanced = true;
+            m += 1;
+            if (m > 12) { m = 1; y += 1; }
+          }
+          if (advanced) {
+            updated.nextDate = y + '-' + pad2(m) + '-' + pad2(Math.min(tpl.day, daysInMonth(y, m)));
+          }
+        }
+      }
+      recurring.push(updated);
+    }
+    return {
+      data: composeData(transactions, recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)),
+      added: added.length,
+      transactions: added
+    };
+  }
+
+  /**
+   * Прогноз срабатываний активных регулярных шаблонов на окно [today; today+days].
+   * Учитывает nextDate/startDate как нижнюю границу и обрезает день по числу дней
+   * месяца (31 → 28/30). Возвращает { from, to, days, items, income, expense, net }.
+   */
+  function recurringForecast(data, today, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const from = isValidDateStr(today) ? today : todayStr(opts.now);
+    let days = Number(opts.days);
+    if (!Number.isFinite(days) || days < 0) days = 30;
+    days = Math.floor(days);
+    const to = addDaysStr(from, days);
+    const items = [];
+    for (let r = 0; r < base.recurring.length; r++) {
+      const tpl = base.recurring[r];
+      if (!tpl.active) continue;
+      const lower = (tpl.nextDate && tpl.nextDate > tpl.startDate) ? tpl.nextDate : tpl.startDate;
+      const d = parseDateStr(from);
+      let y = d.getFullYear();
+      let m = d.getMonth() + 1;
+      for (let guard = 0; guard < 120; guard++) {
+        const date = y + '-' + pad2(m) + '-' + pad2(Math.min(tpl.day, daysInMonth(y, m)));
+        if (date > to) break;
+        if (date >= from && date >= lower) {
+          items.push({
+            date, templateId: tpl.id, type: tpl.type, amount: tpl.amount,
+            category: tpl.category, comment: tpl.comment
+          });
+        }
+        m += 1;
+        if (m > 12) { m = 1; y += 1; }
+      }
+    }
+    items.sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      if (a.templateId !== b.templateId) return a.templateId < b.templateId ? -1 : 1;
+      return 0;
+    });
+    let income = 0;
+    let expense = 0;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type === 'income') income += items[i].amount;
+      else expense += items[i].amount;
+    }
+    return { from, to, days, items, income, expense, net: income - expense };
+  }
+
+  // ============================ Бюджеты и цели: проверка и операции ============================
+
+  /**
+   * Проверяет и собирает бюджет. input: { category, limit | limitKopecks }.
+   * opts: { now, id, createdAt }. Возвращает { ok: true, budget } или
+   * { ok: false, error: 'type'|'category'|'amount' }.
+   */
+  function buildBudget(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    let limit;
+    if (input.limitKopecks !== undefined) {
+      const k = input.limitKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      limit = k;
+    } else {
+      limit = parseAmountToKopecks(input.limit);
+      if (limit === null) return { ok: false, error: 'amount' };
+    }
+    const category = typeof input.category === 'string' ? input.category.trim() : '';
+    if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
+    return { ok: true, budget: { id, category, limit, createdAt } };
+  }
+
+  function addBudget(data, input, opts) {
+    const built = buildBudget(input, opts);
+    if (!built.ok) return built;
+    const base = normalizeData(data);
+    const list = base.budgets || [];
+    const ck = built.budget.category.toLowerCase();
+    if (list.some(function (b) { return b.category.toLowerCase() === ck; })) return { ok: false, error: 'duplicate' };
+    const budgets = list.concat([built.budget]);
+    return { ok: true, data: composeData(base.transactions, base.recurring, budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)), budget: built.budget };
+  }
+
+  function editBudget(data, id, patch, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = base.budgets || [];
+    const idx = list.findIndex(function (b) { return b.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+    const prev = list[idx];
+    const merged = {
+      category: patch.category !== undefined ? patch.category : prev.category
+    };
+    if (patch.limit !== undefined) merged.limit = patch.limit;
+    else if (patch.limitKopecks !== undefined) merged.limitKopecks = patch.limitKopecks;
+    else merged.limitKopecks = prev.limit;
+    const built = buildBudget(merged, {
+      now: opts.now !== undefined ? opts.now : Date.now(),
+      id: prev.id,
+      createdAt: prev.createdAt
+    });
+    if (!built.ok) return built;
+    const ck = built.budget.category.toLowerCase();
+    if (list.some(function (b, i) { return i !== idx && b.category.toLowerCase() === ck; })) {
+      return { ok: false, error: 'duplicate' };
+    }
+    const budgets = list.slice();
+    budgets[idx] = built.budget;
+    return { ok: true, data: composeData(base.transactions, base.recurring, budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)), budget: built.budget };
+  }
+
+  function removeBudget(data, id) {
+    const base = normalizeData(data);
+    const list = base.budgets || [];
+    if (!list.some(function (b) { return b.id === id; })) return { ok: false, error: 'not_found' };
+    const budgets = list.filter(function (b) { return b.id !== id; });
+    return { ok: true, data: composeData(base.transactions, base.recurring, budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)) };
+  }
+
+  /** Накоплено в копейках: 0 допустим (в отличие от parseAmountToKopecks). */
+  function parseSavedKopecks(input) {
+    if (input.savedKopecks !== undefined) {
+      const k = input.savedKopecks;
+      return (Number.isSafeInteger(k) && k >= 0 && k <= MAX_AMOUNT_KOPECKS) ? k : null;
+    }
+    if (input.saved === undefined || input.saved === null) return 0;
+    if (typeof input.saved === 'number') {
+      if (!Number.isFinite(input.saved) || input.saved < 0) return null;
+      if (input.saved === 0) return 0;
+      return parseAmountToKopecks(input.saved);
+    }
+    if (typeof input.saved === 'string') {
+      const s = input.saved.trim().replace(/[\u00A0\u202F]/g, ' ');
+      if (!s) return null;
+      if (/^0+(?:[.,]0{1,2})?$/.test(s)) return 0;
+      return parseAmountToKopecks(s);
+    }
+    return null;
+  }
+
+  /**
+   * Проверяет и собирает цель накопления.
+   * input: { title, target | targetKopecks, saved? | savedKopecks?, deadline? }.
+   * Возвращает { ok:true, goal } или { ok:false, error:'type'|'title'|'target'|'saved'|'deadline' }.
+   */
+  function buildGoal(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const title = typeof input.title === 'string' ? input.title.trim() : '';
+    if (!title || title.length > MAX_GOAL_TITLE_LEN) return { ok: false, error: 'title' };
+    let target;
+    if (input.targetKopecks !== undefined) {
+      const k = input.targetKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'target' };
+      target = k;
+    } else {
+      target = parseAmountToKopecks(input.target);
+      if (target === null) return { ok: false, error: 'target' };
+    }
+    const saved = parseSavedKopecks(input);
+    if (saved === null) return { ok: false, error: 'saved' };
+    let deadline = '';
+    if (input.deadline !== undefined && input.deadline !== null && input.deadline !== '') {
+      if (typeof input.deadline !== 'string' || !isValidDateStr(input.deadline.trim())) return { ok: false, error: 'deadline' };
+      deadline = input.deadline.trim();
+    }
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
+    return { ok: true, goal: { id, title, target, saved, deadline, createdAt } };
+  }
+
+  function addGoal(data, input, opts) {
+    const built = buildGoal(input, opts);
+    if (!built.ok) return built;
+    const base = normalizeData(data);
+    const goals = (base.goals || []).concat([built.goal]);
+    return { ok: true, data: composeData(base.transactions, base.recurring, base.budgets, goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)), goal: built.goal };
+  }
+
+  function editGoal(data, id, patch, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = base.goals || [];
+    const idx = list.findIndex(function (g) { return g.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+    const prev = list[idx];
+    const merged = {
+      title: patch.title !== undefined ? patch.title : prev.title,
+      deadline: patch.deadline !== undefined ? patch.deadline : prev.deadline
+    };
+    if (patch.target !== undefined) merged.target = patch.target;
+    else if (patch.targetKopecks !== undefined) merged.targetKopecks = patch.targetKopecks;
+    else merged.targetKopecks = prev.target;
+    if (patch.saved !== undefined) merged.saved = patch.saved;
+    else if (patch.savedKopecks !== undefined) merged.savedKopecks = patch.savedKopecks;
+    else merged.savedKopecks = prev.saved;
+    const built = buildGoal(merged, {
+      now: opts.now !== undefined ? opts.now : Date.now(),
+      id: prev.id,
+      createdAt: prev.createdAt
+    });
+    if (!built.ok) return built;
+    const goals = list.slice();
+    goals[idx] = built.goal;
+    return { ok: true, data: composeData(base.transactions, base.recurring, base.budgets, goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)), goal: built.goal };
+  }
+
+  function removeGoal(data, id) {
+    const base = normalizeData(data);
+    const list = base.goals || [];
+    if (!list.some(function (g) { return g.id === id; })) return { ok: false, error: 'not_found' };
+    const goals = list.filter(function (g) { return g.id !== id; });
+    return { ok: true, data: composeData(base.transactions, base.recurring, base.budgets, goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)) };
+  }
+
+  /** Пополняет цель на положительную сумму (рубли строкой/числом или amountKopecks в opts). */
+  function contributeGoal(data, id, amount, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = base.goals || [];
+    const idx = list.findIndex(function (g) { return g.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    let add;
+    if (opts.amountKopecks !== undefined) {
+      const k = opts.amountKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      add = k;
+    } else {
+      add = parseAmountToKopecks(amount);
+      if (add === null) return { ok: false, error: 'amount' };
+    }
+    const prev = list[idx];
+    if (prev.saved + add > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+    const goal = {
+      id: prev.id, title: prev.title, target: prev.target,
+      saved: prev.saved + add, deadline: prev.deadline, createdAt: prev.createdAt
+    };
+    const goals = list.slice();
+    goals[idx] = goal;
+    return { ok: true, data: composeData(base.transactions, base.recurring, base.budgets, goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)), goal };
+  }
+
+  /**
+   * Статус месячных бюджетов для месяца, в который попадает якорь периода view.
+   * Возвращает [{ id, category, limit, spent, left, share, over }].
+   */
+  function budgetStatus(data, view) {
+    const base = normalizeData(data);
+    const budgets = base.budgets || [];
+    if (!budgets.length) return [];
+    const anchor = (view && isValidDateStr(view.anchor)) ? view.anchor : todayStr();
+    const p = getPeriod({ mode: 'month', anchor: anchor }, monthStartOf(base));
+    if (!p) return [];
+    const spentBy = Object.create(null);
+    for (let i = 0; i < base.transactions.length; i++) {
+      const t = base.transactions[i];
+      if (t.type !== 'expense') continue;
+      if (t.date < p.start || t.date > p.end) continue;
+      const parts = txCategoryParts(t);
+      for (let j = 0; j < parts.length; j++) {
+        const ck = String(parts[j].category || '').toLowerCase();
+        spentBy[ck] = (spentBy[ck] || 0) + parts[j].amount;
+      }
+    }
+    return budgets.map(function (b) {
+      const spent = spentBy[b.category.toLowerCase()] || 0;
+      return {
+        id: b.id, category: b.category, limit: b.limit, spent: spent,
+        left: b.limit - spent, share: spent / b.limit, over: spent > b.limit
+      };
+    });
+  }
+
+  /**
+   * Статус целей накопления на дату today.
+   * Возвращает [{ id, title, target, saved, left, share, done, deadline, daysLeft, overdue }].
+   */
+  function goalStatus(data, today) {
+    const base = normalizeData(data);
+    const goals = base.goals || [];
+    if (!goals.length) return [];
+    const t = isValidDateStr(today) ? today : todayStr();
+    const td = parseDateStr(t);
+    return goals.map(function (g) {
+      const left = Math.max(0, g.target - g.saved);
+      const share = g.target > 0 ? Math.min(1, g.saved / g.target) : 0;
+      const done = g.saved >= g.target;
+      let daysLeft = null;
+      let overdue = false;
+      if (g.deadline) {
+        const dd = parseDateStr(g.deadline);
+        if (dd && td) {
+          daysLeft = Math.max(0, Math.round((dd.getTime() - td.getTime()) / 86400000));
+          overdue = !done && g.deadline < t;
+        }
+      }
+      return {
+        id: g.id, title: g.title, target: g.target, saved: g.saved, left: left, share: share,
+        done: done, deadline: g.deadline, daysLeft: daysLeft, overdue: overdue
+      };
+    });
+  }
+
+  // ============================ Запросы и расчёты ============================
+
+  /**
+   * Список транзакций за период (view), с фильтром по типу и поиском по
+   * категории/комментарию. Сортировка: сначала новые (по дате, затем по
+   * времени создания).
+   */
+  function listTransactions(data, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const period = opts.view ? getPeriod(opts.view, monthStartOf(base)) : null;
+    const type = opts.type || 'all';
+    const accFilter = typeof opts.accountId === 'string' && opts.accountId && opts.accountId !== 'all' ? opts.accountId : '';
+    const query = typeof opts.query === 'string' ? opts.query.trim().toLowerCase() : '';
+    const tagFilter = typeof opts.tag === 'string' ? opts.tag.trim().replace(/^#+/, '').trim().toLowerCase() : '';
+    const all = base.transactions;
+    const list = all.filter(function (t) {
+      if (period && (t.date < period.start || t.date > period.end)) return false;
+      if ((type === 'income' || type === 'expense' || type === 'transfer') && t.type !== type) return false;
+      if (accFilter) {
+        const from = t.accountId || DEFAULT_ACCOUNT_ID;
+        const match = from === accFilter || (t.type === 'transfer' && t.toAccountId === accFilter);
+        if (!match) return false;
+      }
+      if (tagFilter) {
+        const hasTag = Array.isArray(t.tags) && t.tags.some(function (x) { return x.toLowerCase() === tagFilter; });
+        if (!hasTag) return false;
+      }
+      if (query) {
+        // Подстрока ищется в категории, подкатегории, комментарии или тегах
+        // по отдельности: запрос «продукты магазин» не должен склеивать поля.
+        // У split-операции — по категориям/подкатегориям её частей.
+        const parts = txCategoryParts(t);
+        let inCategory = false;
+        let inSub = false;
+        for (let j = 0; j < parts.length; j++) {
+          if (!inCategory && String(parts[j].category || '').toLowerCase().indexOf(query) !== -1) inCategory = true;
+          if (!inSub && String(parts[j].subcategory || '').toLowerCase().indexOf(query) !== -1) inSub = true;
+        }
+        const inComment = t.comment.toLowerCase().indexOf(query) !== -1;
+        const inTags = Array.isArray(t.tags) && t.tags.some(function (x) { return x.toLowerCase().indexOf(query) !== -1; });
+        if (!inCategory && !inSub && !inComment && !inTags) return false;
+      }
+      return true;
+    });
+    list.sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+      if (a.createdAt !== b.createdAt) return b.createdAt - a.createdAt;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    return list;
+  }
+
+  /** Доходы, расходы, баланс (копейки) и число операций. */
+  function computeKpis(txs) {
+    let income = 0;
+    let expense = 0;
+    let count = 0;
+    const list = Array.isArray(txs) ? txs : [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t) continue;
+      if (t.type === 'income') { income += t.amount; count += 1; }
+      else if (t.type === 'expense') { expense += t.amount; count += 1; }
+    }
+    return { income, expense, balance: income - expense, count: count };
+  }
+
+  /**
+   * Разбивка по категориям для выбранного типа ('expense' по умолчанию).
+   * Возвращает массив { category, amount, share } по убыванию суммы.
+   */
+  function categoryBreakdown(txs, type) {
+    const want = type === 'income' ? 'income' : 'expense';
+    const sums = Object.create(null);
+    let total = 0;
+    const list = Array.isArray(txs) ? txs : [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t || t.type !== want) continue;
+      const parts = txCategoryParts(t);
+      for (let j = 0; j < parts.length; j++) {
+        const cat = parts[j].category;
+        sums[cat] = (sums[cat] || 0) + parts[j].amount;
+      }
+      total += t.amount;
+    }
+    return Object.keys(sums).map(function (category) {
+      return { category, amount: sums[category], share: total > 0 ? sums[category] / total : 0 };
+    }).sort(function (a, b) {
+      if (b.amount !== a.amount) return b.amount - a.amount;
+      return a.category.localeCompare(b.category, 'ru');
+    });
+  }
+
+  /**
+   * Разбивка по подкатегориям внутри одной категории (или по всем, если
+   * category пустая). Возвращает [{ subcategory, amount, share }] по убыванию;
+   * операции без подкатегории идут с subcategory: ''.
+   */
+  function subcategoryBreakdown(txs, type, category) {
+    const want = type === 'income' ? 'income' : 'expense';
+    const catFilter = typeof category === 'string' ? category.trim().toLowerCase() : '';
+    const sums = Object.create(null);
+    let total = 0;
+    const list = Array.isArray(txs) ? txs : [];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t || t.type !== want) continue;
+      const parts = txCategoryParts(t);
+      for (let j = 0; j < parts.length; j++) {
+        const part = parts[j];
+        if (catFilter && String(part.category || '').trim().toLowerCase() !== catFilter) continue;
+        const sub = typeof part.subcategory === 'string' ? part.subcategory : '';
+        sums[sub] = (sums[sub] || 0) + part.amount;
+        total += part.amount;
+      }
+    }
+    return Object.keys(sums).map(function (subcategory) {
+      return { subcategory: subcategory, amount: sums[subcategory], share: total > 0 ? sums[subcategory] / total : 0 };
+    }).sort(function (a, b) {
+      if (b.amount !== a.amount) return b.amount - a.amount;
+      return a.subcategory.localeCompare(b.subcategory, 'ru');
+    });
+  }
+
+  /** Сколько дней периода уже прошло на дату today (0 — период ещё не начался). */
+  function daysElapsed(view, today, monthStart) {
+    const p = getPeriod(view, monthStart);
+    if (!p) return 0;
+    const t = isValidDateStr(today) ? today : todayStr();
+    if (t < p.start) return 0;
+    if (t > p.end) return p.days;
+    const ms = parseDateStr(t).getTime() - parseDateStr(p.start).getTime();
+    return Math.round(ms / 86400000) + 1;
+  }
+
+  /** Средний расход в день за прошедшие дни периода (копейки, округление). */
+  function averageDailySpend(txs, view, today, monthStart) {
+    const days = daysElapsed(view, today, monthStart);
+    if (days <= 0) return 0;
+    return Math.round(computeKpis(txs).expense / days);
+  }
+
+  /**
+   * Совет «сколько можно тратить» для текущего периода:
+   * свободно = доходы периода − расходы периода; на день = свободно / оставшиеся
+   * дни (включая сегодня). Активен только для текущего периода и при наличии
+   * доходов: если доходы не внесены, совет не показывается (reason: no_income).
+   */
+  function budgetAdvice(txs, view, today, monthStart) {
+    const p = getPeriod(view, monthStart);
+    if (!p) return { active: false, reason: 'period' };
+    // В режиме «День» совет не нужен (там нет «остатка до конца периода»)
+    if (p.mode === 'day') return { active: false, reason: 'day' };
+    const t = isValidDateStr(today) ? today : todayStr();
+    if (t < p.start || t > p.end) return { active: false, reason: 'not_current' };
+    const k = computeKpis(txs);
+    if (k.income <= 0) return { active: false, reason: 'no_income' };
+    const elapsed = daysElapsed(view, t, monthStart);
+    const daysLeft = Math.max(1, p.days - elapsed + 1);
+    const free = k.income - k.expense;
+    return {
+      active: true,
+      income: k.income,
+      expense: k.expense,
+      free,
+      daysLeft,
+      daysTotal: p.days,
+      over: free < 0,
+      perDay: free > 0 ? Math.round(free / daysLeft) : 0
+    };
+  }
+
+  /**
+   * Ряды для графика динамики: доходы и расходы по корзинам периода.
+   *   неделя — 7 дней (Пн…Вс),
+   *   месяц  — дни месяца (1…28/29/30/31),
+   *   год    — 12 месяцев (янв…дек).
+   * Для режима «день» возвращает null.
+   */
+  function seriesData(data, view) {
+    const base = normalizeData(data);
+    const p = getPeriod(view, monthStartOf(base));
+    if (!p || p.mode === 'day') return null;
+    const all = base.transactions;
+    const mode = p.mode;
+    let labels = [];
+    let n = 0;
+    let indexOf;
+
+    if (mode === 'week') {
+      labels = WEEKDAY_SHORT.slice();
+      n = 7;
+      const startMs = parseDateStr(p.start).getTime();
+      indexOf = function (date) {
+        if (date < p.start || date > p.end) return -1;
+        return Math.round((parseDateStr(date).getTime() - startMs) / 86400000);
+      };
+    } else if (mode === 'month') {
+      n = p.days;
+      const sd = parseDateStr(p.start);
+      const startMsM = sd.getTime();
+      for (let d = 0; d < n; d++) {
+        const dd = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate() + d, 12, 0, 0, 0);
+        labels.push(String(dd.getDate()));
+      }
+      indexOf = function (date) {
+        if (date < p.start || date > p.end) return -1;
+        return Math.round((parseDateStr(date).getTime() - startMsM) / 86400000);
+      };
+    } else {
+      labels = MONTHS_SHORT.slice();
+      n = 12;
+      const yearPrefix = p.start.slice(0, 4) + '-';
+      indexOf = function (date) {
+        if (date.slice(0, 5) !== yearPrefix) return -1;
+        return Number(date.slice(5, 7)) - 1;
+      };
+    }
+
+    const income = new Array(n).fill(0);
+    const expense = new Array(n).fill(0);
+    for (let i = 0; i < all.length; i++) {
+      const t = all[i];
+      const idx = indexOf(t.date);
+      if (idx < 0 || idx >= n) continue;
+      if (t.type === 'income') income[idx] += t.amount;
+      else if (t.type === 'expense') expense[idx] += t.amount;
+    }
+    return { labels, income, expense };
+  }
+
+  // ============================ Планирование и отчёты (0.6.0) ============================
+
+  /**
+   * План доходов/расходов на месяц выбранного периода (с учётом monthStart)
+   * и факт по операциям за этот месяц. Возвращает { key, period, items,
+   * plannedIncome, plannedExpense, plannedBalance, actualIncome, actualExpense,
+   * actualBalance, incomeShare, expenseShare }.
+   */
+  function planStatus(data, view) {
+    const base = normalizeData(data);
+    const ms = monthStartOf(base);
+    const anchor = (view && isValidDateStr(view.anchor)) ? view.anchor : todayStr();
+    const p = getPeriod({ mode: 'month', anchor: anchor }, ms);
+    const key = p ? p.start.slice(0, 7) : '';
+    const items = (base.plans || []).filter(function (pl) { return pl.monthly || pl.month === key; });
+    let plannedIncome = 0;
+    let plannedExpense = 0;
+    items.forEach(function (pl) {
+      if (pl.type === 'income') plannedIncome += pl.amount;
+      else plannedExpense += pl.amount;
+    });
+    const monthTxs = listTransactions(base, { view: { mode: 'month', anchor: anchor } });
+    const k = computeKpis(monthTxs);
+    return {
+      key: key,
+      period: p,
+      items: items,
+      plannedIncome: plannedIncome,
+      plannedExpense: plannedExpense,
+      plannedBalance: plannedIncome - plannedExpense,
+      actualIncome: k.income,
+      actualExpense: k.expense,
+      actualBalance: k.income - k.expense,
+      incomeShare: plannedIncome > 0 ? k.income / plannedIncome : 0,
+      expenseShare: plannedExpense > 0 ? k.expense / plannedExpense : 0
+    };
+  }
+
+  /**
+   * «Свободные деньги» на текущий период: остаток на учитываемых счетах
+   * («Всего на счетах») + ожидаемые регулярные платежи/доходы с завтра до
+   * конца периода (сегодняшние уже в остатке). Возвращает объект с
+   * active/reason; для прошедшего/будущего периода и «Дня» active:false.
+   */
+  function freeMoney(data, today, view, rates) {
+    const base = normalizeData(data);
+    const ms = monthStartOf(base);
+    const p = getPeriod(view, ms);
+    if (!p) return { active: false, reason: 'period' };
+    if (p.mode === 'day') return { active: false, reason: 'day' };
+    const t = isValidDateStr(today) ? today : todayStr();
+    if (t < p.start || t > p.end) return { active: false, reason: 'not_current' };
+    const bal = accountBalances(base, rates);
+    let upcomingIncome = 0;
+    let upcomingExpense = 0;
+    if (t < p.end) {
+      const from = addDaysStr(t, 1);
+      const days = Math.round((parseDateStr(p.end).getTime() - parseDateStr(from).getTime()) / 86400000);
+      const f = recurringForecast(base, from, { days: days });
+      upcomingIncome = f.income;
+      upcomingExpense = f.expense;
+    }
+    const daysLeft = Math.max(1, p.days - daysElapsed(view, t, ms) + 1);
+    const upcomingNet = upcomingIncome - upcomingExpense;
+    const free = bal.total + upcomingNet;
+    return {
+      active: true,
+      balance: bal.total,
+      upcomingIncome: upcomingIncome,
+      upcomingExpense: upcomingExpense,
+      upcomingNet: upcomingNet,
+      free: free,
+      daysLeft: daysLeft,
+      perDay: free > 0 ? Math.round(free / daysLeft) : 0,
+      over: free < 0,
+      complete: bal.complete,
+      missingRates: bal.missingRates
+    };
+  }
+
+  /**
+   * Отчёт за период view и сравнение с предыдущим таким же периодом
+   * (с учётом monthStart): доходы/расходы/баланс/число операций, изменения,
+   * разбивка расходов по категориям с прошлой суммой и изменением, доля
+   * накоплений. Переводы не учитываются.
+   */
+  function periodReport(data, view) {
+    const base = normalizeData(data);
+    const ms = monthStartOf(base);
+    const p = getPeriod(view, ms);
+    if (!p) return null;
+    const prevView = { mode: p.mode, anchor: shiftAnchor(view, -1, ms) };
+    const prevP = getPeriod(prevView, ms);
+    const curTxs = listTransactions(base, { view: view });
+    const prevTxs = listTransactions(base, { view: prevView });
+    const cur = computeKpis(curTxs);
+    const prev = computeKpis(prevTxs);
+    const curCats = categoryBreakdown(curTxs, 'expense');
+    const prevCats = categoryBreakdown(prevTxs, 'expense');
+    const prevMap = Object.create(null);
+    prevCats.forEach(function (c) { prevMap[c.category] = c.amount; });
+    const names = Object.create(null);
+    curCats.forEach(function (c) { names[c.category] = true; });
+    prevCats.forEach(function (c) { names[c.category] = true; });
+    const categories = Object.keys(names).map(function (name) {
+      const c = curCats.find(function (x) { return x.category === name; });
+      const amount = c ? c.amount : 0;
+      const prevAmount = prevMap[name] || 0;
+      return {
+        category: name, amount: amount, prevAmount: prevAmount, delta: amount - prevAmount,
+        share: cur.expense > 0 ? amount / cur.expense : 0
+      };
+    }).sort(function (a, b) {
+      if (b.amount !== a.amount) return b.amount - a.amount;
+      if (b.prevAmount !== a.prevAmount) return b.prevAmount - a.prevAmount;
+      return a.category.localeCompare(b.category, 'ru');
+    });
+    // Детализация расходов по подкатегориям — только для категорий, где они есть.
+    const subMap = Object.create(null);
+    for (let i = 0; i < curTxs.length; i++) {
+      const t = curTxs[i];
+      if (t.type !== 'expense') continue;
+      const parts = txCategoryParts(t);
+      for (let j = 0; j < parts.length; j++) {
+        if (typeof parts[j].subcategory === 'string' && parts[j].subcategory) subMap[parts[j].category] = true;
+      }
+    }
+    const subcategories = Object.create(null);
+    Object.keys(subMap).forEach(function (cat) {
+      subcategories[cat] = subcategoryBreakdown(curTxs, 'expense', cat);
+    });
+    return {
+      period: { mode: p.mode, label: p.label, hint: p.hint, start: p.start, end: p.end },
+      previousPeriod: { mode: prevP.mode, label: prevP.label, hint: prevP.hint, start: prevP.start, end: prevP.end },
+      current: { income: cur.income, expense: cur.expense, balance: cur.balance, count: cur.count },
+      previous: { income: prev.income, expense: prev.expense, balance: prev.balance, count: prev.count },
+      delta: { income: cur.income - prev.income, expense: cur.expense - prev.expense, balance: cur.balance - prev.balance },
+      categories: categories,
+      subcategories: subcategories,
+      savingsRate: cur.income > 0 ? cur.balance / cur.income : 0
+    };
+  }
+
+  // ============================ CSV: экспорт и импорт выписок ============================
+
+  function csvField(value) {
+    const s = String(value === null || value === undefined ? '' : value);
+    if (/[;"\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function rublesForCsv(kopecks) {
+    const abs = Math.abs(kopecks);
+    return (kopecks < 0 ? '-' : '') + Math.floor(abs / 100) + ',' + pad2(abs % 100);
+  }
+
+  /** CSV всех операций для Excel: разделитель «;», суммы в рублях через запятую. */
+  function toCsv(data) {
+    const base = normalizeData(data);
+    const accounts = listAccounts(base);
+    const nameOf = function (id) {
+      const a = accounts.find(function (x) { return x.id === (id || DEFAULT_ACCOUNT_ID); });
+      return a ? a.name : DEFAULT_ACCOUNT_NAME;
+    };
+    const list = base.transactions.slice().sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    // 0.7.4: в конце шапки — валюта и сумма зачисления для кросс-валютных переводов.
+    const lines = ['Дата;Тип;Категория;Подкатегория;Сумма;Комментарий;Счёт;Счёт получателя;Теги;Валюта;Сумма в валюте;Курс;Валюта получателя;Сумма получателю'];
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (t.type === 'transfer') {
+        const fx = t.currency
+          ? [t.currency, rublesForCsv(t.fxAmount), formatRate(t.rate)]
+          : ['', '', ''];
+        const to = t.toAmount !== undefined
+          ? [t.toCurrency || '', rublesForCsv(t.toAmount)]
+          : ['', ''];
+        lines.push([
+          t.date, 'Перевод', '', '', rublesForCsv(t.amount), csvField(t.comment),
+          csvField(nameOf(t.accountId)), csvField(nameOf(t.toAccountId)), '',
+          fxCsv(fx[0]), fxCsv(fx[1]), fxCsv(fx[2]), fxCsv(to[0]), fxCsv(to[1])
+        ].join(';'));
+      } else if (Array.isArray(t.splits) && t.splits.length) {
+        // Split-операция в CSV — отдельная строка на каждую часть (сумма и категория части).
+        const tagText = csvField((t.tags || []).join(', '));
+        for (let j = 0; j < t.splits.length; j++) {
+          const part = t.splits[j];
+          lines.push([
+            t.date,
+            'Расход',
+            csvField(part.category),
+            csvField(part.subcategory || ''),
+            rublesForCsv(-part.amount),
+            csvField(t.comment),
+            csvField(nameOf(t.accountId)),
+            '',
+            j === 0 ? tagText : '',
+            '', '', '', '', ''
+          ].join(';'));
+        }
+      } else {
+        const fx = t.currency
+          ? [t.currency, rublesForCsv(t.type === 'expense' ? -t.fxAmount : t.fxAmount), formatRate(t.rate)]
+          : ['', '', ''];
+        lines.push([
+          t.date,
+          t.type === 'income' ? 'Доход' : 'Расход',
+          csvField(t.category),
+          csvField(t.subcategory || ''),
+          rublesForCsv(t.type === 'expense' ? -t.amount : t.amount),
+          csvField(t.comment),
+          csvField(nameOf(t.accountId)),
+          '',
+          csvField((t.tags || []).join(', ')),
+          fxCsv(fx[0]), fxCsv(fx[1]), fxCsv(fx[2]), '', ''
+        ].join(';'));
+      }
+    }
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  function splitCsvRows(text, delim) {
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (text[i + 1] === '"') { field += '"'; i += 1; } else inQuotes = false;
+        } else field += ch;
+        continue;
+      }
+      if (ch === '"') { inQuotes = true; continue; }
+      if (ch === delim) { row.push(field); field = ''; continue; }
+      if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; continue; }
+      field += ch;
+    }
+    if (field.length > 0 || row.length > 0) { row.push(field); rows.push(row); }
+    return rows;
+  }
+
+  // ---------- 0.2.2: правила категоризации и прогноз регулярных платежей ----------
+
+  const CATEGORY_RULES = {
+    expense: [
+      ['Продукты', ['супермаркет', 'продукт', 'пятерочк', 'магнит', 'лента', 'дикси', 'перекресток', 'ашан', 'вкусвилл', 'самокат', 'продовольств', 'гипермаркет', 'овощ', 'мясн', 'рыбн']],
+      ['Кафе и рестораны', ['ресторан', 'кафе', 'фастфуд', 'кофейн', 'кофе', 'пицц', 'суши', 'столов', 'бургер', 'макдональдс', 'kfc', 'общепит', 'выпечк', 'кондитерск']],
+      ['Транспорт', ['такси', 'метро', 'автобус', 'трамвай', 'троллейбус', 'электричк', 'азс', 'бензин', 'топлив', 'парковк', 'каршеринг', 'мойк', 'транспорт', 'ж/д']],
+      ['Жильё', ['жкх', 'коммунал', 'квартир', 'аренд', 'ипотек', 'жилье', 'жэк', 'управляющ']],
+      ['Связь', ['связь', 'мобильн', 'интернет', 'телевидени', 'тариф', 'телеком']],
+      ['Здоровье', ['аптек', 'здоров', 'медиц', 'клиник', 'стоматолог', 'больниц', 'поликлиник', 'оптик', 'фитнес']],
+      ['Путешествия', ['авиабилет', 'путешеств', 'отел', 'гостиниц', 'самолет', 'туризм', 'туроператор']],
+      ['Развлечения', ['развлечен', 'кино', 'театр', 'концерт', 'музей', 'игр', 'боулинг', 'отдых', 'спорт']],
+      ['Обучение', ['обучен', 'образовани', 'курс', 'школ', 'вуз', 'институт', 'книг', 'вебинар', 'репетитор']],
+      ['Покупки', ['покупк', 'одежд', 'обувь', 'аксессуар', 'электроник', 'техник', 'маркетплейс', 'wildberries', 'вайлдберриз', 'ozon', 'озон', 'авито', 'товар', 'мебел', 'косметик']],
+      ['Подарки', ['подар', 'цвет', 'сувенир']]
+    ],
+    income: [
+      ['Зарплата', ['зарплат', 'аванс', 'оклад', 'преми']],
+      ['Фриланс', ['фриланс', 'гонорар', 'заказ']],
+      ['Подарки', ['подар']],
+      ['Возврат', ['возврат']],
+      ['Проценты', ['кэшбэк', 'кешбэк', 'кэшбек', 'процент', 'дивиденд', 'начислен']]
+    ]
+  };
+
+  function normalizeCatText(s) {
+    return String(s || '').toLowerCase().replace(/ё/g, 'е');
+  }
+
+  function matchCategoryRules(text, rules) {
+    if (!text) return '';
+    for (let i = 0; i < rules.length; i++) {
+      const words = rules[i][1];
+      for (let j = 0; j < words.length; j++) {
+        if (text.indexOf(words[j]) !== -1) return rules[i][0];
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Подбирает стандартную категорию FinTech по категории банка и комментарию.
+   * Точная стандартная категория сохраняется; неизвестная категория банка
+   * переносится как есть (например, «Переводы»); пустая → «Другое».
+   */
+  function suggestCategory(type, category, comment) {
+    const t = type === 'income' ? 'income' : 'expense';
+    const cat = typeof category === 'string' ? category.trim() : '';
+    const com = typeof comment === 'string' ? comment.trim() : '';
+    const std = CATEGORY_SETS[t].map(function (c) { return c.key; });
+    if (cat && cat !== 'Другое' && std.indexOf(cat) !== -1) return cat;
+    const rules = CATEGORY_RULES[t];
+    const byCat = matchCategoryRules(normalizeCatText(cat), rules);
+    if (byCat) return byCat;
+    const byCom = matchCategoryRules(normalizeCatText(com), rules);
+    if (byCom) return byCom;
+    if (cat && std.indexOf(cat) === -1) return cat.slice(0, MAX_CATEGORY_LEN);
+    return 'Другое';
+  }
+
+  function parseCsvAmount(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return null;
+    let t = String(value).replace(/[\u00A0\u202F]/g, ' ').trim();
+    t = t.replace(/(₽|rub|руб\.?|rur)/gi, '').replace(/\s+/g, '');
+    t = t.replace(/[\u2212\u2013\u2014]/g, '-');
+    let neg = false;
+    if (t.charAt(0) === '-') { neg = true; t = t.slice(1); }
+    else if (t.charAt(0) === '+') t = t.slice(1);
+    t = t.replace(',', '.');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(t)) return null;
+    const parts = t.split('.');
+    const kop = Number(parts[0]) * 100 + Number((parts[1] || '').padEnd(2, '0'));
+    if (!Number.isSafeInteger(kop)) return null;
+    return neg ? -kop : kop;
+  }
+
+  function parseCsvDate(value) {
+    if (typeof value !== 'string') return null;
+    const t = value.trim();
+    let m;
+    if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t))) {
+      const str = m[1] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[3]));
+      return isValidDateStr(str) ? str : null;
+    }
+    if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{4})/.exec(t))) {
+      const str = m[3] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[1]));
+      return isValidDateStr(str) ? str : null;
+    }
+    if ((m = /^(\d{1,2})\.(\d{1,2})\.(\d{2})/.exec(t))) {
+      const str = (2000 + Number(m[3])) + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[1]));
+      return isValidDateStr(str) ? str : null;
+    }
+    if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t))) {
+      const str = m[3] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[1]));
+      return isValidDateStr(str) ? str : null;
+    }
+    return null;
+  }
+
+  function findCsvColumn(header, names) {
+    for (let n = 0; n < names.length; n++) {
+      for (let i = 0; i < header.length; i++) {
+        if (header[i] === names[n]) return i;
+      }
+    }
+    for (let n = 0; n < names.length; n++) {
+      for (let i = 0; i < header.length; i++) {
+        if (header[i].indexOf(names[n]) !== -1) return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Разбирает CSV-выписку банка (или таблицу «дата;сумма;категория;комментарий»).
+   * Разделитель определяется автоматически (; , таб), кавычки и "" поддержаны.
+   * Возвращает { ok:true, transactions:[{type,amount(копейки),category,comment,date}], skipped }
+   * или { ok:false, error:'empty'|'format', skipped? }.
+   */
+  const CSV_ACCOUNT_NAMES = ['счет', 'account'];
+  const CSV_TO_ACCOUNT_NAMES = ['счет получателя', 'счет назначения', 'счет зачисления'];
+  const CSV_DATE_NAMES = ['дата операции', 'дата транзакции', 'дата платежа', 'дата', 'transaction date', 'date'];
+  const CSV_AMOUNT_NAMES = ['сумма операции', 'сумма платежа', 'сумма', 'amount', 'sum'];
+  const CSV_DESC_NAMES = ['описание', 'комментарий', 'назначение платежа', 'назначение', 'description', 'comment', 'memo'];
+  const CSV_CAT_NAMES = ['категория', 'category'];
+  const CSV_SUBCATEGORY_NAMES = ['подкатегория', 'subcategory'];
+  const CSV_TAGS_NAMES = ['теги', 'tags'];
+  const CSV_TYPE_NAMES = ['тип операции', 'тип', 'type'];
+  const CSV_CURRENCY_NAMES = ['валюта', 'currency'];
+  const CSV_FX_AMOUNT_NAMES = ['сумма в валюте', 'сумма валюты', 'fx amount'];
+  const CSV_RATE_NAMES = ['курс', 'курс к рублю', 'rate', 'exchange rate'];
+  const CSV_TO_CURRENCY_NAMES = ['валюта получателя', 'валюта зачисления', 'to currency'];
+  const CSV_TO_AMOUNT_NAMES = ['сумма получателю', 'сумма зачисления', 'to amount'];
+
+  // В CSV новые колонки валюты пишутся как есть (без обёртки csvField:
+  // код/число/курс не содержат разделителя, запятая в курсе — десятичный знак).
+  function fxCsv(s) {
+    return s === undefined || s === null ? '' : String(s);
+  }
+
+  function csvHeaderOf(cols) {
+    return cols.map(function (s) { return String(s || '').trim().toLowerCase().replace(/ё/g, 'е'); });
+  }
+
+  /**
+   * Ищет колонку в строке-заголовке: точное совпадение, затем название колонки
+   * начинается с ожидаемого имени (без цифр, до 60 символов) — чтобы строки-значения
+   * вида «Дата формирования: 27.12.2026, сумма: 100,00» и преамбула «Выписка: дата,
+   * сумма» не принимались за заголовок, а длинные заголовки вроде «Дата совершения
+   * операции по банковской карте» распознавались.
+   */
+  function findHeaderColumn(header, names) {
+    for (let n = 0; n < names.length; n++) {
+      for (let i = 0; i < header.length; i++) {
+        if (header[i] === names[n]) return i;
+      }
+    }
+    for (let n = 0; n < names.length; n++) {
+      for (let i = 0; i < header.length; i++) {
+        const s = header[i];
+        if (s.indexOf(names[n]) === 0 && s.length <= 60 && !/\d/.test(s)) return i;
+      }
+    }
+    return -1;
+  }
+
+  function parseCsvTransactions(text) {
+    if (typeof text !== 'string') return { ok: false, error: 'empty' };
+    const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    if (!clean.trim()) return { ok: false, error: 'empty' };
+
+    // Заголовок ищем в первых 25 строках; разделитель определяем по самой строке
+    // заголовка (; , таб) — преамбула банка может быть любой длины и без разделителей.
+    const lines = clean.split('\n');
+    const lineLimit = Math.min(lines.length, 25);
+    let headerIdx = -1;
+    let delim = '';
+    let header = null;
+    for (let i = 0; i < lineLimit && headerIdx === -1; i++) {
+      const low = lines[i].toLowerCase().replace(/ё/g, 'е');
+      const hasDateWord = low.indexOf('дата') !== -1 || low.indexOf('date') !== -1;
+      const hasAmountWord = low.indexOf('сумм') !== -1 || low.indexOf('amount') !== -1 || low.indexOf('sum') !== -1;
+      if (!hasDateWord || !hasAmountWord) continue;
+      for (const cand of [';', '\t', ',']) {
+        if (lines[i].indexOf(cand) === -1) continue;
+        const cols = splitCsvRows(lines[i] + '\n', cand)[0] || [];
+        const h = csvHeaderOf(cols);
+        if (findHeaderColumn(h, CSV_DATE_NAMES) !== -1 && findHeaderColumn(h, CSV_AMOUNT_NAMES) !== -1) {
+          headerIdx = i;
+          delim = cand;
+          header = h;
+          break;
+        }
+      }
+    }
+    if (headerIdx === -1 || !delim) return { ok: false, error: 'format' };
+
+    const rows = splitCsvRows(clean, delim);
+    // Если в преамбуле были кавычки с переносом строки, индекс заголовка в rows мог сдвинуться
+    if (!rows[headerIdx] || rows[headerIdx].length !== header.length) {
+      headerIdx = -1;
+      for (let r = 0; r < Math.min(rows.length, 40); r++) {
+        const h = csvHeaderOf(rows[r]);
+        if (findHeaderColumn(h, CSV_DATE_NAMES) !== -1 && findHeaderColumn(h, CSV_AMOUNT_NAMES) !== -1) {
+          headerIdx = r;
+          header = h;
+          break;
+        }
+      }
+      if (headerIdx === -1) return { ok: false, error: 'format' };
+    }
+
+    const iDate = findCsvColumn(header, CSV_DATE_NAMES);
+    const iAmount = findCsvColumn(header, CSV_AMOUNT_NAMES);
+    const iDesc = findCsvColumn(header, CSV_DESC_NAMES);
+    const iSub = findCsvColumn(header, CSV_SUBCATEGORY_NAMES);
+    let iCat = findCsvColumn(header, CSV_CAT_NAMES);
+    // «подкатегория» содержит «категория» — не путаем её с колонкой категории.
+    if (iSub !== -1 && iCat === iSub) iCat = -1;
+    const iTags = findCsvColumn(header, CSV_TAGS_NAMES);
+    const iType = findCsvColumn(header, CSV_TYPE_NAMES);
+    const iFxAmount = findCsvColumn(header, CSV_FX_AMOUNT_NAMES);
+    const iRate = findCsvColumn(header, CSV_RATE_NAMES);
+    const iToCurrency = findCsvColumn(header, CSV_TO_CURRENCY_NAMES);
+    const iToAmount = findCsvColumn(header, CSV_TO_AMOUNT_NAMES);
+    // «валюта» — точное совпадение, иначе подстрока, но не «сумма в валюте» и не валюта получателя.
+    let iCurrency = -1;
+    for (let n = 0; n < CSV_CURRENCY_NAMES.length && iCurrency === -1; n++) {
+      iCurrency = header.indexOf(CSV_CURRENCY_NAMES[n]);
+    }
+    if (iCurrency === -1) {
+      for (let n = 0; n < CSV_CURRENCY_NAMES.length && iCurrency === -1; n++) {
+        const nm = CSV_CURRENCY_NAMES[n];
+        const idx = header.findIndex(function (h, i) {
+          return i !== iToCurrency && i !== iFxAmount && h.indexOf(nm) !== -1 &&
+            h.indexOf('сумм') === -1 && h.indexOf('amount') === -1 &&
+            h.indexOf('получател') === -1 && h.indexOf('зачислен') === -1;
+        });
+        if (idx !== -1) iCurrency = idx;
+      }
+    }
+    if (iCurrency === iFxAmount || iCurrency === iToCurrency) iCurrency = -1;
+    const iToAcc = findCsvColumn(header, CSV_TO_ACCOUNT_NAMES);
+    let iAcc = -1;
+    for (let n = 0; n < CSV_ACCOUNT_NAMES.length && iAcc === -1; n++) {
+      for (let i = 0; i < header.length; i++) {
+        if (i === iToAcc) continue;
+        if (header[i] === CSV_ACCOUNT_NAMES[n]) { iAcc = i; break; }
+      }
+      if (iAcc === -1) {
+        for (let i = 0; i < header.length; i++) {
+          if (i === iToAcc) continue;
+          if (header[i].indexOf(CSV_ACCOUNT_NAMES[n]) !== -1) { iAcc = i; break; }
+        }
+      }
+    }
+    if (iDate === -1 || iAmount === -1) return { ok: false, error: 'format' };
+
+    const transactions = [];
+    let skipped = 0;
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const row = rows[r];
+      if (!row || !row.some(function (s) { return String(s || '').trim(); })) continue;
+      const date = parseCsvDate(String(row[iDate] || ''));
+      const signed = parseCsvAmount(row[iAmount]);
+      if (!date || signed === null || signed === 0) { skipped += 1; continue; }
+      let type = signed < 0 ? 'expense' : 'income';
+      if (iType !== -1) {
+        const tv = String(row[iType] || '').toLowerCase();
+        if (/перевод|transfer/.test(tv)) type = 'transfer';
+        else if (/расход|списан|дебет|debit|expense/.test(tv)) type = 'expense';
+        else if (/доход|поступ|кредит|income|credit/.test(tv)) type = 'income';
+      }
+      const amount = Math.abs(signed);
+      if (amount > MAX_AMOUNT_KOPECKS) { skipped += 1; continue; }
+      const accountName = iAcc !== -1 ? String(row[iAcc] || '').trim() : '';
+      let comment = iDesc !== -1 ? String(row[iDesc] || '').trim() : '';
+      comment = comment.slice(0, MAX_COMMENT_LEN);
+      if (type === 'transfer') {
+        const tr = { type: 'transfer', amount, category: '', comment, date };
+        // 0.7.4: валюта списания (у рублёвого перевода тройки нет).
+        if (iCurrency !== -1 && iFxAmount !== -1 && iRate !== -1) {
+          const cur = normalizeCurrencyCode(String(row[iCurrency] || '').trim());
+          if (cur) {
+            const fxParsed = parseAmountToKopecks(String(row[iFxAmount] || '').trim().replace(/^[+\-\u2212\u2013]/, ''));
+            const rateParsed = parseRateInput(String(row[iRate] || '').trim());
+            if (fxParsed !== null && rateParsed.ok) {
+              tr.currency = cur;
+              tr.fxAmount = fxParsed;
+              tr.rate = rateParsed.rate;
+            }
+          }
+        }
+        // валюта и сумма зачисления (для кросс-валютных переводов)
+        if (iToAmount !== -1) {
+          const rawToCur = iToCurrency !== -1 ? String(row[iToCurrency] || '').trim() : '';
+          const rawToAmt = String(row[iToAmount] || '').trim();
+          if (rawToCur || rawToAmt) {
+            const tc = normalizeCurrencyCode(rawToCur);
+            if (tc === null) { skipped += 1; continue; }
+            // Сумма зачисления — только положительная: знак минус/тире — невалидная строка.
+            if (/^[-\u2212\u2013]/.test(rawToAmt)) { skipped += 1; continue; }
+            const ta = parseAmountToKopecks(rawToAmt.replace(/^\+/, ''));
+            if (ta === null) { skipped += 1; continue; }
+            tr.toAmount = ta;
+            if (tc) tr.toCurrency = tc;
+          }
+        }
+        if (iAcc !== -1) tr.accountName = accountName;
+        if (iToAcc !== -1) tr.toAccountName = String(row[iToAcc] || '').trim();
+        transactions.push(tr);
+        continue;
+      }
+      const rawCategory = iCat !== -1 ? String(row[iCat] || '').trim() : '';
+      const category = suggestCategory(type, rawCategory, comment);
+      const rawSub = iSub !== -1 ? String(row[iSub] || '').trim().replace(/\s+/g, ' ') : '';
+      const subcategory = rawSub.slice(0, MAX_SUBCATEGORY_LEN).trim();
+      const tags = iTags !== -1 ? normalizeStoredTags(String(row[iTags] || '')) : [];
+      // Валюта строки: нужны все три поля (код, сумма в валюте, курс), иначе строка — в рублях.
+      let currency = '';
+      let fxAmount = 0;
+      let rate = 0;
+      if (iCurrency !== -1 && iFxAmount !== -1 && iRate !== -1) {
+        const cur = normalizeCurrencyCode(String(row[iCurrency] || '').trim());
+        if (cur) {
+          // Знак суммы в валюте (как и в «Сумме»): ASCII +/−, минус «−» и тире «–».
+          const fxParsed = parseAmountToKopecks(String(row[iFxAmount] || '').trim().replace(/^[+\-\u2212\u2013]/, ''));
+          const rateParsed = parseRateInput(String(row[iRate] || '').trim());
+          if (fxParsed !== null && rateParsed.ok) {
+            currency = cur;
+            fxAmount = fxParsed;
+            rate = rateParsed.rate;
+          }
+        }
+      }
+      const tx = { type, amount, category, comment, date };
+      if (subcategory) tx.subcategory = subcategory;
+      if (tags.length) tx.tags = tags;
+      if (currency) {
+        tx.currency = currency;
+        tx.fxAmount = fxAmount;
+        tx.rate = rate;
+      }
+      if (iAcc !== -1) tx.accountName = accountName;
+      transactions.push(tx);
+    }
+    if (!transactions.length) return { ok: false, error: 'empty', skipped };
+    return { ok: true, transactions, skipped };
+  }
+
+  function hashKey(s) {
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  }
+
+  /**
+   * Добавляет распарсенные CSV-операции к данным с дедупликацией:
+   * id = 'csv-<хэш>'; одинаковые строки в одном файле получают суффикс -2, -3…
+   * Повторный импорт того же файла дублей не создаёт.
+   */
+  function importCsvTransactions(data, list, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const accounts = listAccounts(base);
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const findById = function (id) {
+      if (!validAccountId(id)) return null;
+      return accounts.find(function (a) { return a.id === id; }) || null;
+    };
+    const findByName = function (name) {
+      const nm = String(name || '').trim().toLowerCase();
+      if (!nm) return null;
+      return accounts.find(function (a) { return a.name.toLowerCase() === nm; }) || null;
+    };
+    const optAcc = findById(opts.accountId);
+    const existing = Object.create(null);
+    for (let i = 0; i < base.transactions.length; i++) existing[base.transactions[i].id] = true;
+    const seen = Object.create(null);
+    const transactions = base.transactions.slice();
+    let added = 0;
+    let duplicates = 0;
+    let skipped = 0;
+    const items = Array.isArray(list) ? list : [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item) { skipped += 1; continue; }
+      if (item.type !== 'income' && item.type !== 'expense' && item.type !== 'transfer') { skipped += 1; continue; }
+      let key;
+      let input;
+      if (item.type === 'transfer') {
+        const from = findById(item.accountId) || findByName(item.accountName);
+        const to = findById(item.toAccountId) || findByName(item.toAccountName);
+        if (!from || !to || from.id === to.id) { skipped += 1; continue; }
+        const keyParts = [item.date, 'transfer', item.amount, '', item.comment, from.id, to.id];
+        const hasFx = !!(item.currency && Number.isSafeInteger(item.fxAmount) && item.fxAmount > 0 && Number.isSafeInteger(item.rate) && item.rate > 0);
+        // Для старых рублёвых переводов ключ прежний; валютные поля дописываем только когда они есть.
+        if (hasFx || item.toCurrency || item.toAmount !== undefined) {
+          keyParts.push(item.currency || '', item.fxAmount || '', item.rate || '', item.toCurrency || '', item.toAmount || '');
+        }
+        key = keyParts.join('|');
+        input = {
+          type: 'transfer', date: item.date, comment: item.comment,
+          accountId: from.id === DEFAULT_ACCOUNT_ID ? undefined : from.id,
+          toAccountId: to.id
+        };
+        if (hasFx) {
+          input.currency = item.currency;
+          input.fxAmountKopecks = item.fxAmount;
+          input.rate = item.rate;
+        } else {
+          input.amountKopecks = item.amount;
+        }
+        if (item.toAmount !== undefined) input.toAmountKopecks = item.toAmount;
+        if (item.toCurrency) input.toCurrency = item.toCurrency;
+      } else {
+        const acc = findById(item.accountId) || findByName(item.accountName) || optAcc || accounts[0];
+        const accId = acc ? acc.id : DEFAULT_ACCOUNT_ID;
+        // Для «Основного» ключ прежний — id старых CSV-операций не меняются (дедупликация после обновления).
+        key = accId === DEFAULT_ACCOUNT_ID
+          ? [item.date, item.type, item.amount, item.category, item.comment].join('|')
+          : [item.date, item.type, item.amount, item.category, item.comment, accId].join('|');
+        input = {
+          type: item.type, amountKopecks: item.amount, category: item.category, date: item.date,
+          comment: item.comment, accountId: accId === DEFAULT_ACCOUNT_ID ? undefined : accId,
+          subcategory: item.subcategory || '', tags: item.tags || []
+        };
+        if (item.currency && Number.isSafeInteger(item.fxAmount) && item.fxAmount > 0 && Number.isSafeInteger(item.rate) && item.rate > 0) {
+          input.currency = item.currency;
+          input.fxAmountKopecks = item.fxAmount;
+          input.rate = item.rate;
+        }
+      }
+      const h = hashKey(key);
+      const k = (seen[h] || 0) + 1;
+      seen[h] = k;
+      const id = 'csv-' + h + (k > 1 ? '-' + k : '');
+      if (existing[id]) { duplicates += 1; continue; }
+      const built = buildTransaction(input, { now: now + added, id: id });
+      if (!built.ok) { skipped += 1; continue; }
+      // 0.7.4: валюта операции/перевода должна подходить счёту (архивные счета для импорта допустимы).
+      if (validateTxAccounts(base, built.tx, null, { allowArchived: true })) { skipped += 1; continue; }
+      existing[id] = true;
+      transactions.push(built.tx);
+      added += 1;
+    }
+    return {
+      data: composeData(transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)),
+      added,
+      duplicates,
+      skipped
+    };
+  }
+
+  // ============================ Экспорт / импорт / хранилище ============================
+
+  /** Готовит объект резервной копии для скачивания в JSON. */
+  function exportData(data, now, profileName) {
+    const base = normalizeData(data);
+    const ts = now === undefined ? Date.now() : now;
+    const out = {
+      app: APP_ID,
+      version: DATA_VERSION,
+      exportedAt: new Date(ts).toISOString(),
+      transactions: base.transactions.map(function (t) {
+        const tx = { id: t.id, type: t.type, amount: t.amount, category: t.category, date: t.date, comment: t.comment, createdAt: t.createdAt };
+        if (t.accountId) tx.accountId = t.accountId;
+        if (t.type === 'transfer' && t.toAccountId) tx.toAccountId = t.toAccountId;
+        if (t.subcategory) tx.subcategory = t.subcategory;
+        if (t.tags && t.tags.length) tx.tags = t.tags.slice();
+        if (t.splits && t.splits.length) {
+          tx.splits = t.splits.map(function (p) {
+            const o = { category: p.category, amount: p.amount };
+            if (p.subcategory) o.subcategory = p.subcategory;
+            return o;
+          });
+        }
+        if (t.currency) {
+          tx.currency = t.currency;
+          tx.fxAmount = t.fxAmount;
+          tx.rate = t.rate;
+        }
+        if (t.toAmount !== undefined) {
+          tx.toAmount = t.toAmount;
+          if (t.toCurrency) tx.toCurrency = t.toCurrency;
+        }
+        return tx;
+      }),
+      recurring: base.recurring.map(function (r) {
+        const rec = { id: r.id, type: r.type, amount: r.amount, category: r.category, comment: r.comment, day: r.day, active: r.active, startDate: r.startDate, nextDate: r.nextDate, createdAt: r.createdAt };
+        if (r.accountId) rec.accountId = r.accountId;
+        if (r.tags && r.tags.length) rec.tags = r.tags.slice();
+        return rec;
+      })
+    };
+    const pn = normalizeProfileName(profileName);
+    if (pn) out.profileName = pn;
+    if (base.budgets && base.budgets.length) {
+      out.budgets = base.budgets.map(function (b) {
+        return { id: b.id, category: b.category, limit: b.limit, createdAt: b.createdAt };
+      });
+    }
+    if (base.goals && base.goals.length) {
+      out.goals = base.goals.map(function (g) {
+        return { id: g.id, title: g.title, target: g.target, saved: g.saved, deadline: g.deadline, createdAt: g.createdAt };
+      });
+    }
+    if (base.categories) {
+      out.categories = { expense: base.categories.expense.slice(), income: base.categories.income.slice() };
+    }
+    if (base.accounts && base.accounts.length) {
+      out.accounts = base.accounts.map(cloneAccount);
+    }
+    if (base.plans && base.plans.length) {
+      out.plans = base.plans.map(function (p) {
+        return { id: p.id, type: p.type, amount: p.amount, category: p.category, comment: p.comment, monthly: p.monthly, month: p.month, createdAt: p.createdAt };
+      });
+    }
+    if (base.settings) {
+      out.settings = { monthStart: base.settings.monthStart };
+    }
+    if (base.subcategories) {
+      const subs = cloneSubcategories(base.subcategories);
+      if (Object.keys(subs).length) out.subcategories = subs;
+    }
+    if (base.categoryStyles) {
+      const styles = cloneCategoryStyles(base.categoryStyles);
+      if (Object.keys(styles).length) out.categoryStyles = styles;
+    }
+    if (base.templates && base.templates.length) {
+      out.templates = base.templates.map(function (t) {
+        const tpl = { id: t.id, type: t.type, amount: t.amount, category: t.category, comment: t.comment, createdAt: t.createdAt };
+        if (t.subcategory) tpl.subcategory = t.subcategory;
+        if (t.tags && t.tags.length) tpl.tags = t.tags.slice();
+        if (t.accountId) tpl.accountId = t.accountId;
+        return tpl;
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Разбирает резервную копию (строку JSON или объект): наш экспорт, новый
+   * формат { version, transactions } или старый массив. Возвращает
+   * { ok: true, data, imported, skipped } или { ok: false, error: 'json'|'format' }.
+   */
+  function importData(input) {
+    let raw = input;
+    if (typeof input === 'string') {
+      try {
+        raw = JSON.parse(input);
+      } catch (e) {
+        return { ok: false, error: 'json' };
+      }
+    }
+    if (Array.isArray(raw)) {
+      const n = normalizeList(raw, true);
+      return {
+        ok: true,
+        data: { version: DATA_VERSION, transactions: n.transactions, recurring: [] },
+        imported: n.transactions.length,
+        skipped: n.skipped
+      };
+    }
+    if (raw && typeof raw === 'object') {
+      if (raw.app !== undefined && raw.app !== APP_ID) return { ok: false, error: 'format' };
+      if (Array.isArray(raw.transactions)) {
+        const rawAccounts = Array.isArray(raw.accounts) ? raw.accounts : [];
+        const accList = normalizeAccountList(raw.accounts);
+        const accounts = normalizeAccounts(raw.accounts);
+        const n = normalizeList(raw.transactions, false, accounts);
+        const rawRec = Array.isArray(raw.recurring) ? raw.recurring : [];
+        const recurring = normalizeRecurringList(raw.recurring, accounts);
+        const rawBudgets = Array.isArray(raw.budgets) ? raw.budgets : [];
+        const budgets = normalizeBudgetList(raw.budgets);
+        const rawGoals = Array.isArray(raw.goals) ? raw.goals : [];
+        const goals = normalizeGoalList(raw.goals);
+        const categories = normalizeCategories(raw.categories);
+        const rawPlans = Array.isArray(raw.plans) ? raw.plans : [];
+        const plans = normalizePlanList(raw.plans);
+        const settings = normalizeSettings(raw.settings);
+        const rawTemplates = Array.isArray(raw.templates) ? raw.templates : [];
+        const templates = normalizeTemplateList(raw.templates, accounts);
+        const subcategories = normalizeSubcategories(raw.subcategories);
+        const categoryStyles = normalizeCategoryStyles(raw.categoryStyles);
+        let catSkipped = 0;
+        if (raw.categories && typeof raw.categories === 'object' && !Array.isArray(raw.categories)) {
+          for (const type of ['expense', 'income']) {
+            if (!Array.isArray(raw.categories[type])) continue;
+            const clean = normalizeCategoryList(raw.categories[type]);
+            catSkipped += Math.max(0, raw.categories[type].length - (clean ? clean.length : 0));
+          }
+        }
+        const out = {
+          ok: true,
+          data: composeData(n.transactions, recurring, budgets, goals, categories, accounts, plans, settings, {
+            subcategories: subcategories,
+            categoryStyles: categoryStyles,
+            templates: templates
+          }),
+          imported: n.transactions.length,
+          skipped: n.skipped + Math.max(0, rawRec.length - recurring.length) +
+            Math.max(0, rawBudgets.length - budgets.length) + Math.max(0, rawGoals.length - goals.length) +
+            catSkipped + Math.max(0, rawAccounts.length - accList.length) + Math.max(0, rawPlans.length - plans.length) +
+            Math.max(0, rawTemplates.length - templates.length)
+        };
+        const pn = normalizeProfileName(raw.profileName);
+        if (pn) out.profileName = pn;
+        return out;
+      }
+    }
+    return { ok: false, error: 'format' };
+  }
+
+  /**
+   * Читает данные из localStorage-подобного хранилища. Если новых данных нет,
+   * но есть старый ключ FinTech (finspa.transactions.v1) — мигрирует его.
+   * Возвращает { data, migrated }.
+   */
+  function loadData(storage) {
+    if (!storage || typeof storage.getItem !== 'function') {
+      return { data: emptyData(), migrated: false };
+    }
+    let rawNew = null;
+    try { rawNew = storage.getItem(STORAGE_KEY); } catch (e) { rawNew = null; }
+    if (rawNew) {
+      try {
+        const parsed = JSON.parse(rawNew);
+        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.transactions)) {
+          return { data: normalizeData(parsed), migrated: false };
+        }
+      } catch (e) { /* пробуем старый ключ ниже */ }
+    }
+    let rawLegacy = null;
+    try { rawLegacy = storage.getItem(LEGACY_STORAGE_KEY); } catch (e) { rawLegacy = null; }
+    if (rawLegacy) {
+      try {
+        const parsed = JSON.parse(rawLegacy);
+        if (Array.isArray(parsed)) {
+          const data = normalizeData(parsed);
+          return { data, migrated: true };
+        }
+      } catch (e) { /* пустые данные */ }
+    }
+    return { data: emptyData(), migrated: false };
+  }
+
+  /** Сохраняет данные; возвращает true при успехе, false если хранилище недоступно/переполнено. */
+  function saveData(storage, data) {
+    if (!storage || typeof storage.setItem !== 'function') return false;
+    try {
+      const base = normalizeData(data);
+      storage.setItem(STORAGE_KEY, JSON.stringify(base));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** Удаляет и новые, и старые ключи данных. */
+  function clearData(storage) {
+    if (!storage) return false;
+    let ok = true;
+    try { if (typeof storage.removeItem === 'function') storage.removeItem(STORAGE_KEY); } catch (e) { ok = false; }
+    try { if (typeof storage.removeItem === 'function') storage.removeItem(LEGACY_STORAGE_KEY); } catch (e) { ok = false; }
+    return ok;
+  }
+
+  // ============================ Профили (0.4.0) ============================
+
+  function isPlainObject(v) {
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+
+  /** Название профиля: trim, схлопывание пробелов, 1..MAX_PROFILE_NAME_LEN; иначе null. */
+  function normalizeProfileName(name) {
+    if (typeof name !== 'string') return null;
+    const nm = name.trim().replace(/\s+/g, ' ');
+    if (!nm || nm.length > MAX_PROFILE_NAME_LEN) return null;
+    return nm;
+  }
+
+  function validProfileId(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(id);
+  }
+
+  let profileSeq = 0;
+
+  function generateProfileId(now) {
+    profileSeq += 1;
+    const base = now === undefined ? Date.now() : now;
+    return 'p-' + Number(base).toString(36) + '-' + profileSeq.toString(36) + '-' +
+      Math.floor(Math.random() * 0x100000).toString(36);
+  }
+
+  function profileKey(id) {
+    return PROFILE_KEY_PREFIX + id;
+  }
+
+  function profileHasContent(data) {
+    return !!(data && (
+      (Array.isArray(data.transactions) && data.transactions.length) ||
+      (Array.isArray(data.recurring) && data.recurring.length) ||
+      (Array.isArray(data.budgets) && data.budgets.length) ||
+      (Array.isArray(data.goals) && data.goals.length) ||
+      (Array.isArray(data.accounts) && data.accounts.length) ||
+      (Array.isArray(data.plans) && data.plans.length) ||
+      (Array.isArray(data.templates) && data.templates.length) ||
+      !!data.settings ||
+      !!data.categories ||
+      !!data.subcategories ||
+      !!data.categoryStyles
+    ));
+  }
+
+  /** Записывает индекс профилей; true при успехе. */
+  function saveProfilesIndex(storage, idx) {
+    if (!storage || typeof storage.setItem !== 'function') return false;
+    try {
+      storage.setItem(PROFILES_KEY, JSON.stringify({
+        version: 1,
+        activeId: idx.activeId || null,
+        migratedLegacy: !!idx.migratedLegacy,
+        list: idx.list.map(function (p) {
+          return { id: p.id, name: p.name, createdAt: p.createdAt, updatedAt: p.updatedAt };
+        })
+      }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** Читает индекс профилей: { list: [{id,name,createdAt,updatedAt}], activeId, migratedLegacy }. */
+  function loadProfiles(storage) {
+    const empty = { list: [], activeId: null, migratedLegacy: false };
+    if (!storage || typeof storage.getItem !== 'function') return empty;
+    let raw = null;
+    try { raw = storage.getItem(PROFILES_KEY); } catch (e) { raw = null; }
+    if (!raw) return empty;
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { return empty; }
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.list)) return empty;
+    const list = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < parsed.list.length && list.length < MAX_PROFILES; i++) {
+      const p = parsed.list[i];
+      if (!isPlainObject(p) || !validProfileId(p.id) || seen[p.id]) continue;
+      const name = normalizeProfileName(p.name);
+      if (!name) continue;
+      seen[p.id] = true;
+      const created = (Number.isFinite(p.createdAt) && p.createdAt > 0) ? Math.floor(p.createdAt) : 0;
+      const updated = (Number.isFinite(p.updatedAt) && p.updatedAt > 0) ? Math.floor(p.updatedAt) : created;
+      list.push({ id: p.id, name: name, createdAt: created, updatedAt: updated });
+    }
+    const activeId = (typeof parsed.activeId === 'string' && seen[parsed.activeId]) ? parsed.activeId : null;
+    return { list: list, activeId: activeId, migratedLegacy: !!parsed.migratedLegacy };
+  }
+
+  /** Создаёт профиль (с данными или пустой) и делает его активным. */
+  function createProfile(storage, name, data, opts) {
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
+      return { ok: false, error: 'storage' };
+    }
+    opts = opts || {};
+    const nm = normalizeProfileName(name);
+    if (!nm) return { ok: false, error: 'name' };
+    const idx = loadProfiles(storage);
+    if (idx.list.length >= MAX_PROFILES) return { ok: false, error: 'limit' };
+    const lower = nm.toLowerCase();
+    if (idx.list.some(function (p) { return p.name.toLowerCase() === lower; })) return { ok: false, error: 'duplicate' };
+    const ts = Number.isFinite(opts.now) ? Math.floor(opts.now) : Date.now();
+    let id = validProfileId(opts.id) ? opts.id : generateProfileId(ts);
+    if (validProfileId(opts.id) && idx.list.some(function (p) { return p.id === id; })) return { ok: false, error: 'storage' };
+    if (!validProfileId(opts.id)) {
+      while (idx.list.some(function (p) { return p.id === id; })) id = generateProfileId(ts);
+    }
+    const profile = { id: id, name: nm, createdAt: ts, updatedAt: ts };
+    const normalized = normalizeData(data === undefined || data === null ? emptyData() : data);
+    try {
+      storage.setItem(profileKey(id), JSON.stringify(normalized));
+    } catch (e) {
+      return { ok: false, error: 'storage' };
+    }
+    const idxNext = { list: idx.list.concat([profile]), activeId: id, migratedLegacy: idx.migratedLegacy };
+    if (!saveProfilesIndex(storage, idxNext)) {
+      try { if (typeof storage.removeItem === 'function') storage.removeItem(profileKey(id)); } catch (e) { /* нечего чистить */ }
+      return { ok: false, error: 'storage' };
+    }
+    return { ok: true, profile: profile, data: normalized };
+  }
+
+  /** Переименовывает профиль (уникальное имя без учёта регистра). */
+  function renameProfile(storage, id, name, opts) {
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
+      return { ok: false, error: 'storage' };
+    }
+    const nm = normalizeProfileName(name);
+    if (!nm) return { ok: false, error: 'name' };
+    const idx = loadProfiles(storage);
+    const i = idx.list.findIndex(function (p) { return p.id === id; });
+    if (i === -1) return { ok: false, error: 'not_found' };
+    const lower = nm.toLowerCase();
+    if (idx.list.some(function (p, j) { return j !== i && p.name.toLowerCase() === lower; })) {
+      return { ok: false, error: 'duplicate' };
+    }
+    const ts = Number.isFinite(opts && opts.now) ? Math.floor(opts.now) : Date.now();
+    const prev = idx.list[i];
+    const profile = { id: prev.id, name: nm, createdAt: prev.createdAt, updatedAt: ts };
+    idx.list[i] = profile;
+    if (!saveProfilesIndex(storage, idx)) return { ok: false, error: 'storage' };
+    return { ok: true, profile: profile };
+  }
+
+  /** Удаляет профиль и его данные; если он был активным — активным становится первый из оставшихся. */
+  function deleteProfile(storage, id) {
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
+      return { ok: false, error: 'storage' };
+    }
+    const idx = loadProfiles(storage);
+    const i = idx.list.findIndex(function (p) { return p.id === id; });
+    if (i === -1) return { ok: false, error: 'not_found' };
+    const profile = idx.list[i];
+    const list = idx.list.filter(function (_, j) { return j !== i; });
+    let activeId = idx.activeId;
+    if (activeId === id) activeId = list.length ? list[0].id : null;
+    // Сначала индекс: если запись не удалась, профиль и его данные остаются целы.
+    if (!saveProfilesIndex(storage, { list: list, activeId: activeId, migratedLegacy: idx.migratedLegacy })) {
+      return { ok: false, error: 'storage' };
+    }
+    try {
+      if (typeof storage.removeItem === 'function') storage.removeItem(profileKey(id));
+    } catch (e) { /* ключ данных осиротел — профиль уже удалён из индекса */ }
+    return { ok: true, activeId: activeId, profile: profile };
+  }
+
+  /** Запоминает активный (последний открытый) профиль; id=null — снять выбор. */
+  function setActiveProfile(storage, id) {
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
+      return { ok: false, error: 'storage' };
+    }
+    const idx = loadProfiles(storage);
+    if (id === null || id === undefined) {
+      idx.activeId = null;
+    } else {
+      if (!idx.list.some(function (p) { return p.id === id; })) return { ok: false, error: 'not_found' };
+      idx.activeId = id;
+    }
+    if (!saveProfilesIndex(storage, idx)) return { ok: false, error: 'storage' };
+    return { ok: true, activeId: idx.activeId };
+  }
+
+  /** Читает данные профиля; если ключа нет или он битый — пустые данные. */
+  function readProfileData(storage, id) {
+    if (!storage || typeof storage.getItem !== 'function' || !validProfileId(id)) return emptyData();
+    let raw = null;
+    try { raw = storage.getItem(profileKey(id)); } catch (e) { raw = null; }
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (isPlainObject(parsed) && Array.isArray(parsed.transactions)) return normalizeData(parsed);
+      } catch (e) { /* пустые данные */ }
+    }
+    return emptyData();
+  }
+
+  /** Сохраняет данные профиля и обновляет updatedAt; false — профиля нет или запись не удалась. */
+  function writeProfileData(storage, id, data, now) {
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') return false;
+    const idx = loadProfiles(storage);
+    const i = idx.list.findIndex(function (p) { return p.id === id; });
+    if (i === -1) return false;
+    try {
+      storage.setItem(profileKey(id), JSON.stringify(normalizeData(data)));
+    } catch (e) {
+      return false;
+    }
+    const ts = Number.isFinite(now) ? Math.floor(now) : Date.now();
+    const prev = idx.list[i];
+    idx.list[i] = { id: prev.id, name: prev.name, createdAt: prev.createdAt, updatedAt: ts };
+    return saveProfilesIndex(storage, idx);
+  }
+
+  /** Очищает данные профиля (сам профиль остаётся). */
+  function clearProfileData(storage, id, now) {
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') return false;
+    const idx = loadProfiles(storage);
+    const i = idx.list.findIndex(function (p) { return p.id === id; });
+    if (i === -1) return false;
+    try {
+      storage.setItem(profileKey(id), JSON.stringify(emptyData()));
+    } catch (e) {
+      return false;
+    }
+    const ts = Number.isFinite(now) ? Math.floor(now) : Date.now();
+    const prev = idx.list[i];
+    idx.list[i] = { id: prev.id, name: prev.name, createdAt: prev.createdAt, updatedAt: ts };
+    return saveProfilesIndex(storage, idx);
+  }
+
+  /**
+   * Миграция версии <= 0.3.0: если профилей ещё нет, а в старом ключе есть
+   * данные — создаёт профиль «Основной» с ними, убирает старые ключи и ставит
+   * флаг migratedLegacy (чтобы удаление профиля не воскресило старые данные).
+   * Возвращает { migrated, created, profile }.
+   */
+  function migrateLegacyProfile(storage, now) {
+    const none = { migrated: false, created: false, profile: null };
+    if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') return none;
+    const idx = loadProfiles(storage);
+    if (idx.list.length > 0 || idx.migratedLegacy) return none;
+    const res = loadData(storage);
+    if (!profileHasContent(res.data)) return none;
+    const ts = Number.isFinite(now) ? Math.floor(now) : Date.now();
+    const created = createProfile(storage, LEGACY_PROFILE_NAME, res.data, { now: ts });
+    if (!created.ok) return none;
+    try { if (typeof storage.removeItem === 'function') storage.removeItem(STORAGE_KEY); } catch (e) { /* флаг ниже */ }
+    try { if (typeof storage.removeItem === 'function') storage.removeItem(LEGACY_STORAGE_KEY); } catch (e) { /* флаг ниже */ }
+    const idx2 = loadProfiles(storage);
+    idx2.migratedLegacy = true;
+    saveProfilesIndex(storage, idx2);
+    return { migrated: !!res.migrated, created: true, profile: created.profile };
+  }
+
+  // ============================ Автополучение операций (0.7.3) ============================
+
+  const MAX_BANK_PROCESSED = 300;
+  const BANK_PROCESSED_KEY = 'fintech.banknotes.v1';
+
+  const BANK_AMOUNT_RE = /([+-])?\s?(\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s?(₽|руб(?:\.|лей|ля)?(?![а-яёa-z])|rub(?![a-z])|rur(?![a-z])|р\.|р(?![а-яёa-z.]))/gi;
+  const BANK_SKIP_RE = /(?:баланс|доступн|остат|лимит|бонус|балл|накоплен|задолжен|минимальн|средств на)/gi;
+  const BANK_EXPENSE_RE = /(?:покупк[а-яё]*|оплат[а-яё]*|оплач[а-яё]*|списан[а-яё]*|списал[а-яё]*|снят[а-яё]*|платеж[а-яё]*|платёж[а-яё]*|расход[а-яё]*|перевод[а-яё]*|потрат[а-яё]*|потрач[а-яё]*|трат[а-яё]*)/gi;
+  const BANK_INCOME_RE = /(?:поступлен[а-яё]*|зачислен[а-яё]*|пополнен[а-яё]*|получен[а-яё]*|возврат[а-яё]*|кэшб[эе]к[а-яё]*|кешб[эе]к[а-яё]*|процент[а-яё]*|начислен[а-яё]*|доход[а-яё]*|пришл[а-яё]*|перевод\s+от|перевод\s+поступил|перевод\s+получен)/gi;
+  const BANK_TRANSFER_IN_RE = /^перевод\s+(?:от|поступил|получен)/i;
+
+  function bankNormalizeText(s) {
+    return String(s || '')
+      .replace(/[\u00A0\u202F\u2009]/g, ' ')
+      .replace(/[\u2212\u2013\u2014]/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /** Все суммы с валютой из текста уведомления: [{amountKopecks|null, sign, start, end, prefix}]. */
+  function bankAmountMatches(text) {
+    const out = [];
+    const re = new RegExp(BANK_AMOUNT_RE.source, 'gi');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const kop = parseCsvAmount(m[2]);
+      if (kop === 0) continue;
+      out.push({
+        amountKopecks: kop, // null — сумма не помещается в безопасное целое (переполнение)
+        sign: m[1] || '',
+        start: m.index,
+        end: re.lastIndex,
+        prefix: text.slice(Math.max(0, m.index - 28), m.index)
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Пропускать ли сумму по префиксу (28 символов до суммы):
+   * - слово-пропуск («Баланс/Доступно/Лимит…») без слова операции после него
+   *   или позже слова операции — сумма пропускается («Баланс: 10 000 ₽»);
+   * - если после слова-пропуска есть слово операции, но между ними нет
+   *   отдельной валютной суммы — это оборот пропуска («Минимальный платёж
+   *   500 ₽», «Доступно к оплате 500 ₽», «Бонус за покупку 500 ₽») —
+   *   сумма пропускается;
+   * - если между словом-пропуском и словом операции уже была своя сумма
+   *   («Баланс: 10 000 ₽. Покупка 540 ₽») — слово операции относится к
+   *   текущей сумме, она не пропускается.
+   */
+  function bankAmountSkipped(prefix) {
+    let lastSkip = -1;
+    const rs = new RegExp(BANK_SKIP_RE.source, 'gi');
+    let m;
+    while ((m = rs.exec(prefix)) !== null) {
+      lastSkip = m.index;
+      if (rs.lastIndex === m.index) rs.lastIndex += 1;
+    }
+    if (lastSkip < 0) return false;
+    let lastOp = -1;
+    const exp = bankKeywordMatches(BANK_EXPENSE_RE, prefix, 0, prefix.length);
+    const inc = bankKeywordMatches(BANK_INCOME_RE, prefix, 0, prefix.length);
+    if (exp.length) lastOp = Math.max(lastOp, exp[exp.length - 1].index);
+    if (inc.length) lastOp = Math.max(lastOp, inc[inc.length - 1].index);
+    if (lastSkip > lastOp) return true;
+    const tail = prefix.slice(lastSkip, lastOp);
+    return !new RegExp(BANK_AMOUNT_RE.source, 'i').test(tail);
+  }
+
+  function bankKeywordMatches(re, text, from, to) {
+    const out = [];
+    const rx = new RegExp(re.source, 'gi');
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+      const idx = m.index;
+      if (idx < from || idx + m[0].length > to) continue;
+      // «Перевод от/поступил» — это поступление, а не расход.
+      if (re === BANK_EXPENSE_RE && BANK_TRANSFER_IN_RE.test(text.slice(idx))) continue;
+      out.push({ index: idx, word: m[0] });
+      if (rx.lastIndex === m.index) rx.lastIndex += 1;
+    }
+    return out;
+  }
+
+  /** Направление операции по ключевым словам рядом с суммой, затем по всему тексту. */
+  function bankDirection(text, amountStart) {
+    const before = text.slice(Math.max(0, amountStart - 64), amountStart);
+    const expB = bankKeywordMatches(BANK_EXPENSE_RE, before, 0, before.length);
+    const incB = bankKeywordMatches(BANK_INCOME_RE, before, 0, before.length);
+    const lastExp = expB.length ? expB[expB.length - 1].index : -1;
+    const lastInc = incB.length ? incB[incB.length - 1].index : -1;
+    if (lastExp > lastInc) return 'expense';
+    if (lastInc > lastExp) return 'income';
+    const exp = bankKeywordMatches(BANK_EXPENSE_RE, text, 0, text.length);
+    const inc = bankKeywordMatches(BANK_INCOME_RE, text, 0, text.length);
+    const firstExp = exp.length ? exp[0].index : Infinity;
+    const firstInc = inc.length ? inc[0].index : Infinity;
+    if (firstExp === Infinity && firstInc === Infinity) return '';
+    return firstExp <= firstInc ? 'expense' : 'income';
+  }
+
+  /**
+   * Разбирает уведомление банка (или текст операции) в кандидата операции.
+   * raw: строка или { id?, title?, text, pkg?, ts? }. Возвращает {ok:true, item}
+   * или {ok:false, error:'empty'|'no_amount'|'not_operation'|'amount'}.
+   * Сумма ищется только с валютой (₽, руб., RUB, RUR, р.); суммы после «Баланс»,
+   * «Доступно», «Лимит», «Кэшбэк» и т. п. пропускаются. Всё локально, без сети.
+   */
+  function parseBankNotification(raw, opts) {
+    opts = opts || {};
+    const src = typeof raw === 'string' ? { text: raw } : (raw && typeof raw === 'object' ? raw : {});
+    const title = bankNormalizeText(src.title || '');
+    const body = bankNormalizeText(src.text || '');
+    if (!title && !body) return { ok: false, error: 'empty' };
+    let full = body;
+    if (title && body && body.toLowerCase().indexOf(title.toLowerCase()) === -1) full = title + ': ' + body;
+    else if (title && !body) full = title;
+    const amounts = bankAmountMatches(full);
+    let pick = null;
+    let sawInvalid = false;
+    for (let i = 0; i < amounts.length; i++) {
+      const a = amounts[i];
+      if (bankAmountSkipped(a.prefix)) continue;
+      if (a.amountKopecks === null) { sawInvalid = true; continue; }
+      pick = a;
+      break;
+    }
+    if (!pick) {
+      if (sawInvalid) return { ok: false, error: 'amount' };
+      return { ok: false, error: amounts.length ? 'not_operation' : 'no_amount' };
+    }
+    let type = '';
+    if (pick.sign === '+') type = 'income';
+    else if (pick.sign === '-') type = 'expense';
+    else type = bankDirection(full, pick.start);
+    if (!type) return { ok: false, error: 'not_operation' };
+    if (pick.amountKopecks > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const hasTs = Number.isFinite(src.ts);
+    const ts = hasTs ? src.ts : now;
+    const dt = new Date(ts);
+    const date = isNaN(dt.getTime()) ? todayStr(now) : toDateStr(dt);
+    const comment = full.slice(0, MAX_COMMENT_LEN).trim();
+    const category = suggestCategory(type, '', full);
+    const pkg = typeof src.pkg === 'string' ? src.pkg.trim().slice(0, 120) : '';
+    let id = (typeof src.id === 'string' || typeof src.id === 'number') ? String(src.id).trim().slice(0, 80) : '';
+    // Авто-id не зависит от часов, если у уведомления нет своего ts: одинаковые
+    // данные дают одинаковый id (дедупликация в пачке и между вызовами).
+    if (!id) id = 'bn-' + hashKey([pkg, hasTs ? ts : '', title, body].join('|'));
+    return {
+      ok: true,
+      item: {
+        id: id, type: type, amountKopecks: pick.amountKopecks, category: category,
+        date: date, comment: comment, ts: ts, pkg: pkg
+      }
+    };
+  }
+
+  /** Кандидаты из уведомлений: разбор, отбрасывание битых и уже обработанных id. */
+  function collectBankCandidates(notifications, processed, opts) {
+    const seen = Object.create(null);
+    (Array.isArray(processed) ? processed : []).forEach(function (id) {
+      if (typeof id === 'string' && id) seen[id] = true;
+    });
+    const out = [];
+    const list = Array.isArray(notifications) ? notifications : [];
+    const baseOpts = opts || {};
+    const now = baseOpts.now !== undefined ? baseOpts.now : Date.now();
+    for (let i = 0; i < list.length; i++) {
+      const parsed = parseBankNotification(list[i], Object.assign({}, baseOpts, { now: now }));
+      if (!parsed.ok || seen[parsed.item.id]) continue;
+      seen[parsed.item.id] = true;
+      out.push(parsed.item);
+    }
+    return out;
+  }
+
+  /** Добавляет обработанные id уведомлений к журналу (без дублей, не больше cap последних). */
+  function mergeBankProcessed(processed, ids, cap) {
+    const max = Number.isInteger(cap) && cap > 0 ? cap : MAX_BANK_PROCESSED;
+    const out = [];
+    const seen = Object.create(null);
+    const push = function (id) {
+      if (typeof id !== 'string') return;
+      const s = id.trim();
+      if (!s || seen[s]) return;
+      seen[s] = true;
+      out.push(s);
+    };
+    (Array.isArray(processed) ? processed : []).forEach(push);
+    (Array.isArray(ids) ? ids : [ids]).forEach(push);
+    return out.length > max ? out.slice(out.length - max) : out;
+  }
+
+  return {
+    DATA_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
+    PROFILES_KEY, PROFILE_KEY_PREFIX, MAX_PROFILES, MAX_PROFILE_NAME_LEN,
+    profileKey, loadProfiles, createProfile, renameProfile, deleteProfile, setActiveProfile,
+    readProfileData, writeProfileData, clearProfileData, migrateLegacyProfile,
+    MAX_AMOUNT_KOPECKS, MAX_CATEGORY_LEN, MAX_CATEGORIES, MAX_COMMENT_LEN, MAX_GOAL_TITLE_LEN,
+    MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
+    BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
+    convertFx, parseRateInput, formatRate, formatForeign, parseCbrRates, normalizeRates, applyCbrRates,
+    setManualRate, loadRates, saveRates,
+    DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, ACCOUNT_KINDS,
+    validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
+    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, planStatus, freeMoney, periodReport,
+    setMonthStart, monthStartOf,
+    CATEGORY_SETS, MONTHS_NOM, MONTHS_GEN, MONTHS_SHORT, WEEKDAY_SHORT, PERIOD_MODES,
+    listCategories, addCategory, removeCategory, resetCategories,
+    categoryStyle, setCategoryStyle, listSubcategories, addSubcategory, removeSubcategory,
+    listTemplates, buildTemplate, addTemplate, removeTemplate,
+    parseAmountToKopecks, formatKopecks,
+    parseDateStr, isValidDateStr, todayStr, daysInMonth, addDaysStr,
+    getPeriod, shiftAnchor, canGoForward,
+    buildTransaction, normalizeData, emptyData, generateId,
+    MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, parseBankNotification, collectBankCandidates, mergeBankProcessed,
+    addTransaction, editTransaction, removeTransaction,
+    firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
+    buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
+    buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
+    budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions,
+    listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
+    exportData, importData, loadData, saveData, clearData
+  };
+});
