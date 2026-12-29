@@ -225,6 +225,32 @@
     return frac ? String(intPart) + ',' + frac : String(intPart);
   }
 
+  /**
+   * Валюты для плитки курсов на главной (0.7.10): популярные (USD, EUR, CNY)
+   * первыми, остальные по алфавиту; не больше max (по умолчанию 3).
+   * Возвращает [{ code, rate }] — rate ×RATE_SCALE.
+   */
+  function ratesHighlights(current, max) {
+    const norm = normalizeRates(current);
+    if (!norm) return [];
+    const limit = Number.isSafeInteger(max) && max > 0 ? max : 3;
+    const priority = ['USD', 'EUR', 'CNY'];
+    const codes = Object.keys(norm.rates);
+    codes.sort(function (a, b) {
+      const ia = priority.indexOf(a);
+      const ib = priority.indexOf(b);
+      if (ia !== -1 || ib !== -1) {
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      }
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return codes.slice(0, limit).map(function (code) {
+      return { code: code, rate: norm.rates[code] };
+    });
+  }
+
   /** Сумма в валюте: для базовой — как formatKopecks, иначе «100,00 USD». */
   function formatForeign(kopecks, code) {
     const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
@@ -4672,7 +4698,7 @@
     MAX_AMOUNT_KOPECKS, MAX_CATEGORY_LEN, MAX_CATEGORIES, MAX_COMMENT_LEN, MAX_GOAL_TITLE_LEN,
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
-    convertFx, parseRateInput, formatRate, formatForeign, parseCbrRates, normalizeRates, applyCbrRates,
+    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, normalizeRates, applyCbrRates,
     setManualRate, loadRates, saveRates,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, ACCOUNT_KINDS,
     validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,

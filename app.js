@@ -1149,8 +1149,39 @@
 
   function setRatesCache(r) { ratesCache = r || null; }
 
+  /** Плитка «Курсы валют» на главной (0.7.10): популярные курсы и переход в диалог. */
+  function renderRatesBar() {
+    const btn = $('ratesBarBtn');
+    const sub = $('ratesBarSub');
+    const chips = $('ratesBarChips');
+    if (!btn || !sub || !chips) return;
+    const r = getRates();
+    clear(chips);
+    if (!r) {
+      sub.textContent = nativeRatesKind()
+        ? 'Не заданы — нажмите, чтобы обновить из ЦБ РФ или ввести вручную'
+        : 'Не заданы — нажмите, чтобы ввести курс вручную';
+      btn.setAttribute('aria-label', 'Курсы валют не заданы — открыть');
+      return;
+    }
+    const src = r.source === 'cbr' ? 'ЦБ РФ' : 'Вручную';
+    let line = src + (r.date ? ' на ' + dateLabelRu(r.date) : '');
+    if (r.fetchedAt) line += ' · обновлено ' + formatUpdatedAt(r.fetchedAt);
+    sub.textContent = line;
+    const items = M.ratesHighlights(r, 3);
+    items.forEach(function (it) {
+      const chip = document.createElement('span');
+      chip.className = 'rate-chip';
+      chip.textContent = it.code + ' ' + M.formatRate(it.rate) + ' ₽';
+      chips.appendChild(chip);
+    });
+    const parts = items.map(function (it) { return it.code + ' ' + M.formatRate(it.rate) + ' ₽'; });
+    btn.setAttribute('aria-label', 'Курсы валют: ' + parts.join(', ') + ' — открыть');
+  }
+
   /** После изменения курсов пересчитывает валютные итоги и подсказки (0.7.4). */
   function refreshAfterRatesChange() {
+    renderRatesBar();
     if ($('txDialog').open) renderFxBlock();
     if (state.onStart) return;
     renderAccounts();
@@ -1503,7 +1534,7 @@
       hint.textContent = 'Сохранённый курс (' + src + (saved.date ? ' на ' + dateLabelRu(saved.date) : '') + '): ' +
         M.formatRate(savedRate) + ' ₽ за 1 ' + cur + '. Курс можно изменить.';
     } else {
-      hint.textContent = 'Курса для ' + cur + ' пока нет: введите вручную (курсы ЦБ загружаются в «Данные» → «Курсы валют» в приложении).';
+      hint.textContent = 'Курса для ' + cur + ' пока нет: нажмите «Курсы валют» и обновите из ЦБ РФ или введите вручную.';
     }
   }
 
@@ -3805,6 +3836,7 @@
     renderBackupHint();
     if (!hasAny) return;
     renderAccounts();
+    renderRatesBar();
     renderPeriodBar();
     renderKpis();
     renderAdvice();
@@ -5965,6 +5997,8 @@
     $('importFolderDoneBtn').addEventListener('click', function () { closeDialog($('importFolderDialog')); });
 
     // Курсы валют
+    $('ratesBarBtn').addEventListener('click', openRatesDialog);
+    $('txFxRatesBtn').addEventListener('click', openRatesDialog);
     $('dataRatesBtn').addEventListener('click', function () {
       closeDialog($('dataDialog'));
       openRatesDialog();

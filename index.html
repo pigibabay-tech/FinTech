@@ -163,6 +163,16 @@
         <div id="accountsCards" class="account-cards"></div>
       </section>
 
+      <button type="button" class="rates-bar" id="ratesBarBtn" aria-label="Курсы валют">
+        <span class="rates-bar-icon"><svg class="icon" aria-hidden="true"><use href="#i-percent"></use></svg></span>
+        <span class="rates-bar-main">
+          <span class="rates-bar-title">Курсы валют</span>
+          <span class="rates-bar-sub" id="ratesBarSub">Не заданы — нажмите, чтобы обновить из ЦБ РФ или ввести вручную</span>
+        </span>
+        <span class="rates-bar-chips" id="ratesBarChips"></span>
+        <svg class="icon rates-bar-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+      </button>
+
       <section class="kpis" aria-label="Итоги за период">
         <div class="kpi">
           <div class="kpi-label"><svg class="icon" aria-hidden="true"><use href="#i-trending"></use></svg>Доходы</div>
@@ -284,7 +294,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.9 · работает офлайн</div>
+      <div>FinTech 0.7.10 · работает офлайн</div>
     </footer>
   </div>
 
@@ -336,7 +346,10 @@
             <div class="fx-preview" id="fxPreview">—</div>
           </div>
         </div>
-        <p class="note note-sm" id="fxHint"></p>
+        <div class="fx-hint-row">
+          <p class="note note-sm" id="fxHint"></p>
+          <button type="button" class="link-btn" id="txFxRatesBtn">Курсы валют</button>
+        </div>
       </div>
 
       <div id="txAccountBlock">
@@ -1120,7 +1133,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.9.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.10.</p>
     </div>
   </dialog>
 

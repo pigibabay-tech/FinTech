@@ -525,6 +525,69 @@ b { font-weight: 650; }
   .account-filter-wrap select { max-width: none; }
 }
 
+/* ============================ Плитка курсов на главной (0.7.10) ============================ */
+
+.rates-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "icon main chips arrow";
+  align-items: center;
+  gap: 4px 10px;
+  width: 100%;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-soft);
+  transition: background .15s ease, border-color .15s ease;
+}
+.rates-bar:hover { background: var(--surface-2); border-color: var(--border-strong); }
+.rates-bar-icon {
+  grid-area: icon;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.rates-bar-icon .icon { width: 17px; height: 17px; }
+.rates-bar-main { grid-area: main; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.rates-bar-title { font-size: .86rem; font-weight: 700; }
+.rates-bar-sub {
+  color: var(--muted);
+  font-size: .74rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rates-bar-chips { grid-area: chips; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.rates-bar-chips:empty { display: none; }
+.rate-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text);
+  font-size: .76rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rates-bar-arrow { grid-area: arrow; width: 18px; height: 18px; color: var(--muted); }
+@media (max-width: 640px) {
+  .rates-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "icon main arrow" "chips chips chips";
+  }
+  .rates-bar-chips { justify-content: flex-start; padding-left: 44px; }
+}
+
 /* ============================ Период ============================ */
 
 .period { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
@@ -1612,6 +1675,9 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
   font-size: .86rem;
   font-variant-numeric: tabular-nums;
 }
+.fx-hint-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.fx-hint-row .note-sm { flex: 1 1 180px; }
+.fx-hint-row .link-btn { flex: none; margin-top: 2px; font-size: .76rem; }
 .rates-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .rates-actions .btn { flex: 1 1 auto; }
 .rates-add { display: flex; gap: 8px; align-items: stretch; }
