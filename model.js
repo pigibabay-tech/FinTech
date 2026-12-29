@@ -4604,14 +4604,14 @@
     };
   }
 
-  const BANK_SRC_BAD_PKG_RE = /(telegram|whatsapp|viber|thoughtcrime|discord|slack|messaging|mms|sms|oneme|vkontakte|vk\.|instagram|facebook|tiktok|youtube|snapchat|wechat|android\.gm|outlook|yandex\.mail|mail\.ru)/i;
-  const BANK_SRC_PKG_RE = /(bank|sber|tinkoff|tbank|idamob|alfa|vtb|gazprom|raiff|sovcom|halva|ozon|pochta|otkritie|openbank|rosbank|homecredit|home_credit|uralsib|akbars|ak_bars|tochka|mtsbank|psbank|promsvyaz|rencredit|renessans|russianstandard|yandex|citi|unicredit|mkb|zenit|nspk|fintech)/i;
-  const BANK_SRC_TITLE_RE = /(банк|сбер|тинькофф|т-банк|тбанк|альфа|втб|газпром|райффайзен|райфайзен|совком|халва|halva|хоум ?кредит|открытие|росбанк|почта|озон|уралсиб|ак ?барс|точка|мтс|псб|промсвязь|ренессанс|русский стандарт|юникредит|ситибанк|сбп)/i;
+  const BANK_SRC_BAD_PKG_RE = /(telegram|whatsapp|viber|thoughtcrime|discord|slack|messaging|mms|sms|oneme|vkontakte|vk\.|instagram|facebook|tiktok|youtube|snapchat|wechat|android\.gm|outlook|yandex\.mail|mail\.ru|nspk|mirpay|sbpay)/i;
+  const BANK_SRC_PKG_RE = /(bank|sber|tinkoff|tbank|idamob|alfa|vtb|gazprom|raiff|sovcom|halva|ozon|pochta|otkritie|openbank|rosbank|homecredit|home_credit|uralsib|akbars|ak_bars|tochka|mtsbank|psbank|promsvyaz|rencredit|renessans|russianstandard|yandex|citi|unicredit|mkb|zenit|fintech)/i;
+  const BANK_SRC_TITLE_RE = /(банк|сбер|тинькофф|т-банк|тбанк|альфа|втб|газпром|райффайзен|райфайзен|совком|халва|halva|хоум ?кредит|открытие|росбанк|почта|озон|уралсиб|ак ?барс|точка|мтс|псб|промсвязь|ренессанс|русский стандарт|юникредит|ситибанк)/i;
   const BANK_SRC_TEXT_RE = /(сбербанк|сбер|тинькофф|т-банк|тбанк|альфа-банк|втб|газпромбанк|райффайзен|райфайзен|совкомбанк|хоум ?кредит|росбанк|открытие|почта ?банк|уралсиб|ак ?барс|мтс банк|псб|промсвязьбанк|озон банк|юникредит|ситибанк)/i;
 
   /**
    * Откуда уведомление: только банковское приложение (или банк в заголовке/
-   * тексте). Мессенджеры и почта отбрасываются: сообщение с «+10 ₽» и словом
+   * тексте). Мессенджеры, почта и платёжные приложения (Mir Pay, СБПэй) отбрасываются: сообщение с «+10 ₽» и словом
    * «доход» — не банковская операция. Уведомления без pkg (текст «Поделиться»,
    * строковая форма) не фильтруются.
    */

@@ -37,17 +37,17 @@ public class BankNotificationService extends NotificationListenerService {
             "(покупк|оплат|оплач|списан|списал|снят|плат[её]ж|расход|перевод|потрат|потрач|трат|зачисл|поступлен|пополнен|получен|пришл|возврат|кэшбэк|кешбэк|начислен|процент|доход|операц)"
     );
     private static final Pattern CUR_RE = Pattern.compile("(₽|руб|rub|rur|р\\.)");
-    /** Мессенджеры, почта и соцсети — их уведомления не считаем банковскими. */
+    /** Мессенджеры, почта, соцсети и платёжные приложения (Mir Pay, СБПэй) — не банковские уведомления. */
     private static final Pattern NON_BANK_PKG_RE = Pattern.compile(
-            "(telegram|whatsapp|viber|thoughtcrime|discord|slack|messaging|mms|sms|oneme|vkontakte|vk\\.|instagram|facebook|tiktok|youtube|snapchat|wechat|android\\.gm|outlook|yandex\\.mail|mail\\.ru)"
+            "(telegram|whatsapp|viber|thoughtcrime|discord|slack|messaging|mms|sms|oneme|vkontakte|vk\\.|instagram|facebook|tiktok|youtube|snapchat|wechat|android\\.gm|outlook|yandex\\.mail|mail\\.ru|nspk|mirpay|sbpay)"
     );
     /** Банковские приложения: в имени пакета есть «bank» или название банка. */
     private static final Pattern BANK_PKG_RE = Pattern.compile(
-            "(bank|sber|tinkoff|tbank|idamob|alfa|vtb|gazprom|raiff|sovcom|halva|ozon|pochta|otkritie|openbank|rosbank|homecredit|home_credit|uralsib|akbars|ak_bars|tochka|mtsbank|psbank|promsvyaz|rencredit|renessans|russianstandard|yandex|citi|unicredit|mkb|zenit|nspk|fintech)"
+            "(bank|sber|tinkoff|tbank|idamob|alfa|vtb|gazprom|raiff|sovcom|halva|ozon|pochta|otkritie|openbank|rosbank|homecredit|home_credit|uralsib|akbars|ak_bars|tochka|mtsbank|psbank|promsvyaz|rencredit|renessans|russianstandard|yandex|citi|unicredit|mkb|zenit|fintech)"
     );
     /** Название банка в заголовке уведомления (заголовок — приложение/отправитель). */
     private static final Pattern BANK_TITLE_RE = Pattern.compile(
-            "(банк|сбер|тинькофф|т-банк|тбанк|альфа|втб|газпром|райффайзен|райфайзен|совком|халва|halva|хоум ?кредит|открытие|росбанк|почта|озон|уралсиб|ак ?барс|точка|мтс|псб|промсвязь|ренессанс|русский стандарт|юникредит|ситибанк|сбп)"
+            "(банк|сбер|тинькофф|т-банк|тбанк|альфа|втб|газпром|райффайзен|райфайзен|совком|халва|halva|хоум ?кредит|открытие|росбанк|почта|озон|уралсиб|ак ?барс|точка|мтс|псб|промсвязь|ренессанс|русский стандарт|юникредит|ситибанк)"
     );
     /** Упоминание банка в тексте — только конкретные названия, без общих слов «счёт», «карта». */
     private static final Pattern BANK_TEXT_RE = Pattern.compile(
