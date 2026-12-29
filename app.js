@@ -59,22 +59,28 @@
     profileDialogTargetId: null
   };
 
-  let backup = { handle: null, status: 'off', error: '', lastAt: 0 };
+  let backup = { handle: null, native: false, name: '', status: 'off', error: '', lastAt: 0 };
   let backupTimer = null;
 
   // Мосты настольных обёрток: Windows-exe (WebView2) и Android (WebView + FinTechAndroid).
   const DESKTOP_BRIDGE = !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
   const ANDROID_BRIDGE = !!(window.FinTechAndroid && typeof window.FinTechAndroid.saveFile === 'function');
 
-  // Авто-бэкап в файл (File System Access API) — только на ПК (Chrome/Edge, WebView2).
-  // В Android-приложении и мобильных браузерах метод showSaveFilePicker бывает
-  // объявлен, но диалог не открывается (и ничего не происходит), поэтому там
-  // кнопка скрыта: на телефоне бэкап — кнопкой «Скачать бэкап».
+  // Авто-бэкап в файл: на ПК — File System Access API (Chrome/Edge, WebView2);
+  // в Android-приложении — нативный мост (ACTION_CREATE_DOCUMENT + сохранённый URI
+  // с persistable-разрешением). В мобильных браузерах и на ПК-браузерах без
+  // showSaveFilePicker кнопки нет.
   const FSA_SUPPORTED = !ANDROID_BRIDGE && !/Android/i.test(navigator.userAgent || '')
     && typeof window.showSaveFilePicker === 'function';
+  const ANDROID_BACKUP_SUPPORTED = ANDROID_BRIDGE
+    && typeof window.FinTechAndroid.chooseAutoBackupFile === 'function'
+    && typeof window.FinTechAndroid.writeAutoBackup === 'function'
+    && typeof window.FinTechAndroid.autoBackupInfo === 'function';
+  const AUTO_BACKUP_SUPPORTED = FSA_SUPPORTED || ANDROID_BACKUP_SUPPORTED;
   let desktopSaveSeq = 0;
   const desktopPending = Object.create(null);
   let androidSaveResolve = null;
+  let androidBackupResolve = null;
 
   // ============================ Утилиты ============================
 
@@ -1756,8 +1762,9 @@
     }
     updateProfileUi();
     if (state.pendingNew) {
+      const pendingType = state.pendingNew;
       state.pendingNew = false;
-      setTimeout(openAddDialog, 60);
+      setTimeout(function () { openAddDialog(pendingType); }, 60);
     }
     if (!opts.silent) {
       flushPendingShare();
@@ -1767,7 +1774,7 @@
     return true;
   }
 
-  // ============================ Авто-бэкап в файл (File System Access API) ============================
+  // ============================ Авто-бэкап в файл (ПК — FSA, Android — нативный мост) ============================
 
   function idbOpen() {
     return new Promise(function (resolve, reject) {
@@ -1819,7 +1826,23 @@
     } finally { db.close(); }
   }
 
+  function nativeBackupInfo() {
+    if (!ANDROID_BACKUP_SUPPORTED) return null;
+    try {
+      const raw = window.FinTechAndroid.autoBackupInfo();
+      const d = raw ? JSON.parse(raw) : null;
+      return d && typeof d === 'object' ? d : null;
+    } catch (e) { return null; }
+  }
+
   async function initAutoBackup() {
+    if (ANDROID_BACKUP_SUPPORTED) {
+      const info = nativeBackupInfo();
+      if (info && info.enabled) {
+        backup = { handle: null, native: true, name: info.name || 'fintech-backup.json', status: 'on', error: '', lastAt: 0 };
+      }
+      return;
+    }
     if (!FSA_SUPPORTED) return;
     try {
       const h = await idbGet('backupHandle');
@@ -1833,12 +1856,35 @@
   }
 
   function scheduleAutoBackup() {
-    if (!backup.handle || backup.status !== 'on') return;
+    if ((!backup.handle && !backup.native) || backup.status !== 'on') return;
     if (backupTimer) clearTimeout(backupTimer);
     backupTimer = setTimeout(function () { writeAutoBackup(); }, 200);
   }
 
+  function autoBackupJson() {
+    return JSON.stringify(M.exportData(state.data, Date.now(), state.profile ? state.profile.name : undefined), null, 2);
+  }
+
   async function writeAutoBackup() {
+    if (backup.native) {
+      if (backup.status !== 'on') return;
+      let res = '';
+      try {
+        res = window.FinTechAndroid.writeAutoBackup(autoBackupJson());
+      } catch (e) {
+        res = (e && e.message) ? String(e.message) : 'ошибка записи';
+      }
+      if (res === 'ok') {
+        backup.error = '';
+        backup.lastAt = Date.now();
+        markBackupDone();
+      } else {
+        backup.error = res || 'ошибка записи';
+        toast('Авто-бэкап не удался: ' + backup.error, 'error');
+      }
+      updateDataDialog();
+      return;
+    }
     const h = backup.handle;
     if (!h || backup.status !== 'on') return;
     try {
@@ -1849,7 +1895,7 @@
         return;
       }
       const w = await h.createWritable();
-      await w.write(JSON.stringify(M.exportData(state.data, Date.now(), state.profile ? state.profile.name : undefined), null, 2));
+      await w.write(autoBackupJson());
       await w.close();
       backup.error = '';
       backup.lastAt = Date.now();
@@ -1869,33 +1915,51 @@
   function renderAutoBackupRow() {
     const btn = $('autoBackupBtn');
     const off = $('autoBackupOffBtn');
-    if (!FSA_SUPPORTED) { btn.hidden = true; off.hidden = true; return; }
+    if (!AUTO_BACKUP_SUPPORTED) { btn.hidden = true; off.hidden = true; return; }
     btn.hidden = false;
-    const has = !!backup.handle;
+    const has = backup.native ? backup.status === 'on' : !!backup.handle;
+    const bName = backup.native ? backup.name : (backup.handle ? backup.handle.name : '');
     off.hidden = !has;
     if (!has) {
       $('autoBackupTitle').textContent = 'Включить авто-бэкап в файл';
       $('autoBackupSub').textContent = 'Один раз выберите файл — каждое изменение будет само записываться в него';
     } else if (backup.status === 'on') {
-      $('autoBackupTitle').textContent = 'Авто-бэкап включён: ' + backup.handle.name;
+      $('autoBackupTitle').textContent = 'Авто-бэкап включён: ' + bName;
       $('autoBackupSub').textContent = backup.error
         ? 'Ошибка записи: ' + backup.error + '. Нажмите, чтобы выбрать файл заново.'
         : (backup.lastAt ? 'Последняя запись: ' + fmtTime(backup.lastAt) + '. Нажмите, чтобы сменить файл.' : 'Нажмите, чтобы сменить файл.');
     } else {
       $('autoBackupTitle').textContent = 'Авто-бэкап: нужно разрешить запись';
-      $('autoBackupSub').textContent = 'Файл: ' + backup.handle.name + '. Нажмите, чтобы разрешить запись.';
+      $('autoBackupSub').textContent = 'Файл: ' + bName + '. Нажмите, чтобы разрешить запись.';
     }
   }
 
+  /** Android: выбор файла для авто-бэкапа через нативный «Сохранить как» (ACTION_CREATE_DOCUMENT). */
+  function androidChooseAutoBackup() {
+    return new Promise(function (resolve) {
+      if (!ANDROID_BACKUP_SUPPORTED) { resolve(null); return; }
+      androidBackupResolve = resolve;
+      try { window.FinTechAndroid.chooseAutoBackupFile(); }
+      catch (e) { androidBackupResolve = null; resolve(null); }
+    });
+  }
+
   async function chooseBackupFile() {
+    if (ANDROID_BACKUP_SUPPORTED) {
+      const r = await androidChooseAutoBackup();
+      if (!r || !r.ok) return;
+      backup = { handle: null, native: true, name: r.name || 'fintech-backup.json', status: 'on', error: '', lastAt: 0 };
+      await writeAutoBackup();
+      toast('Авто-бэкап включён: ' + backup.name);
+      updateDataDialog();
+      return;
+    }
     try {
       const h = await window.showSaveFilePicker({
         suggestedName: 'fintech-backup.json',
         types: [{ description: 'Бэкап FinTech (JSON)', accept: { 'application/json': ['.json'] } }]
       });
-      backup.handle = h;
-      backup.status = 'on';
-      backup.error = '';
+      backup = { handle: h, native: false, name: h.name, status: 'on', error: '', lastAt: 0 };
       try { await idbSet('backupHandle', h); } catch (e) { /* без IDB работает до перезагрузки */ }
       await writeAutoBackup();
       toast('Авто-бэкап включён: ' + h.name);
@@ -1907,8 +1971,8 @@
   }
 
   async function onAutoBackupClick() {
-    if (!FSA_SUPPORTED) return;
-    if (backup.handle && backup.status === 'ask') {
+    if (!AUTO_BACKUP_SUPPORTED) return;
+    if (!backup.native && backup.handle && backup.status === 'ask') {
       try {
         const perm = await backup.handle.requestPermission({ mode: 'readwrite' });
         if (perm === 'granted') {
@@ -1929,7 +1993,10 @@
   }
 
   async function turnOffAutoBackup() {
-    backup = { handle: null, status: 'off', error: '', lastAt: 0 };
+    backup = { handle: null, native: false, name: '', status: 'off', error: '', lastAt: 0 };
+    if (ANDROID_BACKUP_SUPPORTED) {
+      try { window.FinTechAndroid.clearAutoBackup(); } catch (e) { /* не критично */ }
+    }
     try { await idbDel('backupHandle'); } catch (e) { /* нечего удалять */ }
     updateDataDialog();
     toast('Авто-бэкап выключен');
@@ -4104,11 +4171,12 @@
     renderForm();
   }
 
-  function openAddDialog() {
+  function openAddDialog(presetType) {
     if (state.onStart) return;
     state.editingId = null;
-    state.formType = 'expense';
-    const cats = M.listCategories(state.data, 'expense');
+    const initialType = presetType === 'income' ? 'income' : 'expense';
+    state.formType = initialType;
+    const cats = M.listCategories(state.data, initialType);
     state.formCategory = cats.length ? cats[0].key : '';
     state.formSubcategory = '';
     state.formCurrency = 'RUB';
@@ -4133,6 +4201,13 @@
     showFormError('');
     renderForm();
     openDialog($('txDialog'), $('amountInput'));
+  }
+
+  /** Открывает новую операцию нужного типа: 'income' (доход) или 'expense' (расход). */
+  function requestNewOperation(type) {
+    const t = type === 'income' ? 'income' : 'expense';
+    if (state.onStart) { state.pendingNew = t; return; }
+    setTimeout(function () { openAddDialog(t); }, 60);
   }
 
   function openEditDialog(id) {
@@ -5127,7 +5202,7 @@
     updateDataDialog();
     toast('Все данные удалены');
     // Если авто-бэкап включён — зеркалим пустое состояние, чтобы файл не врал
-    if (backup.handle && backup.status === 'on') writeAutoBackup();
+    if ((backup.handle || backup.native) && backup.status === 'on') writeAutoBackup();
   }
 
   function openDataDialog() {
@@ -6146,7 +6221,16 @@
           r(!!ok);
         }
       };
+      window.__finTechAutoBackupChosen = function (ok, name) {
+        if (androidBackupResolve) {
+          const r = androidBackupResolve;
+          androidBackupResolve = null;
+          r({ ok: !!ok, name: name || '' });
+        }
+      };
     }
+    // Виджет Android («+» / «−»): открыть форму новой операции нужного типа.
+    window.__finTechNew = function (type) { requestNewOperation(type); };
     // Результат запроса курсов из Android-обёртки (Java вызывает window.__finRatesCb).
     window.__finRatesCb = function (id, ok, data) {
       onRatesResult(id, !!ok, data);
@@ -6165,7 +6249,7 @@
     renderAll();
     updateDataDialog();
     updateProfileUi();
-    if (FSA_SUPPORTED) {
+    if (AUTO_BACKUP_SUPPORTED) {
       initAutoBackup().then(function () {
         renderAutoBackupRow();
         updateDataDialog();
@@ -6185,10 +6269,7 @@
     // запоминаем и открываем форму после входа в профиль.
     try {
       const params = new URLSearchParams(location.search);
-      if (params.get('new') === '1') {
-        if (state.onStart) state.pendingNew = true;
-        else setTimeout(openAddDialog, 60);
-      }
+      if (params.get('new') === '1') requestNewOperation(params.get('type'));
     } catch (e) { /* старые браузеры — без ярлыка */ }
   }
 

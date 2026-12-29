@@ -85,6 +85,11 @@ foreach ($f in $webFiles) {
 $resDir = Join-Path $stage 'res\mipmap-xxxhdpi'
 New-Item -ItemType Directory -Path $resDir -Force | Out-Null
 Copy-Item (Join-Path $WebDir 'icons\icon-192.png') (Join-Path $resDir 'ic_launcher.png') -Force
+# Ресурсы Android (виджет и т. п.): layout, drawable, xml
+$extraRes = Join-Path $PSScriptRoot 'res'
+if (Test-Path $extraRes) {
+    Copy-Item (Join-Path $extraRes '*') (Join-Path $stage 'res') -Recurse -Force
+}
 $srcDir = Join-Path $stage 'src'
 Copy-Item (Join-Path $PSScriptRoot 'src') $srcDir -Recurse -Force
 $manifestPath = Join-Path $stage 'AndroidManifest.xml'
@@ -104,13 +109,16 @@ $compiled = Join-Path $stage 'compiled.zip'
 & (Join-Path $buildTools 'aapt2.exe') compile --dir (Join-Path $stage 'res') -o $compiled 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { Fail 'aapt2 compile' }
 $baseApk = Join-Path $stage 'base.apk'
-$linkOut = & (Join-Path $buildTools 'aapt2.exe') link -o $baseApk -I $androidJar --manifest $manifestPath -A (Join-Path $stage 'assets') $compiled --min-sdk-version 24 --target-sdk-version 35 2>&1
+$genDir = Join-Path $stage 'gen'
+New-Item -ItemType Directory -Path $genDir -Force | Out-Null
+$linkOut = & (Join-Path $buildTools 'aapt2.exe') link -o $baseApk -I $androidJar --manifest $manifestPath -A (Join-Path $stage 'assets') $compiled --java $genDir --min-sdk-version 24 --target-sdk-version 35 2>&1
 if ($LASTEXITCODE -ne 0) { $linkOut | ForEach-Object { Write-Host $_ }; Fail 'aapt2 link' }
 
 Write-Host '==> javac...' -ForegroundColor Cyan
 $classes = Join-Path $stage 'classes'
 New-Item -ItemType Directory -Path $classes -Force | Out-Null
-$javaFiles = Get-ChildItem (Join-Path $srcDir 'ru') -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
+$javaFiles = @(Get-ChildItem (Join-Path $srcDir 'ru') -Recurse -Filter '*.java' | ForEach-Object { $_.FullName })
+$javaFiles += @(Get-ChildItem $genDir -Recurse -Filter '*.java' | ForEach-Object { $_.FullName })
 $javac = Join-Path $JdkHome 'bin\javac.exe'
 $javacArgs = @('-encoding', 'UTF-8', '-source', '8', '-target', '8', '-bootclasspath', $androidJar, '-d', $classes) + $javaFiles
 $jout = & $javac @javacArgs 2>&1

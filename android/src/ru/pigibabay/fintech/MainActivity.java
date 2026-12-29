@@ -45,12 +45,17 @@ import java.nio.charset.StandardCharsets;
 public class MainActivity extends Activity {
     private static final int REQ_FILE = 1001;
     private static final int REQ_SAVE = 1002;
+    private static final int REQ_AUTO_BACKUP = 1003;
+    private static final String AUTO_PREFS = "fintech_auto_backup";
+    private static final String KEY_AUTO_URI = "uri";
+    private static final String KEY_AUTO_NAME = "name";
 
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private String pendingSaveText;
     private String pendingSaveName;
     private String pendingShared = "";
+    private String pendingNewType = null;
     private static final int SHARED_MAX_BYTES = 2 * 1024 * 1024;
 
     @Override
@@ -71,7 +76,13 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setTextZoom(100);
 
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                flushPendingNewOperation();
+            }
+        });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -91,6 +102,7 @@ public class MainActivity extends Activity {
         });
         web.addJavascriptInterface(new Bridge(), "FinTechAndroid");
         handleShareIntent(getIntent());
+        handleNewOperationIntent(getIntent());
 
         setContentView(web);
         if (savedInstanceState == null) web.loadUrl("file:///android_asset/web/index.html");
@@ -116,6 +128,28 @@ public class MainActivity extends Activity {
             Uri data = intent.getData();
             if (data != null) pendingShared = readSharedUri(data, "");
         }
+    }
+
+    /** Виджет Android: нажата кнопка «+» (доход) или «−» (расход). */
+    private void handleNewOperationIntent(Intent intent) {
+        if (intent == null) return;
+        if (!FinTechWidgetProvider.ACTION_NEW.equals(intent.getAction())) return;
+        String type = intent.getStringExtra(FinTechWidgetProvider.EXTRA_TYPE);
+        pendingNewType = "income".equals(type) ? "income" : "expense";
+        try { intent.setAction(Intent.ACTION_MAIN); } catch (Exception ignored) { }
+    }
+
+    private void flushPendingNewOperation() {
+        if (pendingNewType == null || web == null) return;
+        final String type = pendingNewType;
+        pendingNewType = null;
+        final String js = "window.__finTechNew && window.__finTechNew(" + jsString(type) + ")";
+        web.post(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript(js, null);
+            }
+        });
     }
 
     private static String sharedJson(String kind, String name, String title, String text) {
@@ -205,6 +239,8 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShareIntent(intent);
+        handleNewOperationIntent(intent);
+        flushPendingNewOperation();
         if (web != null) web.evaluateJavascript("window.__finTechShared && window.__finTechShared()", null);
     }
 
@@ -292,6 +328,89 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "[]";
             }
+        }
+
+        @JavascriptInterface
+        public void chooseAutoBackupFile() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/json");
+                    i.putExtra(Intent.EXTRA_TITLE, "fintech-backup.json");
+                    try {
+                        startActivityForResult(i, REQ_AUTO_BACKUP);
+                    } catch (Exception e) {
+                        notifyAutoBackupChosen(false, "");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String autoBackupInfo() {
+            try {
+                SharedPreferences sp = getSharedPreferences(AUTO_PREFS, MODE_PRIVATE);
+                String uriStr = sp.getString(KEY_AUTO_URI, "");
+                String name = sp.getString(KEY_AUTO_NAME, "");
+                boolean enabled = false;
+                if (uriStr != null && uriStr.length() > 0) {
+                    Uri uri = Uri.parse(uriStr);
+                    for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+                        if (p.getUri().equals(uri) && p.isWritePermission()) { enabled = true; break; }
+                    }
+                }
+                JSONObject o = new JSONObject();
+                o.put("enabled", enabled);
+                o.put("name", name == null ? "" : name);
+                return o.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public String writeAutoBackup(String text) {
+            OutputStream os = null;
+            try {
+                SharedPreferences sp = getSharedPreferences(AUTO_PREFS, MODE_PRIVATE);
+                String uriStr = sp.getString(KEY_AUTO_URI, "");
+                if (uriStr == null || uriStr.length() == 0) return "Файл не выбран";
+                Uri uri = Uri.parse(uriStr);
+                os = getContentResolver().openOutputStream(uri, "wt");
+                if (os == null) return "Не удалось открыть файл";
+                os.write((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+                os.flush();
+                return "ok";
+            } catch (Exception e) {
+                String m = e.getMessage();
+                return m != null && m.length() > 0 ? m : "Ошибка записи";
+            } finally {
+                if (os != null) { try { os.close(); } catch (Exception ignored) { } }
+            }
+        }
+
+        @JavascriptInterface
+        public void clearAutoBackup() {
+            try {
+                SharedPreferences sp = getSharedPreferences(AUTO_PREFS, MODE_PRIVATE);
+                String uriStr = sp.getString(KEY_AUTO_URI, "");
+                if (uriStr != null && uriStr.length() > 0) {
+                    try {
+                        Uri uri = Uri.parse(uriStr);
+                        for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+                            if (!p.getUri().equals(uri)) continue;
+                            int mode = 0;
+                            if (p.isReadPermission()) mode |= Intent.FLAG_GRANT_READ_URI_PERMISSION;
+                            if (p.isWritePermission()) mode |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                            if (mode != 0) getContentResolver().releasePersistableUriPermission(uri, mode);
+                            break;
+                        }
+                    } catch (Exception ignored) { }
+                }
+                sp.edit().clear().apply();
+            } catch (Exception ignored) { }
         }
 
         @JavascriptInterface
@@ -393,6 +512,37 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void notifyAutoBackupChosen(final boolean ok, final String name) {
+        final String js = "window.__finTechAutoBackupChosen && window.__finTechAutoBackupChosen(" +
+                (ok ? "true" : "false") + "," + jsString(name == null ? "" : name) + ")";
+        web.post(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private String autoBackupDisplayName(Uri uri) {
+        String name = "";
+        try {
+            Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null);
+            if (c != null) {
+                try {
+                    if (c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) name = c.getString(idx);
+                    }
+                } finally { c.close(); }
+            }
+        } catch (Exception ignored) { }
+        if (name == null || name.length() == 0) {
+            String last = uri.getLastPathSegment();
+            name = last != null && last.length() > 0 ? last : "fintech-backup.json";
+        }
+        return name;
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == REQ_FILE) {
@@ -402,6 +552,29 @@ public class MainActivity extends Activity {
                 fileCallback.onReceiveValue(result);
                 fileCallback = null;
             }
+            return;
+        }
+        if (requestCode == REQ_AUTO_BACKUP) {
+            boolean ok = false;
+            String name = "";
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                Uri uri = data.getData();
+                try {
+                    int takeFlags = data.getFlags()
+                            & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    if (takeFlags == 0) {
+                        takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+                    }
+                    getContentResolver().takePersistableUriPermission(uri, takeFlags);
+                    name = autoBackupDisplayName(uri);
+                    SharedPreferences sp = getSharedPreferences(AUTO_PREFS, MODE_PRIVATE);
+                    sp.edit().putString(KEY_AUTO_URI, uri.toString()).putString(KEY_AUTO_NAME, name).apply();
+                    ok = true;
+                } catch (Exception e) {
+                    ok = false;
+                }
+            }
+            notifyAutoBackupChosen(ok, name);
             return;
         }
         if (requestCode == REQ_SAVE) {

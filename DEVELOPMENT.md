@@ -530,13 +530,20 @@ exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
   (режимы периода, тип операции, фильтры, категории, «Сегодня») тоже 44 px,
   быстрые даты — 36 px.
 
-### Авто-бэкап в файл (на ПК)
+### Авто-бэкап в файл (ПК и Android)
 
-Используется File System Access API (`window.showSaveFilePicker`); если API нет
-(Firefox, Safari) или это телефон/Android (`ANDROID_BRIDGE` или Android в
-`navigator.userAgent`), кнопка скрыта. В Android-WebView `showSaveFilePicker`
-бывает объявлен, но диалог не открывается — поэтому в 0.7.7 кнопка на Android
-скрыта, там бэкап — «Скачать бэкап». Выбранный `FileSystemFileHandle`
+На ПК используется File System Access API (`window.showSaveFilePicker`); в
+мобильных браузерах и на ПК без этого API кнопка скрыта. В Android-приложении
+(0.7.9) — нативный мост `FinTechAndroid`: `chooseAutoBackupFile()` открывает
+`ACTION_CREATE_DOCUMENT` (`REQ_AUTO_BACKUP = 1003`), выбранный URI сохраняется
+в SharedPreferences `fintech_auto_backup` (`uri`, `name`) с
+`takePersistableUriPermission`; `autoBackupInfo()` возвращает `{enabled, name}`
+по `getPersistedUriPermissions()`; `writeAutoBackup(text)` пишет JSON в URI
+(`openOutputStream(uri, "wt")`, UTF-8) и возвращает `ok` или текст ошибки;
+`clearAutoBackup()` освобождает разрешение и чистит настройки. JS:
+`ANDROID_BACKUP_SUPPORTED`, `AUTO_BACKUP_SUPPORTED = FSA_SUPPORTED ||
+ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
+`window.__finTechAutoBackupChosen(ok, name)` приходит из `MainActivity`. Выбранный `FileSystemFileHandle`
 хранится в IndexedDB (`fintech-meta`, store `kv`, ключ `backupHandle`). При
 каждом `persist()` — отложенная запись (200 мс) `exportData` в файл
 (`createWritable` → `write` → `close`). При запуске проверяется
@@ -613,13 +620,21 @@ exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
   (таймауты 15 с, windows-1251) → `window.__finRatesCb(id, ok, xml|error)`;
   тёмные статус-бар/навигация `#0b1020`,
   `Theme.Material.NoActionBar`. `manifest.json`/SW на `file://` не
-  используются — приложение и так офлайн.
+  используются — приложение и так офлайн. С 0.7.9 — виджет и авто-бэкап:
+  `FinTechWidgetProvider` (AppWidgetProvider, `res/layout/fintech_widget.xml`
+  — кнопки `widget_income` «+» и `widget_expense` «−»,
+  `res/xml/fintech_widget_info.xml`), клик отправляет в `MainActivity`
+  `ACTION_NEW` + `optype=income|expense`; `handleNewOperationIntent()` →
+  `pendingNewType` → `flushPendingNewOperation()` (`onPageFinished`/`onNewIntent`)
+  зовёт `window.__finTechNew(type)`; JS `requestNewOperation(type)` /
+  `openAddDialog(presetType)`; мосты авто-бэкапа — см. раздел «Авто-бэкап».
 - Сборка без Gradle: `.\android\build.ps1` (из корня). Нужны Android SDK
   (`platforms;android-35`, `build-tools;35.0.0`; по умолчанию
   `%LOCALAPPDATA%\Android\Sdk`) и JDK 17+ (`JAVA_HOME` или Adoptium в
   `C:\Program Files\Eclipse Adoptium`); в `PATH` может быть старый Java —
   скрипт сам ставит `JAVA_HOME`/`PATH` для `d8` и `apksigner`. Шаги: `aapt2
-  compile/link` (ресурсы + `assets/web/*` из корня) → `javac -source 8 -target
+  compile/link` (ресурсы, в т. ч. `android/res/*` — виджет, `--java` генерирует
+  `R.java`; и `assets/web/*` из корня) → `javac -source 8 -target
   8 -bootclasspath android.jar` → `d8` → `classes.dex` в APK (python zipfile) →
   `zipalign` → `apksigner` (v2). `minSdk 24`, `targetSdk 35`; `versionCode =
   major*10000 + minor*100 + patch`; `versionName` — из `manifest.json`.
@@ -1217,7 +1232,42 @@ exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
 - Версия 0.7.8: `CACHE_NAME = 'fintech-v0.7.8'`, `manifest.version = 0.7.8`,
   подписи в UI/README; exe/APK пересобраны (`versionCode 708`).
 
-## Бэклог после 0.7.8 (не блокирует релиз)
+## Версия 0.7.9 (minor; виджет Android «+ / −» и авто-бэкап на телефоне)
+
+- **Виджет Android (`FinTechWidgetProvider.java`, `android/res/`):** маленький
+  виджет на рабочий стол с кнопками «+» и «−» (`LinearLayout` с двумя
+  `TextView`, `#0b1020` фон, зелёная/красная кнопки). Клик — `PendingIntent` на
+  `MainActivity` с `ACTION_NEW`, `optype=income|expense`, data
+  `fintech://new/<type>` (отдельные intents, `FLAG_IMMUTABLE`). В манифесте —
+  `<receiver>` с `APPWIDGET_UPDATE` и `meta-data` `fintech_widget_info`
+  (`minWidth 110dp`, `minHeight 40dp`, `updatePeriodMillis 0`, `resizeMode`).
+- **Переход в форму (`MainActivity.java`, `app.js`):** `handleNewOperationIntent()`
+  читает `ACTION_NEW`/`optype` в `onCreate`/`onNewIntent`, `pendingNewType`
+  сбрасывается в `window.__finTechNew(type)` после `onPageFinished`; JS
+  `requestNewOperation(type)` → `openAddDialog(presetType)` (доход/расход,
+  категория из списка этого типа); на стартовом экране тип запоминается в
+  `state.pendingNew` и срабатывает после выбора профиля. Ярлык манифеста
+  `?new=1` теперь понимает и `&type=income|expense`.
+- **Авто-бэкап на Android (`MainActivity.java`, `app.js`):** нативные мосты
+  `chooseAutoBackupFile()` (`ACTION_CREATE_DOCUMENT`, `REQ_AUTO_BACKUP`),
+  `autoBackupInfo()`, `writeAutoBackup(text)` (`"wt"`, UTF-8), `clearAutoBackup()`;
+  URI с `takePersistableUriPermission` хранится в `fintech_auto_backup`; запись —
+  на каждое изменение (`scheduleAutoBackup`, 200 мс). В JS —
+  `ANDROID_BACKUP_SUPPORTED`, `AUTO_BACKUP_SUPPORTED`, `backup.native`/`name`,
+  `window.__finTechAutoBackupChosen(ok, name)`. Кнопки «Включить авто-бэкап в
+  файл» / «Выключить авто-бэкап» снова показываются в Android-приложении
+  (работают), в мобильных браузерах — нет.
+- **Сборка (`android/build.ps1`):** копирует `android/res/*` (layout/drawable/xml)
+  в ресурсы, `aapt2 link --java` генерирует `R.java`, он входит в `javac`.
+- **Документация:** README — виджет и авто-бэкап (ПК и Android), ограничения;
+  DEVELOPMENT — этот раздел, «Авто-бэкап в файл (ПК и Android)», Android-сборка.
+- **Тесты:** 204/204 (0.7.9: smoke — виджет, `__finTechNew`/`openAddDialog`,
+  Android-мосты авто-бэкапа, манифест/ресурсы/сборка, тексты, версии; форма
+  новой операции по типу).
+- Версия 0.7.9: `CACHE_NAME = 'fintech-v0.7.9'`, `manifest.version = 0.7.9`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 709`).
+
+## Бэклог после 0.7.9 (не блокирует релиз)
 
 - Автополучение операций: импорт Excel `.xlsx` и PDF-выписок; авто-добавление
   без подтверждения (сейчас только через экран проверки); распознавание
