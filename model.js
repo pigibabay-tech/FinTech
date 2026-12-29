@@ -109,6 +109,7 @@
   // ============================ Валюты и курсы (0.7.1) ============================
   const BASE_CURRENCY = 'RUB';
   const RATES_KEY = 'fintech.rates.v1';
+  const DISPLAY_CURRENCY_KEY = 'fintech.displayCurrency.v1'; // 0.7.14: валюта отображения (настройка устройства)
   const RATE_SCALE = 100000000; // курс × 1e8 (8 знаков после запятой)
   const MAX_RATE = 100000 * RATE_SCALE; // до 100 000 ед. базовой валюты за 1 единицу
 
@@ -380,6 +381,63 @@
     const norm = normalizeRates(raw);
     if (!norm) return false;
     try { storage.setItem(RATES_KEY, JSON.stringify(norm)); return true; } catch (e) { return false; }
+  }
+
+  // ---------- 0.7.14: валюта отображения (данные и ввод остаются в рублях) ----------
+
+  /** Код валюты отображения: известная валюта ЦБ или рубли (BASE_CURRENCY). */
+  function normalizeDisplayCurrency(code) {
+    if (typeof code !== 'string') return BASE_CURRENCY;
+    const c = code.trim().toUpperCase();
+    if (!c || c === BASE_CURRENCY) return BASE_CURRENCY;
+    return isKnownCurrency(c) ? c : BASE_CURRENCY;
+  }
+
+  function loadDisplayCurrency(storage) {
+    if (!storage || typeof storage.getItem !== 'function') return BASE_CURRENCY;
+    let raw = null;
+    try { raw = storage.getItem(DISPLAY_CURRENCY_KEY); } catch (e) { raw = null; }
+    return normalizeDisplayCurrency(raw);
+  }
+
+  function saveDisplayCurrency(storage, code) {
+    if (!storage || typeof storage.setItem !== 'function') return false;
+    const c = normalizeDisplayCurrency(code);
+    try { storage.setItem(DISPLAY_CURRENCY_KEY, c); return true; } catch (e) { return false; }
+  }
+
+  /** Пересчёт рублей в валюту (обратный convertFx): round(rub × RATE_SCALE / rate), BigInt. */
+  function convertRubToCurrency(rubKopecks, rate) {
+    if (!Number.isSafeInteger(rubKopecks) || rubKopecks < 0) return null;
+    if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return null;
+    const scale = BigInt(RATE_SCALE);
+    const q = (BigInt(rubKopecks) * scale + BigInt(rate) / BigInt(2)) / BigInt(rate);
+    if (q > BigInt(MAX_AMOUNT_KOPECKS)) return null;
+    return Number(q);
+  }
+
+  /**
+   * Сумма в рублях (копейки) для отображения: в рублях — formatKopecks, в выбранной
+   * валюте — пересчёт по курсу (rates: нормализованный объект или { CODE: rate }) и
+   * формат «1 250,00 USD». Если курса нет — фолбэк на рубли (missingRate: true).
+   * Возвращает { text, currency (фактическая валюта текста), converted, missingRate }.
+   */
+  function formatDisplayMoney(rubKopecks, currency, rates) {
+    const v = (typeof rubKopecks === 'number' && Number.isFinite(rubKopecks)) ? Math.round(rubKopecks) : 0;
+    const code = normalizeDisplayCurrency(currency);
+    if (code === BASE_CURRENCY) {
+      return { text: formatKopecks(v), currency: BASE_CURRENCY, converted: false, missingRate: false };
+    }
+    const rate = rateMapFrom(rates)[code] || 0;
+    if (!rate) {
+      return { text: formatKopecks(v), currency: BASE_CURRENCY, converted: false, missingRate: true };
+    }
+    const neg = v < 0;
+    const conv = convertRubToCurrency(Math.abs(v), rate);
+    if (conv === null) {
+      return { text: formatKopecks(v), currency: BASE_CURRENCY, converted: false, missingRate: true };
+    }
+    return { text: formatForeign(neg ? -conv : conv, code), currency: code, converted: true, missingRate: false };
   }
 
   const MONTHS_NOM = [
@@ -5744,6 +5802,7 @@
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, normalizeRates, applyCbrRates,
     setManualRate, loadRates, saveRates,
+    DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
     validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
     parseSignedAmountToKopecks, reconcileAccount,

@@ -1543,6 +1543,47 @@ ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
 - Версия 0.7.13: `CACHE_NAME = 'fintech-v0.7.13'`, `manifest.version = 0.7.13`,
   подписи в UI/README; exe/APK пересобраны (`versionCode 713`).
 
+## Версия 0.7.14 (minor; валюта отображения)
+
+- **Модель (`model.js`):** `DISPLAY_CURRENCY_KEY = 'fintech.displayCurrency.v1'`
+  (настройка устройства, как курсы), `normalizeDisplayCurrency(code)` —
+  известная валюта ЦБ или `RUB`, `loadDisplayCurrency(storage)` /
+  `saveDisplayCurrency(storage, code)`, `convertRubToCurrency(rubKopecks, rate)` —
+  обратный `convertFx` (`round(rub × RATE_SCALE / rate)`, BigInt, округление до
+  копейки валюты), `formatDisplayMoney(rubKopecks, currency, rates)` →
+  `{ text, currency, converted, missingRate }`: для `RUB` — `formatKopecks`,
+  для валюты — пересчёт по курсу (`rates` — нормализованный объект или
+  `{ CODE: rate }`) и `formatForeign` («1 250,00 USD»), отрицательные суммы
+  поддерживаются; без курса — фолбэк на рубли и `missingRate: true`. Данные,
+  ввод и экспорт не меняются — всё хранится и вводится в рублях.
+- **Интерфейс (`app.js`, `index.html`):** `displayCurrency` загружается из
+  `localStorage` в `loadAutomationSettings`; `fmt(kopecks)` =
+  `M.formatDisplayMoney(kopecks, displayCurrency, getRates()).text` — все показы
+  рублёвых сумм в `app.js` переведены на `fmt` (79 вызовов `M.formatKopecks`;
+  валютные счета/операции — по-прежнему `formatForeign`, поля ввода и сверка —
+  в рублях/валюте счёта). В «Данных» — пункт «Валюта отображения»
+  (`#dataDisplayCurrencyBtn`, подпись `#dataDisplayCurrencySub`: «Рубли (₽) —
+  суммы на экране в рублях» / «Доллар США (USD) — пересчёт по курсу · курса нет
+  — показываются рубли»); диалог `#displayCurrencyDialog`
+  (`openDisplayCurrencyDialog`, `submitDisplayCurrency`,
+  `renderDisplayCurrencyHint`): select (рубли + валюты ЦБ), подсказка с курсом
+  («Курс: 1 USD = 80 ₽ — суммы пересчитываются для показа, данные и ввод
+  остаются в рублях») или предупреждение об отсутствии курса; при применении —
+  `saveDisplayCurrency`, `renderAll`, `updateDataDialog`, тост.
+  `refreshAfterRatesChange` при `displayCurrency ≠ RUB` вызывает `renderAll()`
+  (смена курса меняет все показанные суммы) и обновляет подпись;
+  `updateDataDialog` вызывает `renderDisplayCurrencyUi()`. Диалог добавлен в
+  закрытие по фону/Esc.
+- **Документация:** README — «Валюта отображения (0.7.14)», ограничения;
+  DEVELOPMENT — этот раздел.
+- **Тесты:** 225/225 (0.7.14: `normalizeDisplayCurrency`, `convertRubToCurrency`,
+  `formatDisplayMoney` — рубли/валюта/отрицательные/нет курса/ноль,
+  `loadDisplayCurrency`/`saveDisplayCurrency`; smoke — пункт «Данных», диалог,
+  `fmt` вместо прямых `formatKopecks`, доки, версии; тест 0.7.4 обновлён под
+  `fmt` в aria-label).
+- Версия 0.7.14: `CACHE_NAME = 'fintech-v0.7.14'`, `manifest.version = 0.7.14`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 714`).
+
 ## Бэклог после 0.7.9 (не блокирует релиз)
 
 - Автополучение операций: импорт PDF-выписок (исследование — сложно без
@@ -1552,8 +1593,9 @@ ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
 
 - Планы: календарь по датам, привязка к счёту, отметка «выполнено»/создание
   операции из плана, учёт плана в «свободных деньгах».
-- Валюты (0.7.x, по решению): смена базовой валюты, автообновление курсов в
-  браузере (CORS-источник как опция), переводы валютных счетов в регулярных
+- Валюты: полная смена базовой валюты данных (данные и ввод остаются в рублях;
+  отображение в выбранной валюте — 0.7.14), автообновление курсов в браузере
+  (CORS-источник как опция), переводы валютных счетов в регулярных
   платежах/шаблонах.
 - Долги и кредиты (0.7.12): прощение/закрытие долга, график платежей (раз в
   две недели, своё расписание), начисление процентов/аннуитет/график платежей

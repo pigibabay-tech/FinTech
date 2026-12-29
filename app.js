@@ -548,7 +548,7 @@
       if (kop === null) bad = true;
       else total += kop;
     }
-    el.textContent = 'Сумма частей: ' + M.formatKopecks(total) + (bad ? ' — есть неверные суммы' : '');
+    el.textContent = 'Сумма частей: ' + fmt(total) + (bad ? ' — есть неверные суммы' : '');
   }
 
   function renderSplitRows(rows) {
@@ -607,6 +607,7 @@
   let bankProcessed = [];
   let bankCandidates = [];
   let bankAuto = { enabled: false, accountId: '' }; // 0.7.13: авто-добавление уведомлений банка
+  let displayCurrency = 'RUB'; // 0.7.14: валюта отображения (данные и ввод — в рублях)
   let folderScanBusy = false;
   let folderScanAgain = false;
   let lastFolderFilesCount = null;
@@ -635,6 +636,7 @@
 
   function loadAutomationSettings() {
     const st = getStorage();
+    displayCurrency = M.loadDisplayCurrency(st);
     if (st) {
       try { importFolder = String(st.getItem(IMPORT_FOLDER_KEY) || ''); } catch (e) { importFolder = ''; }
     }
@@ -893,7 +895,7 @@
       main.appendChild(sub);
       const amt = document.createElement('span');
       amt.className = 'bank-note-amount' + (c.type === 'income' ? ' is-income' : '');
-      amt.textContent = (c.type === 'income' ? '+' : '-') + M.formatKopecks(c.amountKopecks);
+      amt.textContent = (c.type === 'income' ? '+' : '-') + fmt(c.amountKopecks);
       row.appendChild(cb);
       row.appendChild(ic);
       row.appendChild(main);
@@ -1220,6 +1222,89 @@
 
   function setRatesCache(r) { ratesCache = r || null; }
 
+  // 0.7.14: валюта отображения — суммы в рублях пересчитываются для показа по курсу.
+
+  /** Сумма (в рублях, копейки) для отображения в выбранной валюте (фолбэк — рубли, если курса нет). */
+  function fmt(kopecks) {
+    return M.formatDisplayMoney(kopecks, displayCurrency, getRates()).text;
+  }
+
+  /** Сумма счёта: рублёвый счёт — в валюте отображения (fmt), валютный — в своей валюте. */
+  function fmtAcc(kopecks, currency) {
+    const c = currency || M.BASE_CURRENCY;
+    return c !== M.BASE_CURRENCY ? M.formatForeign(kopecks, c) : fmt(kopecks);
+  }
+
+  function displayCurrencyLabel(code) {
+    const c = M.normalizeDisplayCurrency(code);
+    if (c === M.BASE_CURRENCY) return 'Рубли (₽)';
+    return M.currencyName(c) + ' (' + c + ')';
+  }
+
+  function renderDisplayCurrencyUi() {
+    const sub = $('dataDisplayCurrencySub');
+    if (!sub) return;
+    const c = M.normalizeDisplayCurrency(displayCurrency);
+    if (c === M.BASE_CURRENCY) {
+      sub.textContent = 'Рубли (₽) — суммы на экране в рублях';
+      return;
+    }
+    const probe = M.formatDisplayMoney(0, c, getRates());
+    sub.textContent = displayCurrencyLabel(c) + ' — пересчёт по курсу' +
+      (probe.missingRate ? ' · курса нет — показываются рубли (задайте в «Курсы валют»)' : '');
+  }
+
+  function renderDisplayCurrencyHint() {
+    const sel = $('displayCurrencySelect');
+    const hint = $('displayCurrencyHint');
+    if (!sel || !hint) return;
+    const c = M.normalizeDisplayCurrency(sel.value);
+    if (c === M.BASE_CURRENCY) {
+      hint.textContent = 'Суммы показываются в рублях как есть — данные и ввод в рублях.';
+      return;
+    }
+    const probe = M.formatDisplayMoney(0, c, getRates());
+    if (probe.missingRate) {
+      hint.textContent = 'Курс для ' + c + ' не задан — пока суммы будут показаны в рублях. Задайте курс в «Курсы валют» (в приложении можно обновить из ЦБ РФ).';
+      return;
+    }
+    const rates = getRates();
+    const norm = rates && rates.rates ? rates.rates : rates;
+    const rate = norm && norm[c];
+    hint.textContent = 'Курс: 1 ' + c + ' = ' + (rate ? M.formatRate(rate) : '') + ' ₽ — суммы пересчитываются для показа, данные и ввод остаются в рублях.';
+  }
+
+  function openDisplayCurrencyDialog() {
+    const sel = $('displayCurrencySelect');
+    if (!sel) return;
+    clear(sel);
+    const rub = document.createElement('option');
+    rub.value = M.BASE_CURRENCY;
+    rub.textContent = 'Рубли (₽)';
+    sel.appendChild(rub);
+    M.CBR_CURRENCIES.forEach(function (c) {
+      if (c.code === M.BASE_CURRENCY) return;
+      const o = document.createElement('option');
+      o.value = c.code;
+      o.textContent = c.name + ' (' + c.code + ')';
+      sel.appendChild(o);
+    });
+    sel.value = M.normalizeDisplayCurrency(displayCurrency);
+    renderDisplayCurrencyHint();
+    openDialog($('displayCurrencyDialog'), sel);
+  }
+
+  function submitDisplayCurrency(e) {
+    e.preventDefault();
+    const next = M.normalizeDisplayCurrency($('displayCurrencySelect').value);
+    displayCurrency = next;
+    M.saveDisplayCurrency(getStorage(), next);
+    closeDialog($('displayCurrencyDialog'));
+    renderAll();
+    updateDataDialog();
+    toast(next === M.BASE_CURRENCY ? 'Суммы показываются в рублях' : 'Суммы показываются в ' + displayCurrencyLabel(next));
+  }
+
   /** Плитка «Курсы валют» на главной (0.7.10): популярные курсы и переход в диалог. */
   function renderRatesBar() {
     const btn = $('ratesBarBtn');
@@ -1258,6 +1343,9 @@
     renderAccounts();
     renderFreeLine();
     if ($('accountsDialog').open) renderAccountsList();
+    // 0.7.14: при валюте отображения ≠ рубли смена курсов меняет все показанные суммы.
+    if (displayCurrency !== M.BASE_CURRENCY) renderAll();
+    renderDisplayCurrencyUi();
   }
 
   function rateOf(code) {
@@ -1595,7 +1683,7 @@
     if (fx === null || !pr.ok) prev.textContent = '—';
     else {
       const conv = M.convertFx(fx, pr.rate);
-      prev.textContent = conv !== null && conv > 0 ? '≈ ' + M.formatKopecks(conv) : '—';
+      prev.textContent = conv !== null && conv > 0 ? '≈ ' + fmt(conv) : '—';
     }
     if (!hint) return;
     const saved = getRates();
@@ -2126,10 +2214,10 @@
     const today = M.todayStr();
     const txs = M.listTransactions(state.data, { view: state.view });
     const k = M.computeKpis(txs);
-    $('kpiIncome').textContent = M.formatKopecks(k.income);
-    $('kpiExpense').textContent = M.formatKopecks(k.expense);
+    $('kpiIncome').textContent = fmt(k.income);
+    $('kpiExpense').textContent = fmt(k.expense);
     const bal = $('kpiBalance');
-    bal.textContent = M.formatKopecks(k.balance);
+    bal.textContent = fmt(k.balance);
     bal.classList.toggle('is-negative', k.balance < 0);
     bal.classList.toggle('is-positive', k.balance > 0);
 
@@ -2141,7 +2229,7 @@
       const span = days >= p.days
         ? 'за ' + p.days + ' ' + plural(p.days, ['день', 'дня', 'дней'])
         : 'прошло ' + days + ' из ' + p.days + ' ' + plural(p.days, ['дня', 'дней', 'дней']);
-      avgEl.textContent = 'Средний расход в день: ' + M.formatKopecks(avg) + ' · ' + span;
+      avgEl.textContent = 'Средний расход в день: ' + fmt(avg) + ' · ' + span;
     } else {
       avgEl.textContent = '';
     }
@@ -2167,14 +2255,14 @@
       el.textContent = '';
       if (adv.over) {
         const b = document.createElement('b');
-        b.textContent = M.formatKopecks(-adv.free);
+        b.textContent = fmt(-adv.free);
         el.appendChild(document.createTextNode('Перерасход за период: '));
         el.appendChild(b);
       } else {
         const free = document.createElement('b');
-        free.textContent = M.formatKopecks(adv.free);
+        free.textContent = fmt(adv.free);
         const perDay = document.createElement('b');
-        perDay.textContent = M.formatKopecks(adv.perDay);
+        perDay.textContent = fmt(adv.perDay);
         el.appendChild(document.createTextNode('Свободно до конца периода: '));
         el.appendChild(free);
         el.appendChild(document.createTextNode(' · можно тратить в день: '));
@@ -2202,17 +2290,17 @@
     el.classList.toggle('is-over', f.over);
     el.classList.toggle('is-good', !f.over);
     const signed = function (v) {
-      if (v === 0) return M.formatKopecks(0);
-      return (v > 0 ? '+' : '−') + M.formatKopecks(Math.abs(v));
+      if (v === 0) return fmt(0);
+      return (v > 0 ? '+' : '−') + fmt(Math.abs(v));
     };
-    let text = 'На счетах: ' + M.formatKopecks(f.balance) +
+    let text = 'На счетах: ' + fmt(f.balance) +
       (f.complete === false && f.missingRates && f.missingRates.length
         ? ' (без курса: ' + f.missingRates.join(', ') + ')'
         : '') +
       ' · регулярные до конца периода: ' + signed(f.upcomingNet) +
-      ' · свободно до конца периода: ' + M.formatKopecks(f.free);
+      ' · свободно до конца периода: ' + fmt(f.free);
     if (f.over) text += ' (не хватает)';
-    else text += ' · можно тратить в день: ' + M.formatKopecks(f.perDay) +
+    else text += ' · можно тратить в день: ' + fmt(f.perDay) +
       ' (осталось ' + f.daysLeft + ' ' + plural(f.daysLeft, ['день', 'дня', 'дней']) + ')';
     el.textContent = text;
   }
@@ -2235,9 +2323,9 @@
     const summary = $('planSummary');
     if (status.plannedIncome || status.plannedExpense) {
       summary.hidden = false;
-      summary.textContent = 'Доходы: план ' + M.formatKopecks(status.plannedIncome) + ' · факт ' + M.formatKopecks(status.actualIncome) +
-        ' · Расходы: план ' + M.formatKopecks(status.plannedExpense) + ' · факт ' + M.formatKopecks(status.actualExpense) +
-        ' · Остаток по плану: ' + M.formatKopecks(status.plannedBalance);
+      summary.textContent = 'Доходы: план ' + fmt(status.plannedIncome) + ' · факт ' + fmt(status.actualIncome) +
+        ' · Расходы: план ' + fmt(status.plannedExpense) + ' · факт ' + fmt(status.actualExpense) +
+        ' · Остаток по плану: ' + fmt(status.plannedBalance);
     } else {
       summary.hidden = true;
       summary.textContent = '';
@@ -2264,7 +2352,7 @@
       main.appendChild(sub);
       const amt = document.createElement('span');
       amt.className = 'plan-amount ' + p.type;
-      amt.textContent = (p.type === 'income' ? '+' : '−') + M.formatKopecks(p.amount);
+      amt.textContent = (p.type === 'income' ? '+' : '−') + fmt(p.amount);
       const actions = document.createElement('span');
       actions.className = 'budget-actions';
       const edit = document.createElement('button');
@@ -2392,7 +2480,7 @@
   function deletePlanById(id) {
     const pl = findPlan(id);
     if (!pl) return;
-    if (!window.confirm('Удалить пункт плана «' + pl.category + '» на ' + M.formatKopecks(pl.amount) + '?')) return;
+    if (!window.confirm('Удалить пункт плана «' + pl.category + '» на ' + fmt(pl.amount) + '?')) return;
     const res = M.removePlan(state.data, id);
     if (!res.ok) { toast('Не удалось удалить план', 'error'); return; }
     state.data = res.data;
@@ -2406,7 +2494,7 @@
   function formatDeltaKopecks(delta, prev) {
     if (delta === 0) return 'без изменений';
     const word = delta > 0 ? 'больше' : 'меньше';
-    let s = word + ' на ' + M.formatKopecks(Math.abs(delta));
+    let s = word + ' на ' + fmt(Math.abs(delta));
     if (prev > 0) s += ' (' + (Math.abs(delta) / prev * 100).toFixed(1).replace('.', ',') + '%)';
     return s;
   }
@@ -2438,7 +2526,7 @@
       label.textContent = row[0];
       const val = document.createElement('b');
       val.className = 'report-kpi-value ' + row[4];
-      val.textContent = M.formatKopecks(row[1]);
+      val.textContent = fmt(row[1]);
       const delta = document.createElement('span');
       delta.className = 'report-kpi-delta';
       delta.textContent = formatDeltaKopecks(row[3], row[2]);
@@ -2452,9 +2540,9 @@
     const save = document.createElement('p');
     save.className = 'note';
     if (r.current.balance < 0) {
-      save.textContent = 'Расходы превысили доходы на ' + M.formatKopecks(-r.current.balance) + '.';
+      save.textContent = 'Расходы превысили доходы на ' + fmt(-r.current.balance) + '.';
     } else if (r.current.income > 0) {
-      save.textContent = 'Доля накоплений: ' + Math.round(r.savingsRate * 100) + '% от доходов (' + M.formatKopecks(r.current.balance) + ').';
+      save.textContent = 'Доля накоплений: ' + Math.round(r.savingsRate * 100) + '% от доходов (' + fmt(r.current.balance) + ').';
     } else {
       save.textContent = 'Доходов за период нет.';
     }
@@ -2489,13 +2577,13 @@
       td1.textContent = c.category;
       const td2 = document.createElement('td');
       td2.className = 'num';
-      td2.textContent = M.formatKopecks(c.amount);
+      td2.textContent = fmt(c.amount);
       const td3 = document.createElement('td');
       td3.className = 'num';
-      td3.textContent = M.formatKopecks(c.prevAmount);
+      td3.textContent = fmt(c.prevAmount);
       const td4 = document.createElement('td');
       td4.className = 'num' + (c.delta > 0 ? ' up' : (c.delta < 0 ? ' down' : ''));
-      td4.textContent = c.delta === 0 ? '0,00 ₽' : ((c.delta > 0 ? '+' : '−') + M.formatKopecks(Math.abs(c.delta)));
+      td4.textContent = c.delta === 0 ? '0,00 ₽' : ((c.delta > 0 ? '+' : '−') + fmt(Math.abs(c.delta)));
       tr.appendChild(td1);
       tr.appendChild(td2);
       tr.appendChild(td3);
@@ -2530,7 +2618,7 @@
           nm.textContent = s.subcategory || 'Без подкатегории';
           const val = document.createElement('span');
           val.className = 'report-subcat-val';
-          val.textContent = M.formatKopecks(s.amount) + ' · ' + pct(s.share);
+          val.textContent = fmt(s.amount) + ' · ' + pct(s.share);
           li.appendChild(nm);
           li.appendChild(val);
           ul.appendChild(li);
@@ -2607,8 +2695,8 @@
     $('donutEmpty').hidden = true;
 
     const total = parts.reduce(function (s, p) { return s + p.amount; }, 0);
-    totalEl.textContent = M.formatKopecks(total);
-    $('donutCenter').textContent = M.formatKopecks(total);
+    totalEl.textContent = fmt(total);
+    $('donutCenter').textContent = fmt(total);
 
     const R = 46;
     const STROKE = 14;
@@ -2641,7 +2729,7 @@
       c.setAttribute('stroke-dashoffset', String(-offset));
       c.setAttribute('transform', 'rotate(-90 60 60)');
       const title = document.createElementNS(SVG_NS, 'title');
-      title.textContent = p.category + ': ' + M.formatKopecks(p.amount) + ' (' + pct(p.share) + ')';
+      title.textContent = p.category + ': ' + fmt(p.amount) + ' (' + pct(p.share) + ')';
       c.appendChild(title);
       svg.appendChild(c);
       offset += len;
@@ -2656,7 +2744,7 @@
       name.textContent = p.category;
       const val = document.createElement('span');
       val.className = 'legend-val';
-      val.textContent = M.formatKopecks(p.amount) + ' · ' + pct(p.share);
+      val.textContent = fmt(p.amount) + ' · ' + pct(p.share);
       li.appendChild(dot);
       li.appendChild(name);
       li.appendChild(val);
@@ -2710,7 +2798,7 @@
       const exp = series.expense[i];
       const g = document.createElement('div');
       g.className = 'bar-group';
-      g.title = series.labels[i] + ': доходы ' + M.formatKopecks(inc) + ', расходы ' + M.formatKopecks(exp);
+      g.title = series.labels[i] + ': доходы ' + fmt(inc) + ', расходы ' + fmt(exp);
 
       const pair = document.createElement('div');
       pair.className = 'bar-pair';
@@ -2855,7 +2943,7 @@
         if (fromAcc !== M.DEFAULT_ACCOUNT_ID) parts.push(accName(fromAcc));
         if (isSplitOp) {
           parts.push(t.splits.map(function (p) {
-            return p.category + ' ' + M.formatKopecks(p.amount);
+            return p.category + ' ' + fmt(p.amount);
           }).join(' · '));
         }
         if (t.currency) parts.push(M.formatForeign(t.fxAmount, t.currency) + ' × ' + M.formatRate(t.rate));
@@ -2865,7 +2953,7 @@
         if (receiptIds.has(t.id)) parts.push('чек');
         subText = parts.join(' · ');
       }
-      const ariaAmount = t.currency ? M.formatForeign(t.fxAmount, t.currency) : M.formatKopecks(t.amount);
+      const ariaAmount = t.currency ? M.formatForeign(t.fxAmount, t.currency) : fmt(t.amount);
       btn.setAttribute('aria-label', (isTransfer ? 'Изменить перевод: ' : 'Изменить операцию: ') +
         (isTransfer ? titleText : (t.type === 'income' ? 'доход, ' : 'расход, ') + titleText) +
         ', ' + ariaAmount + ', ' + t.date);
@@ -2891,9 +2979,9 @@
       const amt = document.createElement('span');
       amt.className = 'tx-amount ' + t.type;
       if (isTransfer) {
-        amt.textContent = t.currency ? M.formatForeign(t.fxAmount, t.currency) : M.formatKopecks(t.amount);
+        amt.textContent = t.currency ? M.formatForeign(t.fxAmount, t.currency) : fmt(t.amount);
       } else {
-        amt.textContent = (t.type === 'income' ? '+' : '') + M.formatKopecks(t.type === 'income' ? t.amount : -t.amount);
+        amt.textContent = (t.type === 'income' ? '+' : '') + fmt(t.type === 'income' ? t.amount : -t.amount);
       }
 
       btn.appendChild(ic);
@@ -2959,8 +3047,8 @@
       const amt = document.createElement('span');
       amt.className = 'rec-amount ' + r.type;
       amt.textContent = isTransfer
-        ? M.formatKopecks(r.amount)
-        : (r.type === 'income' ? '+' : '') + M.formatKopecks(r.type === 'income' ? r.amount : -r.amount);
+        ? fmt(r.amount)
+        : (r.type === 'income' ? '+' : '') + fmt(r.type === 'income' ? r.amount : -r.amount);
 
       const actions = document.createElement('span');
       actions.className = 'rec-actions';
@@ -3007,10 +3095,10 @@
     const to = f.to.slice(8, 10) + '.' + f.to.slice(5, 7) + '.' + f.to.slice(0, 4);
     const n = f.items.length;
     const parts = [];
-    if (f.expense > 0) parts.push('расходы ' + M.formatKopecks(f.expense));
-    if (f.income > 0) parts.push('доходы +' + M.formatKopecks(f.income));
+    if (f.expense > 0) parts.push('расходы ' + fmt(f.expense));
+    if (f.income > 0) parts.push('доходы +' + fmt(f.income));
     if (f.transfers > 0) parts.push('переводы: ' + f.transfers);
-    const net = (f.net >= 0 ? '+' : '') + M.formatKopecks(f.net);
+    const net = (f.net >= 0 ? '+' : '') + fmt(f.net);
     el.textContent = 'Ближайшие 30 дней (до ' + to + '): ' + n + ' ' +
       plural(n, ['платёж', 'платежа', 'платежей']) + ' · ' + parts.join(', ') +
       ' · сальдо ' + net;
@@ -3161,7 +3249,7 @@
     const what = r.type === 'transfer'
       ? '«Перевод» ' + accountName(r.accountId || M.DEFAULT_ACCOUNT_ID) + ' → ' + accountName(r.toAccountId)
       : '«' + r.category + '»';
-    const label = what + ' на ' + M.formatKopecks(r.amount) + ' (' + r.day + '-го числа)';
+    const label = what + ' на ' + fmt(r.amount) + ' (' + r.day + '-го числа)';
     if (!window.confirm('Удалить регулярный платёж ' + label + '? Уже созданные операции останутся.')) return;
     const res = M.removeRecurring(state.data, id);
     if (!res.ok) { toast('Не удалось удалить регулярный платёж', 'error'); return; }
@@ -3210,7 +3298,7 @@
       cat.appendChild(catName);
       const nums = document.createElement('span');
       nums.className = 'budget-nums';
-      nums.textContent = M.formatKopecks(b.spent) + ' из ' + M.formatKopecks(b.limit);
+      nums.textContent = fmt(b.spent) + ' из ' + fmt(b.limit);
       head.appendChild(cat);
       head.appendChild(nums);
 
@@ -3230,8 +3318,8 @@
       foot.className = 'budget-foot';
       const left = document.createElement('span');
       left.className = 'budget-left';
-      if (b.over) left.textContent = 'Превышен на ' + M.formatKopecks(b.spent - b.limit);
-      else left.textContent = 'Осталось ' + M.formatKopecks(b.left) + ' · ' + Math.round(b.share * 100) + '%';
+      if (b.over) left.textContent = 'Превышен на ' + fmt(b.spent - b.limit);
+      else left.textContent = 'Осталось ' + fmt(b.left) + ' · ' + Math.round(b.share * 100) + '%';
       const actions = document.createElement('span');
       actions.className = 'budget-actions';
       const edit = document.createElement('button');
@@ -3284,7 +3372,7 @@
       title.textContent = g.title;
       const nums = document.createElement('span');
       nums.className = 'goal-nums';
-      nums.textContent = M.formatKopecks(g.saved) + ' из ' + M.formatKopecks(g.target);
+      nums.textContent = fmt(g.saved) + ' из ' + fmt(g.target);
       head.appendChild(title);
       head.appendChild(nums);
 
@@ -3306,7 +3394,7 @@
       left.className = 'goal-left';
       let text;
       if (g.done) text = 'Цель достигнута';
-      else text = 'Осталось ' + M.formatKopecks(g.left);
+      else text = 'Осталось ' + fmt(g.left);
       if (!g.done && g.deadline) {
         text += ' · до ' + formatRuDate(g.deadline);
         if (g.overdue) text += ' (срок истёк)';
@@ -3864,7 +3952,7 @@
   function deleteBudget(id) {
     const b = findBudget(id);
     if (!b) return;
-    if (!window.confirm('Удалить бюджет «' + b.category + '» на ' + M.formatKopecks(b.limit) + '?')) return;
+    if (!window.confirm('Удалить бюджет «' + b.category + '» на ' + fmt(b.limit) + '?')) return;
     const res = M.removeBudget(state.data, id);
     if (!res.ok) { toast('Не удалось удалить бюджет', 'error'); return; }
     state.data = res.data;
@@ -3979,7 +4067,7 @@
     if (code === 'not_found') return 'Долг не найден.';
     if (code === 'overpay') {
       const d = debtId ? M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === debtId; }) : null;
-      const left = d ? M.formatKopecks(d.left) : '';
+      const left = d ? fmt(d.left) : '';
       return left ? 'Сумма больше остатка — осталось ' + left + '.' : 'Сумма больше остатка долга.';
     }
     return 'Не удалось внести платёж.';
@@ -3995,13 +4083,13 @@
     if (!list.length) { $('debtBarText').textContent = ''; return; }
     const r = list[0];
     let text;
-    if (r.kind === 'overdue') text = 'Срок истёк: ' + r.title + ' — ' + M.formatKopecks(r.amount);
+    if (r.kind === 'overdue') text = 'Срок истёк: ' + r.title + ' — ' + fmt(r.amount);
     else if (r.kind === 'due') {
       text = (r.days === 0 ? 'Сегодня срок: ' : 'Срок через ' + r.days + ' ' + plural(r.days, ['день', 'дня', 'дней']) + ': ') +
-        r.title + ' — ' + M.formatKopecks(r.amount);
+        r.title + ' — ' + fmt(r.amount);
     } else {
       text = (r.days === 0 ? 'Сегодня платёж: ' : 'Платёж через ' + r.days + ' ' + plural(r.days, ['день', 'дня', 'дней']) + ': ') +
-        r.title + ' — ' + M.formatKopecks(r.amount);
+        r.title + ' — ' + fmt(r.amount);
     }
     if (list.length > 1) text += ' · и ещё ' + (list.length - 1);
     $('debtBarText').textContent = text;
@@ -4020,8 +4108,8 @@
     const totals = $('debtTotals');
     if (totals) {
       const parts = [];
-      if (summary.owe > 0) parts.push('должен: ' + M.formatKopecks(summary.owe));
-      if (summary.lend > 0) parts.push('должны мне: ' + M.formatKopecks(summary.lend));
+      if (summary.owe > 0) parts.push('должен: ' + fmt(summary.owe));
+      if (summary.lend > 0) parts.push('должны мне: ' + fmt(summary.lend));
       totals.textContent = parts.join(' · ');
     }
     items.forEach(function (d) {
@@ -4038,7 +4126,7 @@
       dir.textContent = d.direction === 'owe' ? 'я должен' : 'мне должны';
       const nums = document.createElement('span');
       nums.className = 'debt-nums';
-      nums.textContent = 'выплачено ' + M.formatKopecks(d.paid) + ' из ' + M.formatKopecks(d.principal);
+      nums.textContent = 'выплачено ' + fmt(d.paid) + ' из ' + fmt(d.principal);
       head.appendChild(title);
       head.appendChild(dir);
       head.appendChild(nums);
@@ -4062,7 +4150,7 @@
       if (d.done) {
         left.textContent = 'Долг закрыт' + (d.note ? ' · ' + d.note : '');
       } else {
-        let text = 'Осталось ' + M.formatKopecks(d.left);
+        let text = 'Осталось ' + fmt(d.left);
         if (d.dueDate) {
           text += ' · до ' + formatRuDate(d.dueDate);
           if (d.overdue) text += ' (срок истёк)';
@@ -4070,7 +4158,7 @@
           else if (d.daysLeft !== null) text += ' (' + d.daysLeft + ' ' + plural(d.daysLeft, ['день', 'дня', 'дней']) + ')';
         }
         if (d.nextPayment) {
-          text += ' · платёж ' + formatRuDate(d.nextPayment.date) + ' (' + M.formatKopecks(Math.min(d.monthlyPayment, d.left)) + ')';
+          text += ' · платёж ' + formatRuDate(d.nextPayment.date) + ' (' + fmt(Math.min(d.monthlyPayment, d.left)) + ')';
           if (d.nextPayment.days === 0) text += ' — сегодня';
           else if (d.nextPayment.days <= 7) text += ' — через ' + d.nextPayment.days + ' ' + plural(d.nextPayment.days, ['день', 'дня', 'дней']);
         }
@@ -4238,8 +4326,8 @@
     let msg = state.debtEditingId ? 'Долг изменён' : 'Долг добавлен';
     if (!state.debtEditingId && res.tx) {
       msg += res.tx.type === 'expense'
-        ? ' — расход −' + M.formatKopecks(res.tx.amount)
-        : ' — доход +' + M.formatKopecks(res.tx.amount);
+        ? ' — расход −' + fmt(res.tx.amount)
+        : ' — доход +' + fmt(res.tx.amount);
     }
     toast(msg);
   }
@@ -4266,7 +4354,7 @@
     state.debtPayId = id;
     $('debtPayTitle').textContent = d.direction === 'owe' ? 'Платёж по долгу' : 'Возврат долга';
     $('debtPayName').textContent = 'Долг: ' + st.title + (d.direction === 'owe' ? ' · я должен' : ' · мне должны');
-    $('debtPayLeft').textContent = 'Осталось: ' + M.formatKopecks(st.left) + ' из ' + M.formatKopecks(st.principal);
+    $('debtPayLeft').textContent = 'Осталось: ' + fmt(st.left) + ' из ' + fmt(st.principal);
     $('debtPayAmountInput').value = formatAmountForInput(st.left);
     $('debtPayDateInput').value = M.todayStr();
     state.debtPayAccount = fillAccountSelect($('debtPayAccountSelect'), state.debtPayAccount || lastUsedAccountId(), { rubOnly: true });
@@ -4303,7 +4391,7 @@
     renderAll();
     updateDataDialog();
     const closed = res.debt.paid >= res.debt.principal;
-    toast((res.tx.type === 'income' ? 'Возврат внесён: доход +' : 'Платёж внесён: расход −') + M.formatKopecks(res.tx.amount) + (closed ? ' · долг закрыт' : ''));
+    toast((res.tx.type === 'income' ? 'Возврат внесён: доход +' : 'Платёж внесён: расход −') + fmt(res.tx.amount) + (closed ? ' · долг закрыт' : ''));
   }
 
   function renderAll() {
@@ -4452,11 +4540,11 @@
       b.dataset.tplId = t.id;
       b.appendChild(iconEl(categoryIconName(t.type, t.category)));
       const label = document.createElement('span');
-      label.textContent = t.category + ' · ' + (t.type === 'income' ? '+' : '−') + M.formatKopecks(t.amount);
+      label.textContent = t.category + ' · ' + (t.type === 'income' ? '+' : '−') + fmt(t.amount);
       b.appendChild(label);
       const parts = [t.type === 'income' ? 'доход' : 'расход', t.category];
       if (t.subcategory) parts.push(t.subcategory);
-      parts.push(M.formatKopecks(t.amount));
+      parts.push(fmt(t.amount));
       if (t.comment) parts.push(t.comment);
       if (t.tags && t.tags.length) parts.push(t.tags.map(function (x) { return '#' + x; }).join(' '));
       b.title = 'Шаблон: ' + parts.join(' · ');
@@ -4897,12 +4985,12 @@
     if (tx.type === 'transfer') {
       const fromCur = accountCurrencyById(tx.accountId);
       const toCur = accountCurrencyById(tx.toAccountId);
-      let sumText = tx.currency ? M.formatForeign(tx.fxAmount, tx.currency) : M.formatKopecks(tx.amount);
+      let sumText = tx.currency ? M.formatForeign(tx.fxAmount, tx.currency) : fmt(tx.amount);
       if (fromCur !== toCur && tx.toAmount !== undefined) sumText += ' → ' + M.formatForeign(tx.toAmount, toCur);
       label = 'перевод «' + accountName(tx.accountId) + ' → ' + accountName(tx.toAccountId) + '» на ' +
         sumText + ' (' + tx.date + ')';
     } else {
-      const sumText = tx.currency ? M.formatForeign(tx.fxAmount, tx.currency) + ' (≈ ' + M.formatKopecks(tx.amount) + ')' : M.formatKopecks(tx.amount);
+      const sumText = tx.currency ? M.formatForeign(tx.fxAmount, tx.currency) + ' (≈ ' + fmt(tx.amount) + ')' : fmt(tx.amount);
       label = (tx.type === 'income' ? 'доход' : 'расход') + ' «' + tx.category + '» на ' +
         sumText + ' (' + tx.date + ')';
     }
@@ -4961,7 +5049,7 @@
         nm.textContent = g.name || 'Без группы';
         const total = document.createElement('span');
         total.className = 'account-group-total' + (g.complete ? '' : ' is-incomplete');
-        total.textContent = M.formatKopecks(g.total) + (g.complete ? '' : ' · нет курса: ' + g.missingRates.join(', '));
+        total.textContent = fmt(g.total) + (g.complete ? '' : ' · нет курса: ' + g.missingRates.join(', '));
         head.appendChild(nm);
         head.appendChild(total);
         box.appendChild(head);
@@ -4978,14 +5066,14 @@
     const bal = M.accountBalances(state.data, getRates());
     const items = bal.items.filter(function (a) { return !a.archived; });
     const missing = bal.complete ? '' : ' · нет курса: ' + bal.missingRates.join(', ');
-    totalEl.textContent = 'Всего на счетах: ' + M.formatKopecks(bal.total) + missing;
+    totalEl.textContent = 'Всего на счетах: ' + fmt(bal.total) + missing;
     totalEl.classList.toggle('is-incomplete', !bal.complete);
     renderAccountGroups(box, items, bal, function (a) {
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'account-card' + (a.excluded ? ' is-excluded' : '') + (a.balance < 0 ? ' is-negative' : '');
       card.dataset.accountId = a.id;
-      card.setAttribute('aria-label', 'Счета: ' + a.name + ', ' + M.formatForeign(a.balance, a.currency));
+      card.setAttribute('aria-label', 'Счета: ' + a.name + ', ' + fmtAcc(a.balance, a.currency));
       const ic = document.createElement('span');
       ic.className = 'account-card-icon';
       ic.appendChild(iconEl(accountKindInfo(a.kind).icon));
@@ -4996,14 +5084,14 @@
       nm.textContent = a.name + (a.currency !== M.BASE_CURRENCY ? ' · ' + a.currency : '');
       const balEl = document.createElement('span');
       balEl.className = 'account-card-balance';
-      balEl.textContent = M.formatForeign(a.balance, a.currency);
+      balEl.textContent = fmtAcc(a.balance, a.currency);
       main.appendChild(nm);
       main.appendChild(balEl);
       if (a.kind === 'credit' && a.creditLimit > 0) {
         const cr = document.createElement('span');
         cr.className = 'account-card-credit';
-        cr.textContent = 'долг ' + M.formatForeign(a.debt, a.currency) + ' · доступно ' +
-          M.formatForeign(Math.max(0, a.available), a.currency) + ' из ' + M.formatForeign(a.creditLimit, a.currency);
+        cr.textContent = 'долг ' + fmtAcc(a.debt, a.currency) + ' · доступно ' +
+          fmtAcc(Math.max(0, a.available), a.currency) + ' из ' + fmtAcc(a.creditLimit, a.currency);
         main.appendChild(cr);
       }
       card.appendChild(ic);
@@ -5076,14 +5164,14 @@
       }
       const meta = document.createElement('span');
       meta.className = 'account-row-meta';
-      let metaText = accountKindInfo(a.kind).label + ' · ' + M.formatForeign(a.balance, a.currency);
+      let metaText = accountKindInfo(a.kind).label + ' · ' + fmtAcc(a.balance, a.currency);
       if (a.kind === 'credit' && a.creditLimit > 0) {
-        metaText += ' · долг ' + M.formatForeign(a.debt, a.currency) +
-          ' · доступно ' + M.formatForeign(Math.max(0, a.available), a.currency) +
-          ' из ' + M.formatForeign(a.creditLimit, a.currency);
+        metaText += ' · долг ' + fmtAcc(a.debt, a.currency) +
+          ' · доступно ' + fmtAcc(Math.max(0, a.available), a.currency) +
+          ' из ' + fmtAcc(a.creditLimit, a.currency);
       }
       metaText += a.currency !== M.BASE_CURRENCY && a.balanceRub !== null
-        ? ' (≈ ' + M.formatKopecks(a.balanceRub) + ')'
+        ? ' (≈ ' + fmt(a.balanceRub) + ')'
         : (a.currency !== M.BASE_CURRENCY && !a.archived && !a.excluded ? ' (нет курса)' : '');
       meta.textContent = metaText;
       main.appendChild(nm);
@@ -5206,7 +5294,7 @@
     renderAll();
     updateDataDialog();
     if ($('accountsDialog').open) renderAccountsList();
-    const amount = M.formatKopecks(Math.abs(res.delta));
+    const amount = fmt(Math.abs(res.delta));
     toast('Баланс сверен: ' + (res.tx.type === 'income' ? 'доход +' : 'расход −') + amount);
   }
 
@@ -5528,7 +5616,7 @@
         (t.subcategory ? ' · ' + t.subcategory : '');
       const sub = document.createElement('span');
       sub.className = 'tpl-sub';
-      const parts = [M.formatKopecks(t.amount)];
+      const parts = [fmt(t.amount)];
       if (t.comment) parts.push(t.comment);
       if (t.tags && t.tags.length) parts.push(t.tags.map(function (x) { return '#' + x; }).join(' '));
       if (t.accountId) parts.push(accountName(t.accountId));
@@ -5657,6 +5745,7 @@
     }
     renderLastBackup();
     renderAutoBackupRow();
+    renderDisplayCurrencyUi();
   }
 
   function getLastBackupAt() {
@@ -6737,7 +6826,7 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
       if (d) d.addEventListener('click', function (e) { if (e.target === d) closeDialog(d); });
     });
@@ -6809,6 +6898,14 @@
       closeDialog($('dataDialog'));
       openRatesDialog();
     });
+    $('dataDisplayCurrencyBtn').addEventListener('click', function () {
+      closeDialog($('dataDialog'));
+      openDisplayCurrencyDialog();
+    });
+    $('displayCurrencyForm').addEventListener('submit', submitDisplayCurrency);
+    $('displayCurrencySelect').addEventListener('change', renderDisplayCurrencyHint);
+    $('displayCurrencyCancelBtn').addEventListener('click', function () { closeDialog($('displayCurrencyDialog')); });
+    $('displayCurrencyCloseBtn').addEventListener('click', function () { closeDialog($('displayCurrencyDialog')); });
     $('ratesCloseBtn').addEventListener('click', function () { closeDialog($('ratesDialog')); });
     $('ratesDoneBtn').addEventListener('click', function () { closeDialog($('ratesDialog')); });
     $('ratesUpdateBtn').addEventListener('click', function () { refreshRatesFromCbr(true); });
