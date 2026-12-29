@@ -8534,6 +8534,31 @@ test('0.7.21: кредитный калькулятор — аннуитет, д
   assert.equal(F.calcCredit({ amount: '1000', rate: '12', months: 12, earlyAmount: 'abc' }).error, 'earlyAmount');
   assert.equal(F.calcCredit({ amount: '1000', rate: '12', months: 12, earlyAmount: '100', earlyMonth: 13 }).error, 'earlyMonth');
   assert.equal(F.calcCredit({ amount: '1000', rate: '12', months: 12, earlyAmount: '100', earlyMode: 'bad' }).error, 'earlyMode');
+  // 0.7.22: «0» / «0,00» в досрочном погашении = без досрочного; месяц досрочного учитывается (7-й из 24)
+  const zEarly = F.calcCredit({ amountKopecks: 100000000, rateBp: 1200, months: 12, type: 'annuity', earlyAmount: '0', earlyMonth: 1, earlyMode: 'term' });
+  assert.equal(zEarly.ok, true);
+  assert.equal(zEarly.saved, 0);
+  assert.equal(zEarly.total, ann.total);
+  assert.equal(F.calcCredit({ amountKopecks: 100000000, rateBp: 1200, months: 12, type: 'annuity', earlyAmount: '0,00' }).ok, true);
+  assert.equal(F.calcCredit({ amountKopecks: 100000000, rateBp: 1200, months: 12, type: 'annuity', earlyAmount: 0 }).ok, true);
+  const m7term = F.calcCredit({ amountKopecks: 100000000, rateBp: 1200, months: 24, type: 'annuity', earlyAmountKopecks: 30000000, earlyMonth: 7, earlyMode: 'term' });
+  assert.equal(m7term.ok, true);
+  assert.equal(m7term.payment, 4707347);
+  assert.equal(m7term.paidMonths, 17);
+  assert.equal(m7term.monthsSaved, 7);
+  assert.equal(m7term.total, 108558186);
+  assert.equal(m7term.overpay, 8558186);
+  assert.equal(m7term.saved, 4418145);
+  assert.equal(m7term.lastPayment, 3240634);
+  assert.equal(m7term.schedule[0].early, 0);
+  assert.equal(m7term.schedule[6].early, 30000000);
+  assert.equal(m7term.schedule.filter((x) => x.early > 0).length, 1);
+  const m7pay = F.calcCredit({ amountKopecks: 100000000, rateBp: 1200, months: 24, type: 'annuity', earlyAmountKopecks: 30000000, earlyMonth: 7, earlyMode: 'payment' });
+  assert.equal(m7pay.paidMonths, 24);
+  assert.equal(m7pay.total, 110204724);
+  assert.equal(m7pay.saved, 2771607);
+  assert.equal(m7pay.schedule[0].early, 0);
+  assert.equal(m7pay.schedule[6].early, 30000000);
   assert.equal(F.CREDIT_CALC_MAX_MONTHS, 600);
 });
 
@@ -8563,15 +8588,62 @@ test('smoke 0.7.21: кредитный калькулятор — разметк
 
 // ============================ 0.7.22: итоги долгов на главной ============================
 
+test('0.7.22: итоги активных долгов, повторное прощение, границы графика', () => {
+  const day = '2026-12-01';
+  let data = F.addDebt(F.emptyData(), { title: 'Иван', direction: 'lend', principalKopecks: 1000000, paidKopecks: 200000, date: day, dueDate: '2026-12-04', moneyFlow: 'past' }, { now: 1, today: day }).data;
+  data = F.addDebt(data, { title: 'Банк', direction: 'owe', principalKopecks: 500000, date: day, moneyFlow: 'past' }, { now: 2, today: day }).data;
+  assert.deepEqual(F.debtActiveTotals(data, day), { owe: 500000, lend: 800000 });
+  assert.equal(F.debtSummary(data, day).reminders.filter((r) => r.id === data.debts[0].id).length, 1);
+  const f1 = F.forgiveDebt(data, data.debts[0].id);
+  assert.equal(f1.ok, true);
+  assert.deepEqual(F.debtActiveTotals(f1.data, day), { owe: 500000, lend: 0 });
+  assert.equal(F.debtSummary(f1.data, day).reminders.filter((r) => r.id === data.debts[0].id).length, 0);
+  const edited = F.editDebt(f1.data, data.debts[0].id, { principalKopecks: 1200000 }, { now: 3, today: day });
+  assert.equal(edited.ok, true);
+  assert.equal(F.debtStatus(edited.data, day).find((x) => x.id === data.debts[0].id).left, 200000);
+  const f2 = F.forgiveDebt(edited.data, data.debts[0].id);
+  assert.equal(f2.ok, true);
+  assert.equal(f2.forgiven, 200000);
+  assert.equal(f2.debt.forgiven, 1000000);
+  assert.equal(F.debtStatus(f2.data, day).find((x) => x.id === data.debts[0].id).done, true);
+  assert.deepEqual(F.forgiveDebt(f2.data, data.debts[0].id), { ok: false, error: 'closed' });
+  const anchor = F.addDebt(F.emptyData(), { title: 'Якорь', direction: 'owe', principalKopecks: 1000000, date: '2026-12-15', monthlyPaymentKopecks: 100000, paymentDay: 15, moneyFlow: 'past' }, { now: 4, today: '2026-12-15' }).data;
+  assert.equal(F.debtStatus(anchor, '2026-12-15')[0].schedule[0].date, '2026-12-15');
+});
+
 test('smoke 0.7.22: строка «Должны мне / Я должен» на главной', () => {
   const base = new URL('./', import.meta.url);
   const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
-  const app = read('app.js'), html = read('index.html'), css = read('styles.css'), readme = read('README.md'), dev = read('DEVELOPMENT.md');
+  const app = read('app.js'), model = read('model.js'), html = read('index.html'), css = read('styles.css'), readme = read('README.md'), dev = read('DEVELOPMENT.md');
+  const fnBody = (src, name) => {
+    const start = src.indexOf('function ' + name + '(');
+    if (start === -1) return '';
+    let end = src.length;
+    const n1 = src.indexOf('\n  function ', start + 10);
+    const n2 = src.indexOf('\n  async function ', start + 10);
+    if (n1 !== -1) end = Math.min(end, n1);
+    if (n2 !== -1) end = Math.min(end, n2);
+    return src.slice(start, end);
+  };
   assert.ok(html.includes('id="debtTotalsLine"') && html.includes('id="debtTotalsLineText"'), 'разметка строки итогов долгов');
-  for (const needle of ['function renderDebtTotalsLine()', 'renderDebtTotalsLine();', "summary.lend > 0", "summary.owe > 0",
-    "'Должны мне: '", "'Я должен: '", 'M.debtSummary(', '$(\'debtTotalsLine\')']) {
-    assert.ok(app.includes(needle), 'app.js: ' + needle);
+  const totalsBody = fnBody(app, 'renderDebtTotalsLine');
+  for (const needle of ['M.debtActiveTotals(', "'Должны мне: '", "'Я должен: '", 'totals.lend > 0', 'totals.owe > 0',
+    'el.hidden = true', "el.setAttribute('aria-label'", 'const parts = [];',
+    "if (totals.lend > 0) parts.push('Должны мне: ' + fmt(totals.lend));",
+    "if (totals.owe > 0) parts.push('Я должен: ' + fmt(totals.owe));"]) {
+    assert.ok(totalsBody.includes(needle), 'renderDebtTotalsLine: ' + needle);
   }
+  assert.ok(totalsBody.indexOf("'Должны мне: '") < totalsBody.indexOf("'Я должен: '"), 'порядок: «Должны мне» раньше «Я должен»');
+  assert.ok(!totalsBody.includes('forgiven'), 'итоги на главной не добавляют forgiven');
+  assert.ok(fnBody(app, 'confirmDebtForgive').includes("closeDialog($('debtForgiveDialog'))"), 'закрытие подтверждения после прощения');
+  assert.ok(fnBody(app, 'openDebtForgiveDialog').includes('if (st.done)'), 'проверка закрытого долга в открытии прощения');
+  assert.ok(fnBody(app, 'saveDebt').includes('persist();'), 'persist в saveDebt');
+  assert.ok(fnBody(app, 'renderDebts').includes('Долг закрыт: прощено '), 'прощено в карточке');
+  assert.ok(app.includes("$('debtTotalsLine').addEventListener('click'"), 'клик по строке итогов');
+  assert.ok(app.includes('sbtns[i].dataset.id === sid'), 'возврат фокуса на «График»');
+  assert.ok(fnBody(app, 'onAndroidUpdateResult').includes('updateUi.installing = true'), 'флаг installing после открытия установщика');
+  assert.ok(fnBody(app, 'renderUpdateDialog').includes('!u.needInstall && !u.installing'), 'кнопка скачивания скрыта при открытом установщике');
+  assert.ok(model.includes('function debtActiveTotals('), 'model: debtActiveTotals');
   assert.ok(css.includes('.debt-totals-line'), 'styles.css: .debt-totals-line');
   assert.ok(readme.includes('Должны мне'), 'README: Должны мне');
   assert.ok(dev.includes('## Версия 0.7.22'), 'DEVELOPMENT: раздел 0.7.22');

@@ -3932,6 +3932,15 @@
     return { items: items, owe: owe, lend: lend, reminders: reminders };
   }
 
+  /**
+   * Итоги активных долгов (0.7.22): { owe, lend } — только незакрытые долги
+   * (выплаченные и прощённые не входят).
+   */
+  function debtActiveTotals(data, today) {
+    const s = debtSummary(data, today);
+    return { owe: s.owe, lend: s.lend };
+  }
+
   // ============================ Кредитный калькулятор (0.7.21) ============================
 
   const CREDIT_CALC_MAX_MONTHS = 600;
@@ -3980,9 +3989,15 @@
       if (!Number.isSafeInteger(k) || k < 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'earlyAmount' };
       early = k;
     } else if (input.earlyAmount !== undefined && input.earlyAmount !== null && input.earlyAmount !== '') {
-      const k = parseAmountToKopecks(input.earlyAmount);
-      if (k === null) return { ok: false, error: 'earlyAmount' };
-      early = k;
+      // 0.7.22: «0» / «0,00» в поле досрочного погашения = без досрочного погашения.
+      const rawEarly = input.earlyAmount;
+      if (typeof rawEarly === 'number' && rawEarly === 0) early = 0;
+      else if (typeof rawEarly === 'string' && /^0+(?:[.,]0{1,2})?$/.test(rawEarly.trim())) early = 0;
+      else {
+        const k = parseAmountToKopecks(rawEarly);
+        if (k === null) return { ok: false, error: 'earlyAmount' };
+        early = k;
+      }
     }
     let earlyMonth = 1;
     if (input.earlyMonth !== undefined && input.earlyMonth !== null && input.earlyMonth !== '') {
@@ -6123,7 +6138,7 @@
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
     parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtPaymentPreset, debtStatus, debtSummary,
-    CREDIT_CALC_MAX_MONTHS, calcCredit,
+    debtActiveTotals, CREDIT_CALC_MAX_MONTHS, calcCredit,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData

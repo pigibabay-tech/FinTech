@@ -1316,7 +1316,7 @@
 
   // ============================ Обновление приложения (0.7.16) ============================
 
-  let updateUi = { checking: false, busy: false, info: null, error: '', status: '', progress: '', needInstall: false };
+  let updateUi = { checking: false, busy: false, info: null, error: '', status: '', progress: '', needInstall: false, installing: false };
 
   function formatBytes(n) {
     if (!Number.isFinite(n) || n <= 0) return '';
@@ -1403,7 +1403,8 @@
     const canAuto = !!(asset && asset.url && asset.sha256 && !u.busy && !u.checking);
     const dlBtn = $('updateDownloadBtn');
     if (dlBtn) {
-      dlBtn.hidden = !(canAuto && !u.needInstall);
+      // 0.7.22: после открытия установщика Android повторное скачивание не предлагается.
+      dlBtn.hidden = !(canAuto && !u.needInstall && !u.installing);
       dlBtn.disabled = u.busy;
     }
     const instBtn = $('updateInstallBtn');
@@ -1422,7 +1423,8 @@
     const keep = !!prev.busy;
     updateUi = {
       checking: !keep, busy: keep, info: keep ? prev.info : null, error: '',
-      status: keep ? prev.status : '', progress: keep ? prev.progress : '', needInstall: keep ? prev.needInstall : false
+      status: keep ? prev.status : '', progress: keep ? prev.progress : '',
+      needInstall: keep ? prev.needInstall : false, installing: keep ? prev.installing : false
     };
     renderUpdateDialog();
     openDialog($('updateDialog'), $('updateCloseBtn'));
@@ -1437,6 +1439,7 @@
     updateUi.busy = false;
     updateUi.progress = '';
     updateUi.needInstall = false;
+    updateUi.installing = false;
     renderUpdateDialog();
     let raw = null;
     let err = '';
@@ -1475,6 +1478,7 @@
     updateUi.busy = true;
     updateUi.error = '';
     updateUi.needInstall = false;
+    updateUi.installing = false;
     updateUi.progress = 'Скачиваем ' + asset.name + '…';
     renderUpdateDialog();
     if (plat === 'win') {
@@ -1519,7 +1523,9 @@
     if (!ok && kind === 'error' && message === 'busy') return;
     updateUi.busy = false;
     if (ok && kind === 'installing') {
+      // 0.7.22: установщик открыт — «Скачать и обновить» больше не показываем до новой проверки/ошибки.
       updateUi.needInstall = false;
+      updateUi.installing = true;
       updateUi.error = '';
       updateUi.progress = 'Файл скачан и проверен, открыт установщик — подтвердите установку.';
       renderUpdateDialog();
@@ -1527,11 +1533,13 @@
     }
     if (ok && kind === 'permission') {
       updateUi.needInstall = true;
+      updateUi.installing = false;
       updateUi.error = '';
       updateUi.progress = 'Разрешите FinTech установку приложений в открывшихся настройках, вернитесь и нажмите «Установить».';
       renderUpdateDialog();
       return;
     }
+    updateUi.installing = false;
     updateUi.progress = '';
     updateUi.error = ok ? (message || '') : updateErrorText(message || kind || 'download');
     renderUpdateDialog();
@@ -4314,10 +4322,10 @@
   function renderDebtTotalsLine() {
     const el = $('debtTotalsLine');
     if (!el) return;
-    const summary = M.debtSummary(state.data, M.todayStr());
+    const totals = M.debtActiveTotals(state.data, M.todayStr());
     const parts = [];
-    if (summary.lend > 0) parts.push('Должны мне: ' + fmt(summary.lend));
-    if (summary.owe > 0) parts.push('Я должен: ' + fmt(summary.owe));
+    if (totals.lend > 0) parts.push('Должны мне: ' + fmt(totals.lend));
+    if (totals.owe > 0) parts.push('Я должен: ' + fmt(totals.owe));
     if (!parts.length) {
       el.hidden = true;
       $('debtTotalsLineText').textContent = '';
@@ -4326,7 +4334,7 @@
     const text = parts.join(' · ');
     $('debtTotalsLineText').textContent = text;
     el.setAttribute('aria-label', text + ' — перейти к долгам');
-    el.title = summary.lend > 0 ? 'Сумма, которую вам должны вернуть (активные долги)' : 'Сумма ваших долгов (активные долги)';
+    el.title = totals.lend > 0 ? 'Сумма, которую вам должны вернуть (активные долги)' : 'Сумма ваших долгов (активные долги)';
     el.hidden = false;
   }
 
