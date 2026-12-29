@@ -1147,7 +1147,37 @@ exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
 - Версия 0.7.5: `CACHE_NAME = 'fintech-v0.7.5'`, `manifest.version = 0.7.5`,
   подписи в UI/README; exe/APK пересобраны (`versionCode 705`).
 
-## Бэклог после 0.7.5 (не блокирует релиз)
+## Версия 0.7.6 (patch; фильтр банковских уведомлений)
+
+- **Причина:** в 0.7.5 из службы убран фильтр по банковским приложениям, и
+  уведомление Telegram (ответ бота с «+10 ₽», словами «сумма», «доход», «счёт»)
+  прошло как банковская операция-кандидат. Теперь источник проверяется снова.
+- **`BankNotificationService.java`:** `NON_BANK_PKG_RE` — мессенджеры, почта и
+  соцсети (telegram, whatsapp, viber, signal, discord, slack, sms/mms, vk,
+  instagram, facebook, tiktok, youtube, gmail/outlook/mail.ru и др.)
+  отбрасываются сразу; `BANK_PKG_RE` — банковские пакеты (bank, sber,
+  tinkoff/tbank/idamob, alfa, vtb, gazprom, raiff, sovcom, halva, ozon, pochta,
+  otkritie, openbank, rosbank, homecredit, uralsib, akbars, tochka, mtsbank,
+  psbank, promsvyaz, rencredit, renessans, russianstandard, yandex, citi,
+  unicredit, mkb, zenit, nspk, fintech); `BANK_TITLE_RE` — название банка в
+  заголовке; `BANK_TEXT_RE` — конкретные названия банков в тексте (без общих
+  слов «счёт», «карта»). Нужны все три условия: слово операции + валюта +
+  банковский источник.
+- **`model.js`:** `isBankNotificationSource(raw)` (экспорт) и проверка в
+  `collectBankCandidates`: без `pkg` (текст «Поделиться», строковая форма) —
+  не фильтруется; с `pkg` — мессенджеры/почта отбрасываются, принимаются
+  банковский пакет, банк в заголовке или конкретное название банка в тексте.
+  Так старые записи из SharedPreferences (0.7.5) тоже не всплывают.
+- **Тексты (`index.html`, `README.md`):** снова явно сказано, что читаются
+  только уведомления банковских приложений; сообщения мессенджеров и почты не
+  учитываются.
+- **Тесты:** 199/199 (0.7.6: `isBankNotificationSource`/`collectBankCandidates`
+  — Telegram-сообщение с «+10 ₽» отбрасывается, банковское уведомление
+  остаётся; smoke 0.7.6 — шаблоны Java-службы/модели и тексты).
+- Версия 0.7.6: `CACHE_NAME = 'fintech-v0.7.6'`, `manifest.version = 0.7.6`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 706`).
+
+## Бэклог после 0.7.6 (не блокирует релиз)
 
 - Автополучение операций: импорт Excel `.xlsx` и PDF-выписок; авто-добавление
   без подтверждения (сейчас только через экран проверки); распознавание

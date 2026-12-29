@@ -37,6 +37,22 @@ public class BankNotificationService extends NotificationListenerService {
             "(покупк|оплат|оплач|списан|списал|снят|плат[её]ж|расход|перевод|потрат|потрач|трат|зачисл|поступлен|пополнен|получен|пришл|возврат|кэшбэк|кешбэк|начислен|процент|доход|операц)"
     );
     private static final Pattern CUR_RE = Pattern.compile("(₽|руб|rub|rur|р\\.)");
+    /** Мессенджеры, почта и соцсети — их уведомления не считаем банковскими. */
+    private static final Pattern NON_BANK_PKG_RE = Pattern.compile(
+            "(telegram|whatsapp|viber|thoughtcrime|discord|slack|messaging|mms|sms|oneme|vkontakte|vk\\.|instagram|facebook|tiktok|youtube|snapchat|wechat|android\\.gm|outlook|yandex\\.mail|mail\\.ru)"
+    );
+    /** Банковские приложения: в имени пакета есть «bank» или название банка. */
+    private static final Pattern BANK_PKG_RE = Pattern.compile(
+            "(bank|sber|tinkoff|tbank|idamob|alfa|vtb|gazprom|raiff|sovcom|halva|ozon|pochta|otkritie|openbank|rosbank|homecredit|home_credit|uralsib|akbars|ak_bars|tochka|mtsbank|psbank|promsvyaz|rencredit|renessans|russianstandard|yandex|citi|unicredit|mkb|zenit|nspk|fintech)"
+    );
+    /** Название банка в заголовке уведомления (заголовок — приложение/отправитель). */
+    private static final Pattern BANK_TITLE_RE = Pattern.compile(
+            "(банк|сбер|тинькофф|т-банк|тбанк|альфа|втб|газпром|райффайзен|райфайзен|совком|халва|halva|хоум ?кредит|открытие|росбанк|почта|озон|уралсиб|ак ?барс|точка|мтс|псб|промсвязь|ренессанс|русский стандарт|юникредит|ситибанк|сбп)"
+    );
+    /** Упоминание банка в тексте — только конкретные названия, без общих слов «счёт», «карта». */
+    private static final Pattern BANK_TEXT_RE = Pattern.compile(
+            "(сбербанк|сбер|тинькофф|т-банк|тбанк|альфа-банк|втб|газпромбанк|райффайзен|райфайзен|совкомбанк|хоум ?кредит|росбанк|открытие|почта ?банк|уралсиб|ак ?барс|мтс банк|псб|промсвязьбанк|озон банк|юникредит|ситибанк)"
+    );
 
     @Override
     public void onListenerConnected() {
@@ -85,14 +101,20 @@ public class BankNotificationService extends NotificationListenerService {
         if (sbn == null || sbn.getNotification() == null) return;
         String pkg = sbn.getPackageName();
         if (pkg == null || pkg.length() == 0 || pkg.equals(getPackageName())) return;
+        String pkgLow = pkg.toLowerCase(Locale.ROOT);
+        if (NON_BANK_PKG_RE.matcher(pkgLow).find()) return;
         Bundle extras = sbn.getNotification().extras;
         if (extras == null) return;
         String title = clean(extras.getCharSequence(Notification.EXTRA_TITLE));
         String text = extractText(extras);
         if (title.length() == 0 && text.length() == 0) return;
+        String titleLow = title.toLowerCase(Locale.ROOT);
         String combined = (title + " " + text).toLowerCase(Locale.ROOT);
         boolean op = OP_RE.matcher(combined).find();
         boolean cur = CUR_RE.matcher(combined).find();
+        boolean bank = BANK_PKG_RE.matcher(pkgLow).find()
+                || BANK_TITLE_RE.matcher(titleLow).find()
+                || BANK_TEXT_RE.matcher(combined).find();
 
         long now = System.currentTimeMillis();
         long ts = sbn.getPostTime() > 0 ? sbn.getPostTime() : now;
@@ -104,7 +126,7 @@ public class BankNotificationService extends NotificationListenerService {
                 SharedPreferences.Editor seenEd = sp.edit();
                 if (live) seenEd.putLong(KEY_SEEN, sp.getLong(KEY_SEEN, 0L) + 1L);
                 seenEd.putLong(KEY_LAST_POST_AT, now).apply();
-                if (!op || !cur) return;
+                if (!op || !cur || !bank) return;
                 sp.edit().putLong(KEY_MATCHED, sp.getLong(KEY_MATCHED, 0L) + 1L).apply();
 
                 String curJson = sp.getString(KEY, "[]");
