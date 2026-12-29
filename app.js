@@ -4309,6 +4309,27 @@
     return 'Не удалось внести платёж.';
   }
 
+  /** Итоги долгов на главной (0.7.22): «Должны мне: … · Я должен: …» по активным долгам.
+   *  Нажатие прокручивает к разделу «Долги и кредиты». */
+  function renderDebtTotalsLine() {
+    const el = $('debtTotalsLine');
+    if (!el) return;
+    const summary = M.debtSummary(state.data, M.todayStr());
+    const parts = [];
+    if (summary.lend > 0) parts.push('Должны мне: ' + fmt(summary.lend));
+    if (summary.owe > 0) parts.push('Я должен: ' + fmt(summary.owe));
+    if (!parts.length) {
+      el.hidden = true;
+      $('debtTotalsLineText').textContent = '';
+      return;
+    }
+    const text = parts.join(' · ');
+    $('debtTotalsLineText').textContent = text;
+    el.setAttribute('aria-label', text + ' — перейти к долгам');
+    el.title = summary.lend > 0 ? 'Сумма, которую вам должны вернуть (активные долги)' : 'Сумма ваших долгов (активные долги)';
+    el.hidden = false;
+  }
+
   /** Напоминание о долгах на главной (0.7.12): ближайшие и просроченные. */
   function renderDebtBar() {
     const bar = $('debtBar');
@@ -4864,6 +4885,7 @@
     renderAccounts();
     renderRatesBar();
     renderDebtBar();
+    renderDebtTotalsLine();
     renderPeriodBar();
     renderKpis();
     renderAdvice();
@@ -6967,6 +6989,10 @@
       $(id).addEventListener('input', function () { if (!$('debtPayError').hidden) showDebtPayError(''); });
     });
     $('debtBar').addEventListener('click', function () {
+      const sec = $('debtsSection');
+      if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    $('debtTotalsLine').addEventListener('click', function () {
       const sec = $('debtsSection');
       if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });

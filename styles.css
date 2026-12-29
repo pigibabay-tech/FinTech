@@ -1984,3 +1984,26 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
   font-weight: 650;
   border-bottom: 1px solid var(--border);
 }
+
+/* ============================ Итоги долгов на главной (0.7.22) ============================ */
+
+.debt-totals-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .84rem;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+.debt-totals-line:hover { border-color: var(--accent); background: var(--surface-2); }
+.debt-totals-line .icon { width: 18px; height: 18px; flex: none; color: var(--accent); }
+.debt-totals-line .debt-bar-arrow { color: var(--muted); margin-left: auto; }

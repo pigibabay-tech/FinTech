@@ -196,6 +196,11 @@
       <p class="avg-line" id="avgLine"></p>
       <p class="advice-line" id="adviceLine" hidden></p>
       <p class="advice-line free-line" id="freeLine" hidden></p>
+      <button type="button" class="debt-totals-line" id="debtTotalsLine" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-wallet"></use></svg>
+        <span class="debt-bar-text" id="debtTotalsLineText"></span>
+        <svg class="icon debt-bar-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+      </button>
 
       <section class="budget-section" aria-label="Бюджеты на месяц">
         <div class="list-head">
@@ -311,7 +316,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.21 · работает офлайн</div>
+      <div>FinTech 0.7.22 · работает офлайн</div>
     </footer>
   </div>
 
@@ -1325,7 +1330,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.21.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.22.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1409,7 +1414,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
           <span class="data-item-main">
             <span class="data-item-title">Обновление приложения</span>
-            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.21 · проверить обновления</span>
+            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.22 · проверить обновления</span>
           </span>
         </button>
         <button type="button" class="data-btn" id="dataProfilesBtn">
@@ -1493,7 +1498,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.21.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.22.</p>
     </div>
   </dialog>
 
