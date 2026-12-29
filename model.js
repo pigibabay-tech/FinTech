@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.17'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.18'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -34,6 +34,7 @@
   const MAX_DEBTS = 50; // долгов и кредитов на профиль (0.7.12)
   const MAX_DEBT_TITLE_LEN = 60;
   const MAX_RATE_BP = 100000; // ставка по долгу: до 1000% годовых в сотых процента (0.7.12)
+  const MAX_DEBT_SCHEDULE = 600; // платежей в графике долга не больше 600 (50 лет по месяцам, 0.7.18)
   const DEBT_DIRECTIONS = [
     { key: 'owe', label: 'Я должен' },
     { key: 'lend', label: 'Мне должны' }
@@ -1449,6 +1450,11 @@
     if (!Number.isSafeInteger(forgiven) || forgiven < 0 || paid + forgiven > raw.principal) return null;
     if (typeof raw.date !== 'string' || !isValidDateStr(raw.date)) return null;
     const date = raw.date;
+    // 0.7.18: дата последнего платежа — следующий платёж в графике строго после неё.
+    let lastPayDate = '';
+    if (typeof raw.lastPayDate === 'string' && isValidDateStr(raw.lastPayDate.trim()) && raw.lastPayDate.trim() >= date) {
+      lastPayDate = raw.lastPayDate.trim();
+    }
     let dueDate = typeof raw.dueDate === 'string' ? raw.dueDate.trim() : '';
     if (dueDate && (!isValidDateStr(dueDate) || dueDate < date)) return null;
     let rateBp = 0;
@@ -1475,6 +1481,7 @@
     if (!id) id = 'debt-' + idx;
     const out = { id, title, direction, principal: raw.principal, paid, date, createdAt };
     if (forgiven) out.forgiven = forgiven;
+    if (lastPayDate) out.lastPayDate = lastPayDate;
     if (dueDate) out.dueDate = dueDate;
     if (rateBp) out.rateBp = rateBp;
     if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
@@ -3560,6 +3567,11 @@
       if (typeof input.date !== 'string' || !isValidDateStr(input.date.trim())) return { ok: false, error: 'date' };
       date = input.date.trim();
     }
+    // 0.7.18: дата последнего платежа (для графика); не раньше даты долга, иначе не сохраняется.
+    let lastPayDate = '';
+    if (typeof input.lastPayDate === 'string' && isValidDateStr(input.lastPayDate.trim()) && input.lastPayDate.trim() >= date) {
+      lastPayDate = input.lastPayDate.trim();
+    }
     let dueDate = '';
     if (input.dueDate !== undefined && input.dueDate !== null && input.dueDate !== '') {
       if (typeof input.dueDate !== 'string' || !isValidDateStr(input.dueDate.trim())) return { ok: false, error: 'dueDate' };
@@ -3609,6 +3621,7 @@
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
     const debt = { id, title, direction, principal, paid, date, createdAt };
     if (forgiven) debt.forgiven = forgiven;
+    if (lastPayDate) debt.lastPayDate = lastPayDate;
     if (dueDate) debt.dueDate = dueDate;
     if (rateBp) debt.rateBp = rateBp;
     if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
@@ -3671,6 +3684,7 @@
       // 0.7.12: пустая/пробельная/null дата в правке не подменяется сегодняшней — остаётся прежняя.
       date: (patch.date === undefined || patch.date === null ||
         (typeof patch.date === 'string' && patch.date.trim() === '')) ? prev.date : patch.date,
+      lastPayDate: patch.lastPayDate !== undefined ? patch.lastPayDate : (prev.lastPayDate || ''),
       dueDate: patch.dueDate !== undefined ? patch.dueDate : (prev.dueDate || ''),
       note: patch.note !== undefined ? patch.note : (prev.note || '')
     };
@@ -3764,7 +3778,9 @@
     }
     const addRes = addTransaction(base, txInput, { now: now });
     if (!addRes.ok) return addRes;
-    const debt = Object.assign({}, prev, { paid: prev.paid + amount });
+    // 0.7.18: запоминаем дату последнего платежа — следующий платёж графика строго после неё.
+    const lastPayDate = (prev.lastPayDate && prev.lastPayDate > date) ? prev.lastPayDate : date;
+    const debt = Object.assign({}, prev, { paid: prev.paid + amount, lastPayDate: lastPayDate });
     const debts = list.slice();
     debts[idx] = debt;
     return { ok: true, data: withExtras(addRes.data, { debts: debts }), debt: debt, tx: addRes.tx };
@@ -3794,7 +3810,9 @@
   /**
    * Статусы долгов на дату today: [{ id, title, direction, principal, paid,
    * forgiven, left, share, done, date, dueDate, daysLeft, overdue, rateBp,
-   * monthlyPayment, paymentDay, note, nextPayment: { date, days } | null }].
+   * monthlyPayment, paymentDay, note, nextPayment: { date, days } | null,
+   * schedule: [{ date, amount, days }] (0.7.18: график платежей до закрытия,
+   * не больше 600 платежей; последний — остаток), payoffDate }].
    */
   function debtStatus(data, today) {
     const base = normalizeData(data);
@@ -3816,30 +3834,42 @@
           overdue = !done && d.dueDate < t;
         }
       }
-      let nextPayment = null;
-      if (!done && d.monthlyPayment > 0 && d.paymentDay > 0 && td) {
-        // 0.7.12: ближайший платёж — не раньше даты возникновения долга (и не раньше сегодня).
-        const startStr = d.date > t ? d.date : t;
+      // 0.7.18: график платежей — равные суммы monthlyPayment (последний — остаток),
+      // даты — день paymentDay каждый месяц; первый платёж не раньше даты долга и сегодня (0.7.12).
+      const schedule = [];
+      let payoffDate = '';
+      if (!done && d.monthlyPayment > 0 && d.paymentDay > 0 && td && left > 0) {
+        let startStr = d.date > t ? d.date : t;
+        // 0.7.18: следующий платёж — строго после даты последнего платежа (оплата строки графика сдвигает график).
+        if (d.lastPayDate && d.lastPayDate >= startStr) startStr = addDaysStr(d.lastPayDate, 1);
         const sd = parseDateStr(startStr);
         let y = sd ? sd.getFullYear() : td.getFullYear();
         let m = sd ? (sd.getMonth() + 1) : (td.getMonth() + 1);
-        for (let guard = 0; guard < 4; guard++) {
-          const ds = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
-          if (ds >= startStr) {
-            const nd = parseDateStr(ds);
-            nextPayment = { date: ds, days: nd ? Math.round((nd.getTime() - td.getTime()) / 86400000) : 0 };
-            break;
+        let rest = left;
+        for (let i = 0; i < MAX_DEBT_SCHEDULE && rest > 0; i++) {
+          let ds = '';
+          for (let guard = 0; guard < 4; guard++) {
+            ds = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
+            if (ds >= startStr) break;
+            m += 1;
+            if (m > 12) { m = 1; y += 1; }
           }
+          const amount = Math.min(d.monthlyPayment, rest);
+          const nd = parseDateStr(ds);
+          schedule.push({ date: ds, amount: amount, days: nd ? Math.round((nd.getTime() - td.getTime()) / 86400000) : 0 });
+          rest -= amount;
           m += 1;
           if (m > 12) { m = 1; y += 1; }
         }
+        if (rest === 0 && schedule.length) payoffDate = schedule[schedule.length - 1].date;
       }
+      const nextPayment = schedule.length ? { date: schedule[0].date, days: schedule[0].days } : null;
       return {
         id: d.id, title: d.title, direction: d.direction, principal: d.principal, paid: d.paid,
         forgiven: forgiven, left: left, share: share, done: done, date: d.date, dueDate: d.dueDate || '',
         daysLeft: daysLeft, overdue: overdue, rateBp: d.rateBp || 0,
         monthlyPayment: d.monthlyPayment || 0, paymentDay: d.paymentDay || 0,
-        note: d.note || '', nextPayment: nextPayment
+        note: d.note || '', nextPayment: nextPayment, schedule: schedule, payoffDate: payoffDate
       };
     });
   }
@@ -3866,7 +3896,7 @@
       if (it.nextPayment && it.nextPayment.days <= 7) {
         reminders.push({
           id: it.id, title: it.title, kind: 'payment', date: it.nextPayment.date,
-          days: it.nextPayment.days, amount: Math.min(it.monthlyPayment, it.left)
+          days: it.nextPayment.days, amount: it.schedule && it.schedule.length ? it.schedule[0].amount : Math.min(it.monthlyPayment, it.left)
         });
       }
     });

@@ -57,6 +57,7 @@
     debtAccountId: '',
     debtPayId: null,
     debtPayAccount: '',
+    debtSchedules: {},
     renderedDay: '',
     catDialogType: 'expense',
     catDialogFrom: null,
@@ -4384,10 +4385,11 @@
           else if (d.daysLeft !== null) text += ' (' + d.daysLeft + ' ' + plural(d.daysLeft, ['день', 'дня', 'дней']) + ')';
         }
         if (d.nextPayment) {
-          text += ' · платёж ' + formatRuDate(d.nextPayment.date) + ' (' + fmt(Math.min(d.monthlyPayment, d.left)) + ')';
+          text += ' · платёж ' + formatRuDate(d.nextPayment.date) + ' (' + fmt(d.schedule && d.schedule.length ? d.schedule[0].amount : Math.min(d.monthlyPayment, d.left)) + ')';
           if (d.nextPayment.days === 0) text += ' — сегодня';
           else if (d.nextPayment.days <= 7) text += ' — через ' + d.nextPayment.days + ' ' + plural(d.nextPayment.days, ['день', 'дня', 'дней']);
         }
+        if (d.payoffDate && d.schedule && d.schedule.length > 1) text += ' · закроется ' + formatRuDate(d.payoffDate);
         if (d.rateBp) text += ' · ставка ' + formatRateBp(d.rateBp) + '%';
         if (d.note) text += ' · ' + d.note;
         left.textContent = text;
@@ -4396,6 +4398,19 @@
       const actions = document.createElement('span');
       actions.className = 'debt-actions';
       if (!d.done) {
+        // 0.7.18: график платежей — кнопка «График» раскрывает список дат и сумм до закрытия.
+        if (d.schedule && d.schedule.length) {
+          const schedBtn = document.createElement('button');
+          schedBtn.type = 'button';
+          schedBtn.className = 'chip-btn debt-sched-btn';
+          schedBtn.dataset.action = 'schedule';
+          schedBtn.dataset.id = d.id;
+          schedBtn.textContent = 'График';
+          schedBtn.setAttribute('aria-expanded', state.debtSchedules[d.id] ? 'true' : 'false');
+          schedBtn.setAttribute('aria-label', 'График платежей по долгу ' + d.title + ' (' + d.schedule.length + ')');
+          schedBtn.title = 'График платежей: ' + d.schedule.length;
+          actions.appendChild(schedBtn);
+        }
         const pay = document.createElement('button');
         pay.type = 'button';
         pay.className = 'chip-btn debt-pay-btn';
@@ -4429,6 +4444,37 @@
       item.appendChild(head);
       item.appendChild(bar);
       item.appendChild(foot);
+
+      // 0.7.18: раскрытый график платежей (даты, суммы, «Оплатить» с подставленной датой и суммой).
+      if (!d.done && d.schedule && d.schedule.length) {
+        const sched = document.createElement('div');
+        sched.className = 'debt-schedule';
+        sched.hidden = !state.debtSchedules[d.id];
+        d.schedule.forEach(function (p) {
+          const row = document.createElement('div');
+          row.className = 'debt-sched-row';
+          const dt = document.createElement('span');
+          dt.className = 'debt-sched-date';
+          dt.textContent = formatRuDate(p.date);
+          const amt = document.createElement('span');
+          amt.className = 'debt-sched-amt';
+          amt.textContent = fmt(p.amount);
+          const pay = document.createElement('button');
+          pay.type = 'button';
+          pay.className = 'chip-btn debt-sched-pay';
+          pay.dataset.action = 'pay';
+          pay.dataset.id = d.id;
+          pay.dataset.amount = String(p.amount);
+          pay.dataset.date = p.date;
+          pay.textContent = d.direction === 'owe' ? 'Оплатить' : 'Получить';
+          pay.setAttribute('aria-label', (d.direction === 'owe' ? 'Внести платёж по долгу ' : 'Отметить возврат долга ') + d.title + ' — ' + formatRuDate(p.date));
+          row.appendChild(dt);
+          row.appendChild(amt);
+          row.appendChild(pay);
+          sched.appendChild(row);
+        });
+        item.appendChild(sched);
+      }
       box.appendChild(item);
     });
   }
@@ -4618,7 +4664,7 @@
     toast('Долг прощён: списано ' + fmt(res.forgiven));
   }
 
-  function openDebtPayDialog(id) {
+  function openDebtPayDialog(id, preset) {
     const d = findDebt(id);
     if (!d) return;
     const st = M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === id; });
@@ -4630,8 +4676,13 @@
     // Поле «Сумма платежа, ₽» — в рублях, поэтому и остаток показываем в рублях (0.7.15),
     // как и «Сейчас в приложении» в сверке.
     $('debtPayLeft').textContent = 'Осталось: ' + M.formatKopecks(st.left) + ' из ' + M.formatKopecks(st.principal);
-    $('debtPayAmountInput').value = formatAmountForInput(st.left);
-    $('debtPayDateInput').value = M.todayStr();
+    // 0.7.18: из графика платежей — дата и сумма выбранного платежа (не больше остатка, не раньше даты долга).
+    const presetAmount = (preset && Number.isSafeInteger(preset.amountKopecks) && preset.amountKopecks > 0)
+      ? Math.min(preset.amountKopecks, st.left) : st.left;
+    const presetDate = (preset && typeof preset.date === 'string' && M.isValidDateStr && M.isValidDateStr(preset.date) && preset.date >= d.date)
+      ? preset.date : M.todayStr();
+    $('debtPayAmountInput').value = formatAmountForInput(presetAmount);
+    $('debtPayDateInput').value = presetDate;
     state.debtPayAccount = fillAccountSelect($('debtPayAccountSelect'), state.debtPayAccount || lastUsedAccountId(), { rubOnly: true });
     $('debtPayCommentInput').value = '';
     $('debtPayNote').textContent = d.direction === 'owe'
@@ -6710,7 +6761,18 @@
       if (!btn || !btn.dataset.id) return;
       if (btn.dataset.action === 'edit') openDebtDialog(btn.dataset.id);
       else if (btn.dataset.action === 'delete') deleteDebt(btn.dataset.id);
-      else if (btn.dataset.action === 'pay') openDebtPayDialog(btn.dataset.id);
+      else if (btn.dataset.action === 'schedule') {
+        const open = !state.debtSchedules[btn.dataset.id];
+        state.debtSchedules[btn.dataset.id] = open;
+        const itemEl = btn.closest ? btn.closest('.debt-item') : null;
+        const block = itemEl ? itemEl.querySelector('.debt-schedule') : null;
+        if (block) block.hidden = !open;
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      } else if (btn.dataset.action === 'pay') {
+        // 0.7.18: из строки графика приходят сумма и дата платежа.
+        const preset = btn.dataset.amount ? { amountKopecks: Number(btn.dataset.amount), date: btn.dataset.date || '' } : null;
+        openDebtPayDialog(btn.dataset.id, preset);
+      }
     });
     $('debtForm').addEventListener('submit', saveDebt);
     $('debtCancelBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
