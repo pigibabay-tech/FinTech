@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -184,6 +186,15 @@ namespace FinTechDesktop
                     requestId = msg.ContainsKey("requestId") ? Convert.ToString(msg["requestId"]) : "";
                     string folderPath = msg.ContainsKey("path") ? Convert.ToString(msg["path"]) : "";
                     HandleScanImportFolder(requestId, folderPath);
+                    return;
+                }
+                // Обновление приложения (0.7.16): скачать архив релиза, проверить SHA-256 и подготовить замену.
+                if (msgType == "updateDownload")
+                {
+                    requestId = msg.ContainsKey("requestId") ? Convert.ToString(msg["requestId"]) : "";
+                    string updUrl = msg.ContainsKey("url") ? Convert.ToString(msg["url"]) : "";
+                    string updSha = msg.ContainsKey("sha256") ? Convert.ToString(msg["sha256"]) : "";
+                    HandleUpdateDownload(requestId, updUrl, updSha);
                     return;
                 }
                 if (msgType != "saveFile") return;
@@ -405,6 +416,149 @@ namespace FinTechDesktop
                 }
                 catch (Exception) { }
             });
+        }
+
+        // ---- Обновление приложения (0.7.16, Windows) ----
+        // Скачивает FinTech-<версия>-win64.zip с релиза GitHub, сверяет SHA-256, распаковывает
+        // во временную папку и запускает PowerShell-скрипт: после закрытия приложения он
+        // копирует новые файлы в папку программы и запускает FinTech.exe заново.
+        void HandleUpdateDownload(string requestId, string url, string sha256)
+        {
+            Task.Run(delegate
+            {
+                bool ok = false;
+                string error = "";
+                try { UpdateDownloadWork(url, sha256, out error, out ok); }
+                catch (Exception) { error = "download"; ok = false; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        try
+                        {
+                            Dictionary<string, object> reply = new Dictionary<string, object>();
+                            reply["type"] = "updateResult";
+                            reply["requestId"] = requestId;
+                            reply["ok"] = ok;
+                            reply["error"] = error;
+                            web.CoreWebView2.PostWebMessageAsJson(ser.Serialize(reply));
+                        }
+                        catch (Exception) { }
+                        if (ok)
+                        {
+                            try { Close(); } catch (Exception) { }
+                        }
+                    });
+                }
+                catch (Exception) { }
+            });
+        }
+
+        static void CleanupQuiet(string dir)
+        {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { }
+        }
+
+        static void UpdateDownloadWork(string url, string sha256, out string error, out bool ok)
+        {
+            ok = false;
+            error = "";
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11; } catch (Exception) { }
+            string expected = (sha256 ?? "").Trim().ToUpperInvariant();
+            if (expected.Length != 64) { error = "no-sha"; return; }
+            Uri uri;
+            if (!Uri.TryCreate(url ?? "", UriKind.Absolute, out uri) || uri.Scheme != "https" ||
+                !string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+                !uri.AbsolutePath.StartsWith("/pigibabay-tech/FinTech/releases/download/", StringComparison.OrdinalIgnoreCase))
+            { error = "download"; return; }
+            string tmp = Path.Combine(Path.GetTempPath(), "fintech-update");
+            string zipPath = Path.Combine(tmp, "update.zip");
+            string newDir = Path.Combine(tmp, "new");
+            CleanupQuiet(tmp);
+            Directory.CreateDirectory(tmp);
+            // 1. Скачиваем архив
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
+                req.Method = "GET";
+                req.Timeout = 60000;
+                req.ReadWriteTimeout = 60000;
+                req.UserAgent = "FinTech/" + VersionInfo.AppVersion;
+                req.AllowAutoRedirect = true;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (Stream rs = resp.GetResponseStream())
+                using (FileStream fs = File.Create(zipPath))
+                {
+                    if (resp.StatusCode != HttpStatusCode.OK) { error = "download"; CleanupQuiet(tmp); return; }
+                    rs.CopyTo(fs);
+                }
+            }
+            catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
+            // 2. SHA-256 (обязательно)
+            string actual;
+            try
+            {
+                using (SHA256 sha = SHA256.Create())
+                using (FileStream fs = File.OpenRead(zipPath))
+                {
+                    actual = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToUpperInvariant();
+                }
+            }
+            catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
+            if (!string.Equals(actual, expected, StringComparison.Ordinal)) { error = "sha256"; CleanupQuiet(tmp); return; }
+            // 3. Распаковка
+            try { ZipFile.ExtractToDirectory(zipPath, newDir); }
+            catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
+            string newExe = Path.Combine(newDir, "FinTech.exe");
+            if (!File.Exists(newExe)) { error = "download"; CleanupQuiet(tmp); return; }
+            // 4. Папка программы и права на запись
+            string installDir;
+            try { installDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName); }
+            catch (Exception) { installDir = AppDomain.CurrentDomain.BaseDirectory; }
+            if (string.IsNullOrEmpty(installDir) || !Directory.Exists(installDir)) { error = "no-write"; CleanupQuiet(tmp); return; }
+            try
+            {
+                string probe = Path.Combine(installDir, ".fintech-update-test");
+                File.WriteAllText(probe, "1");
+                File.Delete(probe);
+            }
+            catch (Exception) { error = "no-write"; CleanupQuiet(tmp); return; }
+            // 5. Скрипт применения: ждёт закрытия приложения, копирует новые файлы и запускает его
+            string ps1 = Path.Combine(tmp, "apply-update.ps1");
+            string script =
+                "Start-Sleep -Milliseconds 800\r\n" +
+                // ждём закрытия приложения (до 15 с), чтобы файлы не были заняты
+                "for ($i = 0; $i -lt 30; $i++) {\r\n" +
+                "  if (-not (Get-Process -Name 'FinTech' -ErrorAction SilentlyContinue)) { break }\r\n" +
+                "  Start-Sleep -Milliseconds 500\r\n" +
+                "}\r\n" +
+                "$src = '" + newDir.Replace("'", "''") + "'\r\n" +
+                "$dst = '" + installDir.Replace("'", "''") + "'\r\n" +
+                "$root = Split-Path -Parent $src\r\n" +
+                "$done = $false\r\n" +
+                "for ($t = 0; $t -lt 3 -and -not $done; $t++) {\r\n" +
+                "  try {\r\n" +
+                "    Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force -ErrorAction Stop\r\n" +
+                "    $done = $true\r\n" +
+                "  } catch { Start-Sleep -Milliseconds 700 }\r\n" +
+                "}\r\n" +
+                "if ($done) { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') }\r\n" +
+                "else { Start-Process -FilePath (Join-Path $src 'FinTech.exe') }\r\n" +
+                "Start-Sleep -Seconds 2\r\n" +
+                "Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n";
+            try { File.WriteAllText(ps1, script, new UTF8Encoding(true)); }
+            catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + ps1 + "\"";
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                Process.Start(psi);
+            }
+            catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
+            ok = true;
         }
 
         async void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)

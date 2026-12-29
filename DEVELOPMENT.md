@@ -1640,6 +1640,74 @@ ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
     валюте отображения USD; телефон 390).
   - Версия остаётся 0.7.15: пересобраны exe/APK (`versionCode 715`).
 
+## Версия 0.7.16 (minor; автообновление приложения)
+
+- **Модель (`model.js`):** `APP_VERSION = '0.7.16'` (совпадает с
+  `manifest.json`), `UPDATE_API_URL` (`https://api.github.com/repos/pigibabay-tech/FinTech/releases/latest`),
+  `UPDATE_RELEASES_URL`, `compareVersions(a, b)` (числовые части, терпимо к
+  `v`), `sha256FromReleaseNotes(body, fileName)` (строка с именем файла и 64
+  hex-символами), `parseReleaseInfo(raw, currentVersion)` → `{ ok, latest, tag,
+  available, url, notes (до 4000 символов), publishedAt, assets: { win: { name,
+  url, size, sha256 } | null, apk: { … } | null } }` или `{ ok:false,
+  error:'format' }`; win-ассет — `FinTech-…-win64.zip`, apk-ассет — `*.apk`.
+- **Интерфейс (`app.js`, `index.html`, `styles.css`):** в «Данных» — пункт
+  «Обновление приложения» (`#dataUpdateBtn`, подпись `#dataUpdateSub`: «Версия
+  0.7.16 · проверить обновления»); диалог `#updateDialog` (`openUpdateDialog`,
+  `checkForUpdates`, `renderUpdateDialog`, `startUpdateDownload`,
+  `installAndroidUpdate`, `onAndroidUpdateResult`, `renderUpdateSub`):
+  текущая версия, статус проверки, блок доступного обновления (заголовок,
+  текст релиза `#updateNotes` как `textContent`, подсказка о файле/размере/
+  SHA-256), кнопки «Проверить ещё раз» (`#updateRetryBtn`), «Скачать и
+  обновить» (`#updateDownloadBtn` — Windows/Android при наличии ассета и
+  SHA-256), «Установить» (`#updateInstallBtn` — Android после разрешения),
+  ссылка «Открыть страницу релиза» (`#updateReleaseLink`, задаётся из JS).
+  Проверка — `fetch(M.UPDATE_API_URL)` с `AbortController` (15 с) и
+  `cache: 'no-store'`; коды ошибок (`network`, `http-*`, `format`) переводятся
+  `updateErrorText`. В браузере автоматическое обновление недоступно —
+  показывается ссылка на релиз. Диалог закрывается по фону/Esc. В
+  `desktopCall` добавлен параметр таймаута (для скачивания 180 с), в init —
+  обработка `updateResult` и регистрация `window.__finTechUpdateResult`.
+- **Windows (`desktop/Program.cs`, `desktop/build.ps1`):** сообщение
+  `updateDownload` (`url`, `sha256`) → `HandleUpdateDownload` /
+  `UpdateDownloadWork`: проверка `https://github.com/pigibabay-tech/FinTech/releases/download/…`
+  и SHA-256 (64 hex), скачивание `FinTech-…-win64.zip` в
+  `%TEMP%\fintech-update\update.zip`, сверка SHA-256 (`SHA256.Create`),
+  распаковка (`ZipFile.ExtractToDirectory`) в `new\`, проверка наличия
+  `FinTech.exe` и прав на запись в папку программы (иначе `no-write`), запись
+  PowerShell-скрипта `apply-update.ps1` (ждёт 2 с, копирует новые файлы в
+  папку программы, запускает `FinTech.exe`, при ошибке копирования запускает
+  из временной папки, удаляет временную папку), запуск скрыто
+  (`powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden`),
+  ответ `updateResult` и закрытие окна. В `build.ps1` добавлены ссылки
+  `/r:System.IO.Compression.dll`, `/r:System.IO.Compression.FileSystem.dll`.
+- **Android (`android/src/…/MainActivity.java`, `UpdateFileProvider.java`,
+  `AndroidManifest.xml`):** мост `FinTechAndroid.downloadUpdate(url, sha256)` и
+  `installUpdate()`; `downloadUpdateFile` проверяет URL GitHub, скачивает APK
+  в `files/update.apk` (HttpURLConnection, редиректы, таймауты 20/60 с),
+  считает SHA-256 (`MessageDigest`) и сравнивает; `tryInstallUpdate` при
+  отсутствии разрешения открывает `ACTION_MANAGE_UNKNOWN_APP_SOURCES`
+  (callback `permission`), иначе — `Intent.ACTION_VIEW` с
+  `content://ru.pigibabay.fintech.updates/update.apk` и
+  `FLAG_GRANT_READ_URI_PERMISSION` (callback `installing`); ошибки — кодом
+  (`no-sha`, `download`, `sha256`, `network`). `UpdateFileProvider` — свой
+  минимальный `ContentProvider` (без androidx): `openFile` (read-only),
+  `query` (`_display_name`/`_size`), `getType`. В манифесте —
+  `REQUEST_INSTALL_PACKAGES` и провайдер с `authorities="ru.pigibabay.fintech.updates"`,
+  `exported="false"`, `grantUriPermissions="true"`. JS-колбэк —
+  `window.__finTechUpdateResult(ok, kind, message)`.
+- **Документация:** README — «Обновление приложения (0.7.16)», ограничения;
+  DEVELOPMENT — этот раздел.
+- **Тесты:** 228/228 (0.7.16: `compareVersions`, `parseReleaseInfo` — ассеты,
+  SHA-256 из notes, размеры, отсутствие ассетов, битый вход,
+  `sha256FromReleaseNotes`, `APP_VERSION` = manifest; smoke — разметка
+  диалога, функции app.js, `desktop/Program.cs` (updateDownload/updateResult/
+  SHA256/ZipFile/скрипт), `desktop/build.ps1`, `MainActivity.java`
+  (downloadUpdate/installUpdate/разрешения/MessageDigest), `UpdateFileProvider.java`,
+  манифест Android, доки, версии).
+- Версия 0.7.16: `CACHE_NAME = 'fintech-v0.7.16'`, `manifest.version = 0.7.16`,
+  `APP_VERSION = '0.7.16'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 716`).
+
 ## Бэклог после 0.7.9 (не блокирует релиз)
 
 - Автополучение операций: импорт PDF-выписок (исследование — сложно без

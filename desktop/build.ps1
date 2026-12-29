@@ -113,7 +113,8 @@ $cscArgs = @(
     "/r:$OutDir\Microsoft.Web.WebView2.Core.dll",
     "/r:$OutDir\Microsoft.Web.WebView2.WinForms.dll",
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
-    '/r:System.Core.dll', '/r:System.dll', '/r:System.Web.Extensions.dll'
+    '/r:System.Core.dll', '/r:System.dll', '/r:System.Web.Extensions.dll',
+    '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll'
 )
 foreach ($r in $res) {
     $src = Join-Path $WebDir $r[0]

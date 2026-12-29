@@ -6,6 +6,8 @@
 
     <!-- Нужен для запроса курсов ЦБ РФ в нативной части (fetchRates) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 0.7.16: установка скачанного APK обновления (пользователь подтверждает установку) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:label="FinTech"
@@ -67,5 +69,11 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/fintech_widget_info" />
         </receiver>
+        <!-- 0.7.16: выдача скачанного APK обновления установщику по content:// -->
+        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="ru.pigibabay.fintech.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

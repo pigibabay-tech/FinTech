@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
@@ -22,9 +23,12 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.security.MessageDigest;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
@@ -57,6 +61,7 @@ public class MainActivity extends Activity {
     private String pendingShared = "";
     private String pendingNewType = null;
     private static final int SHARED_MAX_BYTES = 2 * 1024 * 1024;
+    private volatile boolean updateBusy = false; // 0.7.16: скачивание обновления
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -436,6 +441,36 @@ public class MainActivity extends Activity {
             }
         }
 
+        // 0.7.16: обновление приложения — скачать APK релиза, проверить SHA-256 и открыть установщик.
+        @JavascriptInterface
+        public void downloadUpdate(final String url, final String sha256) {
+            if (updateBusy) { notifyUpdateJs(false, "error", "download"); return; }
+            updateBusy = true;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String code = downloadUpdateFile(url, sha256);
+                    updateBusy = false;
+                    if (code != null) {
+                        notifyUpdateJs(false, "error", code);
+                        return;
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() { tryInstallUpdate(); }
+                    });
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void installUpdate() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() { tryInstallUpdate(); }
+            });
+        }
+
         @JavascriptInterface
         public void fetchRates(final String requestId) {
             new Thread(new Runnable() {
@@ -500,6 +535,112 @@ public class MainActivity extends Activity {
             else sb.append(c);
         }
         return sb.append("'").toString();
+    }
+
+    // ---- Обновление приложения (0.7.16) ----
+
+    /** Скачивает APK обновления и сверяет SHA-256; null — успех, иначе код ошибки. */
+    private String downloadUpdateFile(String url, String sha256) {
+        String expected = sha256 == null ? "" : sha256.trim().toUpperCase();
+        if (expected.length() != 64) return "no-sha";
+        if (url == null || !url.startsWith("https://github.com/pigibabay-tech/FinTech/releases/download/")) return "download";
+        File tmp = new File(getFilesDir(), "update.apk.tmp");
+        File dst = new File(getFilesDir(), "update.apk");
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        FileOutputStream out = null;
+        try {
+            URL u = new URL(url);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(60000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "FinTech/Android");
+            int code = conn.getResponseCode();
+            if (code != 200) return "network";
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            in = conn.getInputStream();
+            out = new FileOutputStream(tmp);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+                md.update(buf, 0, n);
+            }
+            out.flush();
+            out.close();
+            out = null;
+            in.close();
+            in = null;
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < digest.length; i++) sb.append(String.format("%02X", digest[i] & 0xFF));
+            if (!expected.equals(sb.toString())) {
+                tmp.delete();
+                return "sha256";
+            }
+            if (dst.exists() && !dst.delete()) {
+                tmp.delete();
+                return "download";
+            }
+            if (!tmp.renameTo(dst)) {
+                tmp.delete();
+                return "download";
+            }
+            return null;
+        } catch (Exception e) {
+            return "network";
+        } finally {
+            try { if (out != null) out.close(); } catch (Exception ignored) { }
+            try { if (in != null) in.close(); } catch (Exception ignored) { }
+            if (conn != null) conn.disconnect();
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    /** Открывает установщик Android для скачанного APK; без разрешения — настройки «неизвестные источники». */
+    private void tryInstallUpdate() {
+        final File apk = new File(getFilesDir(), "update.apk");
+        if (!apk.exists()) {
+            notifyUpdateJs(false, "error", "download");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                try { startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)); } catch (Exception ignored) { }
+            }
+            notifyUpdateJs(true, "permission", "");
+            return;
+        }
+        try {
+            Uri uri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(getPackageName() + UpdateFileProvider.AUTHORITY_SUFFIX)
+                    .appendPath("update.apk")
+                    .build();
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            notifyUpdateJs(true, "installing", "");
+        } catch (Exception e) {
+            notifyUpdateJs(false, "error", "download");
+        }
+    }
+
+    private void notifyUpdateJs(final boolean ok, final String kind, final String message) {
+        final String js = "window.__finTechUpdateResult && window.__finTechUpdateResult(" +
+                (ok ? "true" : "false") + "," + jsString(kind == null ? "" : kind) + "," + jsString(message == null ? "" : message) + ")";
+        if (web == null) return;
+        web.post(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript(js, null);
+            }
+        });
     }
 
     private void notifyJs(final boolean ok) {

@@ -684,7 +684,7 @@
     updateDataDialog();
   }
 
-  function desktopCall(type, payload) {
+  function desktopCall(type, payload, timeoutMs) {
     return new Promise(function (resolve) {
       if (!DESKTOP_BRIDGE) { resolve({ ok: false, error: 'no_bridge' }); return; }
       const id = 'dc-' + (++desktopCallSeq);
@@ -699,7 +699,8 @@
       try {
         window.chrome.webview.postMessage(Object.assign({ type: type, requestId: id }, payload || {}));
       } catch (e) { finish({ ok: false, error: 'post' }); return; }
-      setTimeout(function () { finish({ ok: false, error: 'timeout' }); }, 8000);
+      const ms = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 8000;
+      setTimeout(function () { finish({ ok: false, error: 'timeout' }); }, ms);
     });
   }
 
@@ -1310,6 +1311,219 @@
     renderAll();
     updateDataDialog();
     toast(next === M.BASE_CURRENCY ? 'Суммы показываются в рублях' : 'Суммы показываются в ' + displayCurrencyLabel(next));
+  }
+
+  // ============================ Обновление приложения (0.7.16) ============================
+
+  let updateUi = { checking: false, busy: false, info: null, error: '', status: '', progress: '', needInstall: false };
+
+  function formatBytes(n) {
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n < 1024) return n + ' Б';
+    if (n < 1024 * 1024) return Math.round(n / 1024) + ' КБ';
+    return (Math.round(n / 1024 / 1024 * 10) / 10).toString().replace('.', ',') + ' МБ';
+  }
+
+  function updatePlatform() {
+    if (DESKTOP_BRIDGE) return 'win';
+    if (ANDROID_BRIDGE) return 'apk';
+    return '';
+  }
+
+  function showUpdateError(msg) {
+    const el = $('updateError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function updateErrorText(code) {
+    if (code === 'network') return 'Нет связи с GitHub — проверьте интернет и попробуйте ещё раз.';
+    if (code === 'http-404') return 'Релизы не найдены на GitHub.';
+    if (code === 'http-403' || code === 'http-429') return 'GitHub временно ограничил запросы — попробуйте позже.';
+    if (code === 'format' || code === 'json') return 'Не удалось разобрать ответ GitHub.';
+    if (code === 'sha256') return 'Контрольная сумма скачанного файла не совпала — обновление отменено.';
+    if (code === 'no-write') return 'Нет прав на запись в папку программы — скачайте новую версию на странице релиза.';
+    if (code === 'download') return 'Не удалось скачать обновление — проверьте интернет и попробуйте ещё раз.';
+    if (code === 'no-sha') return 'В релизе не указана контрольная сумма — скачайте новую версию вручную со страницы релиза.';
+    if (code === 'no-asset') return 'В релизе нет файла для вашей платформы — скачайте вручную со страницы релиза.';
+    return 'Не удалось выполнить действие — попробуйте ещё раз.';
+  }
+
+  function renderUpdateSub() {
+    const sub = $('dataUpdateSub');
+    if (sub) sub.textContent = 'Версия ' + M.APP_VERSION + ' · проверить обновления';
+  }
+
+  function renderUpdateDialog() {
+    const u = updateUi;
+    const cur = $('updateCurrent');
+    if (cur) cur.textContent = 'Установлена версия ' + M.APP_VERSION + '.';
+    const status = $('updateStatus');
+    if (status) {
+      status.textContent = u.checking ? 'Проверяем обновления…' : (u.status || '');
+      status.hidden = !status.textContent;
+    }
+    const info = u.info;
+    const showAv = !!(info && info.available && !u.checking);
+    const av = $('updateAvailable');
+    if (av) av.hidden = !showAv;
+    const plat = updatePlatform();
+    if (showAv) {
+      const title = $('updateAvailableTitle');
+      if (title) title.textContent = 'Доступна версия ' + info.latest;
+      const notes = $('updateNotes');
+      if (notes) { notes.textContent = info.notes || ''; notes.hidden = !info.notes; }
+      const hint = $('updateAssetsHint');
+      const asset = plat ? info.assets[plat] : null;
+      if (hint) {
+        let t = '';
+        if (plat && asset) {
+          t = 'Файл: ' + asset.name + (asset.size ? ' · ' + formatBytes(asset.size) : '') +
+            (asset.sha256 ? ' · SHA-256 проверяется после скачивания' : ' · контрольная сумма не указана');
+        } else if (!plat) {
+          t = 'Автоматическое обновление — в приложении для Windows и Android; в браузере скачайте новую версию на странице релиза.';
+        } else {
+          t = 'В релизе нет файла для вашей платформы — скачайте новую версию на странице релиза.';
+        }
+        hint.textContent = t;
+      }
+      const link = $('updateReleaseLink');
+      if (link) { link.href = info.url || M.UPDATE_RELEASES_URL; link.hidden = false; }
+    } else {
+      const link = $('updateReleaseLink');
+      if (link) link.hidden = true;
+    }
+    const progress = $('updateProgress');
+    if (progress) { progress.textContent = u.progress || ''; progress.hidden = !u.progress; }
+    const asset = (plat && info && info.available) ? info.assets[plat] : null;
+    const canAuto = !!(asset && asset.url && asset.sha256 && !u.busy && !u.checking);
+    const dlBtn = $('updateDownloadBtn');
+    if (dlBtn) {
+      dlBtn.hidden = !(canAuto && !u.needInstall);
+      dlBtn.disabled = u.busy;
+    }
+    const instBtn = $('updateInstallBtn');
+    if (instBtn) {
+      instBtn.hidden = !(u.needInstall && plat === 'apk' && !u.busy);
+      instBtn.disabled = u.busy;
+    }
+    const retry = $('updateRetryBtn');
+    if (retry) retry.hidden = u.checking || u.busy;
+    showUpdateError(u.error || '');
+  }
+
+  function openUpdateDialog() {
+    updateUi = { checking: true, busy: false, info: null, error: '', status: '', progress: '', needInstall: false };
+    renderUpdateDialog();
+    openDialog($('updateDialog'), $('updateCloseBtn'));
+    checkForUpdates();
+  }
+
+  async function checkForUpdates() {
+    updateUi.checking = true;
+    updateUi.error = '';
+    updateUi.status = '';
+    updateUi.info = null;
+    updateUi.busy = false;
+    updateUi.progress = '';
+    updateUi.needInstall = false;
+    renderUpdateDialog();
+    let raw = null;
+    let err = '';
+    let res = null;
+    try {
+      const opts = { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' };
+      if (typeof AbortController !== 'undefined') {
+        const ctrl = new AbortController();
+        opts.signal = ctrl.signal;
+        setTimeout(function () { try { ctrl.abort(); } catch (e) { /* уже завершён */ } }, 15000);
+      }
+      res = await fetch(M.UPDATE_API_URL, opts);
+    } catch (e) { err = 'network'; }
+    if (!err && res) {
+      if (!res.ok) err = 'http-' + res.status;
+      else { try { raw = await res.json(); } catch (e) { err = 'json'; } }
+    }
+    updateUi.checking = false;
+    if (err) { updateUi.error = updateErrorText(err); renderUpdateDialog(); return; }
+    const info = M.parseReleaseInfo(raw, M.APP_VERSION);
+    if (!info.ok) { updateUi.error = updateErrorText('format'); renderUpdateDialog(); return; }
+    updateUi.info = info;
+    updateUi.status = info.available
+      ? 'Доступна версия ' + info.latest + ' (установлена ' + M.APP_VERSION + ').'
+      : 'У вас последняя версия (' + M.APP_VERSION + ').';
+    renderUpdateDialog();
+  }
+
+  async function startUpdateDownload() {
+    const info = updateUi.info;
+    if (!info || !info.available || updateUi.busy) return;
+    const plat = updatePlatform();
+    const asset = plat ? info.assets[plat] : null;
+    if (!asset || !asset.url) { updateUi.error = updateErrorText('no-asset'); renderUpdateDialog(); return; }
+    if (!asset.sha256) { updateUi.error = updateErrorText('no-sha'); renderUpdateDialog(); return; }
+    updateUi.busy = true;
+    updateUi.error = '';
+    updateUi.needInstall = false;
+    updateUi.progress = 'Скачиваем ' + asset.name + '…';
+    renderUpdateDialog();
+    if (plat === 'win') {
+      // Windows: нативная часть скачивает архив, сверяет SHA-256, готовит замену и перезапуск.
+      const res = await desktopCall('updateDownload', { url: asset.url, sha256: asset.sha256, name: asset.name }, 180000);
+      updateUi.busy = false;
+      if (res && res.ok) {
+        updateUi.needInstall = true;
+        updateUi.progress = 'Обновление скачано и проверено. Приложение закроется и перезапустится с новой версией…';
+      } else {
+        updateUi.progress = '';
+        updateUi.error = updateErrorText(res && res.error ? res.error : 'download');
+      }
+      renderUpdateDialog();
+      return;
+    }
+    if (plat === 'apk' && window.FinTechAndroid && typeof window.FinTechAndroid.downloadUpdate === 'function') {
+      // Android: Java-часть скачивает APK, сверяет SHA-256 и открывает установщик.
+      try { window.FinTechAndroid.downloadUpdate(asset.url, asset.sha256); }
+      catch (e) { updateUi.busy = false; updateUi.progress = ''; updateUi.error = updateErrorText('download'); renderUpdateDialog(); }
+      return;
+    }
+    updateUi.busy = false;
+    updateUi.progress = '';
+    updateUi.error = updateErrorText('download');
+    renderUpdateDialog();
+  }
+
+  function installAndroidUpdate() {
+    if (!(ANDROID_BRIDGE && window.FinTechAndroid && typeof window.FinTechAndroid.installUpdate === 'function')) return;
+    updateUi.needInstall = false;
+    updateUi.busy = true;
+    updateUi.progress = 'Открываем установщик…';
+    updateUi.error = '';
+    renderUpdateDialog();
+    try { window.FinTechAndroid.installUpdate(); }
+    catch (e) { updateUi.busy = false; updateUi.progress = ''; updateUi.error = updateErrorText('download'); renderUpdateDialog(); }
+  }
+
+  function onAndroidUpdateResult(ok, kind, message) {
+    updateUi.busy = false;
+    if (ok && kind === 'installing') {
+      updateUi.needInstall = false;
+      updateUi.error = '';
+      updateUi.progress = 'Файл скачан и проверен, открыт установщик — подтвердите установку.';
+      renderUpdateDialog();
+      return;
+    }
+    if (ok && kind === 'permission') {
+      updateUi.needInstall = true;
+      updateUi.error = '';
+      updateUi.progress = 'Разрешите FinTech установку приложений в открывшихся настройках, вернитесь и нажмите «Установить».';
+      renderUpdateDialog();
+      return;
+    }
+    updateUi.progress = '';
+    updateUi.error = ok ? (message || '') : updateErrorText(message || kind || 'download');
+    renderUpdateDialog();
   }
 
   /** Плитка «Курсы валют» на главной (0.7.10): популярные курсы и переход в диалог. */
@@ -5757,6 +5971,7 @@
     renderLastBackup();
     renderAutoBackupRow();
     renderDisplayCurrencyUi();
+    renderUpdateSub();
   }
 
   function getLastBackupAt() {
@@ -6837,7 +7052,7 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
       if (d) d.addEventListener('click', function (e) { if (e.target === d) closeDialog(d); });
     });
@@ -6917,6 +7132,16 @@
     $('displayCurrencySelect').addEventListener('change', renderDisplayCurrencyHint);
     $('displayCurrencyCancelBtn').addEventListener('click', function () { closeDialog($('displayCurrencyDialog')); });
     $('displayCurrencyCloseBtn').addEventListener('click', function () { closeDialog($('displayCurrencyDialog')); });
+    // Обновление приложения (0.7.16)
+    $('dataUpdateBtn').addEventListener('click', function () {
+      closeDialog($('dataDialog'));
+      openUpdateDialog();
+    });
+    $('updateCloseBtn').addEventListener('click', function () { closeDialog($('updateDialog')); });
+    $('updateDoneBtn').addEventListener('click', function () { closeDialog($('updateDialog')); });
+    $('updateRetryBtn').addEventListener('click', function () { checkForUpdates(); });
+    $('updateDownloadBtn').addEventListener('click', function () { startUpdateDownload(); });
+    $('updateInstallBtn').addEventListener('click', function () { installAndroidUpdate(); });
     $('ratesCloseBtn').addEventListener('click', function () { closeDialog($('ratesDialog')); });
     $('ratesDoneBtn').addEventListener('click', function () { closeDialog($('ratesDialog')); });
     $('ratesUpdateBtn').addEventListener('click', function () { refreshRatesFromCbr(true); });
@@ -7160,7 +7385,7 @@
         if (d && d.type === 'ratesResult' && d.requestId) {
           onRatesResult(d.requestId, !!d.ok, d.ok ? d.data : (d.error || 'error'));
         }
-        if (d && (d.type === 'importFolderResult' || d.type === 'importFolderScan') && d.requestId && desktopCalls[d.requestId]) {
+        if (d && (d.type === 'importFolderResult' || d.type === 'importFolderScan' || d.type === 'updateResult') && d.requestId && desktopCalls[d.requestId]) {
           desktopCalls[d.requestId](d);
         }
       });
@@ -7187,6 +7412,10 @@
     // Результат запроса курсов из Android-обёртки (Java вызывает window.__finRatesCb).
     window.__finRatesCb = function (id, ok, data) {
       onRatesResult(id, !!ok, data);
+    };
+    // Результат обновления приложения из Android-обёртки (Java вызывает window.__finTechUpdateResult).
+    window.__finTechUpdateResult = function (ok, kind, message) {
+      onAndroidUpdateResult(!!ok, kind || '', message || '');
     };
     // Android (0.7.3): пришёл «Поделиться в FinTech» или приложение вернулось на экран.
     window.__finTechShared = function () { checkSharedPayload(); };

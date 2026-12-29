@@ -16,6 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
+  const APP_VERSION = '0.7.16'; // 0.7.16: версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -438,6 +439,80 @@
       return { text: formatKopecks(v), currency: BASE_CURRENCY, converted: false, missingRate: true };
     }
     return { text: formatForeign(neg ? -conv : conv, code), currency: code, converted: true, missingRate: false };
+  }
+
+  // ---------- 0.7.16: проверка обновлений (GitHub Releases) ----------
+
+  const UPDATE_API_URL = 'https://api.github.com/repos/pigibabay-tech/FinTech/releases/latest';
+  const UPDATE_RELEASES_URL = 'https://github.com/pigibabay-tech/FinTech/releases/latest';
+
+  /** Сравнение версий «0.7.16» / «v0.7.16» по числовым частям: -1, 0 или 1. */
+  function compareVersions(a, b) {
+    const pa = String(a === undefined || a === null ? '' : a).trim().replace(/^v/i, '').split('.');
+    const pb = String(b === undefined || b === null ? '' : b).trim().replace(/^v/i, '').split('.');
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const x = Number(String(pa[i] || '0').replace(/[^0-9].*$/, '')) || 0;
+      const y = Number(String(pb[i] || '0').replace(/[^0-9].*$/, '')) || 0;
+      if (x !== y) return x > y ? 1 : -1;
+    }
+    return 0;
+  }
+
+  /** SHA-256 файла из release notes: строка с именем файла и 64 hex-символами. */
+  function sha256FromReleaseNotes(body, fileName) {
+    if (typeof body !== 'string' || !fileName) return '';
+    const lines = body.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf(fileName) === -1) continue;
+      const m = /([0-9a-fA-F]{64})/.exec(lines[i]);
+      if (m) return m[1].toUpperCase();
+    }
+    return '';
+  }
+
+  /**
+   * Разбор ответа GitHub API releases/latest для проверки обновления:
+   * raw: { tag_name, html_url, body, assets: [{ name, browser_download_url, size }] }.
+   * Возвращает { ok, latest, tag, available, url, notes, publishedAt,
+   *   assets: { win: {name,url,size,sha256}|null, apk: {…}|null } } или { ok:false, error:'format' }.
+   */
+  function parseReleaseInfo(raw, currentVersion) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'format' };
+    const tag = typeof raw.tag_name === 'string' ? raw.tag_name.trim() : '';
+    if (!tag) return { ok: false, error: 'format' };
+    const latest = tag.replace(/^v/i, '');
+    const cur = String(currentVersion === undefined || currentVersion === null ? '' : currentVersion).trim().replace(/^v/i, '');
+    const body = typeof raw.body === 'string' ? raw.body : '';
+    const pick = function (re) {
+      const list = Array.isArray(raw.assets) ? raw.assets : [];
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        if (!a || typeof a !== 'object') continue;
+        if (typeof a.name !== 'string' || typeof a.browser_download_url !== 'string') continue;
+        if (!re.test(a.name)) continue;
+        return {
+          name: a.name,
+          url: a.browser_download_url,
+          size: (Number.isFinite(a.size) && a.size > 0) ? Math.floor(a.size) : 0,
+          sha256: sha256FromReleaseNotes(body, a.name)
+        };
+      }
+      return null;
+    };
+    return {
+      ok: true,
+      latest: latest,
+      tag: tag,
+      available: !!cur && compareVersions(latest, cur) > 0,
+      url: (typeof raw.html_url === 'string' && /^https:\/\//.test(raw.html_url)) ? raw.html_url : UPDATE_RELEASES_URL,
+      notes: body.slice(0, 4000),
+      publishedAt: typeof raw.published_at === 'string' ? raw.published_at : '',
+      assets: {
+        win: pick(/^FinTech-.*-win64\.zip$/i),
+        apk: pick(/\.apk$/i)
+      }
+    };
   }
 
   const MONTHS_NOM = [
@@ -5799,7 +5874,8 @@
   }
 
   return {
-    DATA_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
+    DATA_VERSION, APP_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
+    UPDATE_API_URL, UPDATE_RELEASES_URL, compareVersions, sha256FromReleaseNotes, parseReleaseInfo,
     PROFILES_KEY, PROFILE_KEY_PREFIX, MAX_PROFILES, MAX_PROFILE_NAME_LEN,
     profileKey, loadProfiles, createProfile, renameProfile, deleteProfile, setActiveProfile,
     readProfileData, writeProfileData, clearProfileData, migrateLegacyProfile,
