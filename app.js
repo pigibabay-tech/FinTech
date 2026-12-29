@@ -597,6 +597,7 @@
 
   const IMPORT_FOLDER_KEY = 'fintech.importfolder.v1';
   const IMPORT_SEEN_KEY = 'fintech.importseen.v1';
+  const BANK_AUTO_KEY = 'fintech.banknotes.auto.v1'; // 0.7.13: { enabled, accountId }
 
   let desktopCallSeq = 0;
   const desktopCalls = Object.create(null);
@@ -605,6 +606,7 @@
   let importSeen = Object.create(null);
   let bankProcessed = [];
   let bankCandidates = [];
+  let bankAuto = { enabled: false, accountId: '' }; // 0.7.13: авто-добавление уведомлений банка
   let folderScanBusy = false;
   let folderScanAgain = false;
   let lastFolderFilesCount = null;
@@ -640,6 +642,20 @@
     importSeen = (seen && typeof seen === 'object' && !Array.isArray(seen)) ? seen : Object.create(null);
     const bp = safeGetJson(M.BANK_PROCESSED_KEY, []);
     bankProcessed = M.mergeBankProcessed(Array.isArray(bp) ? bp : [], [], M.MAX_BANK_PROCESSED);
+    const ba = safeGetJson(BANK_AUTO_KEY, null);
+    bankAuto = {
+      enabled: !!(ba && typeof ba === 'object' && ba.enabled === true),
+      accountId: (ba && typeof ba === 'object' && typeof ba.accountId === 'string') ? ba.accountId : ''
+    };
+    if (bankAuto.enabled && bankAuto.accountId && !validAccountIdForAuto(bankAuto.accountId)) bankAuto.accountId = '';
+  }
+
+  function validAccountIdForAuto(id) {
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(id);
+  }
+
+  function saveBankAuto() {
+    safeSetJson(BANK_AUTO_KEY, { enabled: !!bankAuto.enabled, accountId: bankAuto.accountId || '' });
   }
 
   function saveImportSeen() {
@@ -749,18 +765,60 @@
     if (!ANDROID_BRIDGE || state.onStart) return 0;
     const notes = androidBankNotes();
     const found = M.collectBankCandidates(notes, bankProcessed, { now: Date.now() });
+    // 0.7.13: при включённом авто уже найденные (но ещё не подтверждённые) кандидаты тоже идут в авто-добавление.
+    if (bankAuto.enabled && bankCandidates.length) {
+      const ids = Object.create(null);
+      found.forEach(function (f) { ids[f.id] = true; });
+      bankCandidates.forEach(function (c) { if (c && c.id && !ids[c.id]) { ids[c.id] = true; found.push(c); } });
+    }
     let added = 0;
-    found.forEach(function (item) { if (addBankCandidate(item)) added += 1; });
-    if (added > 0 || opts.refresh) {
+    let autoAdded = 0;
+    if (found.length && bankAuto.enabled) {
+      // 0.7.13: авто-добавление без подтверждения — операции создаются сразу; что не удалось, идёт на ручную проверку.
+      const res = M.autoAddBankCandidates(state.data, found, { now: Date.now(), accountId: bankAuto.accountId || undefined });
+      if (res.added.length) {
+        const done = Object.create(null);
+        res.added.forEach(function (x) { done[x.item.id] = true; });
+        state.data = res.data;
+        persist();
+        saveBankProcessed(res.added.map(function (x) { return x.item.id; }));
+        bankCandidates = bankCandidates.filter(function (c) { return !done[c.id]; });
+        autoAdded = res.added.length;
+        resetView();
+        renderAll();
+      }
+      res.failed.forEach(function (item) { if (addBankCandidate(item)) added += 1; });
+    } else {
+      found.forEach(function (item) { if (addBankCandidate(item)) added += 1; });
+    }
+    if (added > 0 || autoAdded > 0 || opts.refresh) {
       renderBankNotesBar();
       updateDataDialog();
       if ($('bankNotesDialog') && $('bankNotesDialog').open) renderBankNotesDialog();
     }
+    if (autoAdded > 0 && opts.announce !== false) {
+      toast('Из уведомлений банка добавлено автоматически: ' + autoAdded);
+    }
     if (added > 0 && opts.announce !== false) {
       toast('Уведомления банка: найдено ' + added + ' ' + plural(added, ['операция', 'операции', 'операций']) +
-        ' — проверьте в «Данных»');
+        (autoAdded > 0 ? ' (не удалось добавить автоматически)' : ' — проверьте в «Данных»'));
     }
-    return added;
+    return added + autoAdded;
+  }
+
+  /** 0.7.13: блок авто-добавления в диалоге «Уведомления банка». */
+  function renderBankAutoSettings() {
+    const block = $('bankAutoBlock');
+    if (!block) return;
+    block.hidden = !ANDROID_BRIDGE;
+    const check = $('bankAutoCheck');
+    if (check) check.checked = !!bankAuto.enabled;
+    const wrap = $('bankAutoAccountWrap');
+    if (wrap) wrap.hidden = !bankAuto.enabled;
+    const sel = $('bankAutoAccountSelect');
+    if (sel) {
+      bankAuto.accountId = fillAccountSelect(sel, bankAuto.accountId || lastUsedAccountId(), { rubOnly: true });
+    }
   }
 
   function showBankNotesError(msg) {
@@ -807,6 +865,7 @@
         ? 'Доступ к уведомлениям включён. FinTech сохраняет только уведомления с признаками операции и суммой в рублях (покупки, списания, зачисления, переводы).'
         : 'Доступ к уведомлениям не включён. Нажмите «Открыть настройки доступа» и включите FinTech в списке. Если переключатель серый и не включается (Android 13 и новее): откройте «Настройки приложения» → ⋮ → «Разрешить ограниченные настройки» (на Xiaomi — «Разрешить запрещённые настройки»), затем вернитесь и включите доступ.';
     }
+    renderBankAutoSettings();
     bankCandidates.forEach(function (c) {
       const row = document.createElement('label');
       row.className = 'bank-note-row';
@@ -824,7 +883,9 @@
       main.className = 'bank-note-main';
       const title = document.createElement('span');
       title.className = 'bank-note-title';
-      title.textContent = (c.type === 'income' ? 'Доход' : 'Расход') + ' · ' + c.category + ' · ' + c.date;
+      // 0.7.13: банк по шаблону (пакет/заголовок/текст) — первым в подписи.
+      title.textContent = (c.bankName ? c.bankName + ' · ' : '') +
+        (c.type === 'income' ? 'Доход' : 'Расход') + ' · ' + c.category + ' · ' + c.date;
       const sub = document.createElement('span');
       sub.className = 'bank-note-sub';
       sub.textContent = c.comment || '';
@@ -5422,7 +5483,7 @@
     persist();
     renderAll();
     updateDataDialog();
-    toast('Добавлено из CSV: ' + res.added + (res.duplicates ? ', дублей: ' + res.duplicates : '') +
+    toast('Добавлено из выписки: ' + res.added + (res.duplicates ? ', дублей: ' + res.duplicates : '') +
       (skipped ? ', пропущено: ' + skipped : ''));
   }
 
@@ -5557,9 +5618,10 @@
       const bankSub = $('dataBankNotesSub');
       if (bankSub && ANDROID_BRIDGE) {
         const nb = bankCandidates.length;
-        if (nb > 0) bankSub.textContent = 'Найдено ' + nb + ' ' + plural(nb, ['операция', 'операции', 'операций']) + ' — проверить и добавить';
-        else if (!androidNotifyGranted()) bankSub.textContent = 'Доступ не включён — нажмите, чтобы настроить';
-        else bankSub.textContent = 'Доступ включён · новых операций нет';
+        const auto = bankAuto.enabled ? ' · авто-добавление вкл.' : '';
+        if (nb > 0) bankSub.textContent = 'Найдено ' + nb + ' ' + plural(nb, ['операция', 'операции', 'операций']) + ' — проверить и добавить' + auto;
+        else if (!androidNotifyGranted()) bankSub.textContent = 'Доступ не включён — нажмите, чтобы настроить' + auto;
+        else bankSub.textContent = 'Доступ включён · новых операций нет' + auto;
       }
     }
     const folderBtn = $('dataImportFolderBtn');
@@ -5715,19 +5777,39 @@
     const file = input.files && input.files[0];
     input.value = '';
     if (!file) return;
-    let text;
-    try { text = await readTextSmart(file); }
-    catch (e) { toast('Не удалось прочитать файл', 'error'); return; }
-
-    const parsed = M.parseCsvTransactions(text);
-    if (!parsed.ok) {
-      if (parsed.error === 'empty') {
-        toast('В файле не найдено корректных операций' + (parsed.skipped ? ' (пропущено строк: ' + parsed.skipped + ')' : ''), 'error');
-      } else {
-        toast('Не похоже на CSV-выписку: нужны колонки «Дата» и «Сумма»', 'error');
+    const lowerName = String(file.name || '').toLowerCase();
+    const isXlsx = /\.xlsx$/.test(lowerName) || /spreadsheetml/i.test(String(file.type || ''));
+    let parsed;
+    if (isXlsx) {
+      // 0.7.13: таблица Excel .xlsx (zip + XML, без внешних библиотек).
+      if (file.size > 5 * 1024 * 1024) { toast('Файл Excel больше 5 МБ — уменьшите лист или сохраните CSV', 'error'); return; }
+      let buf;
+      try { buf = await file.arrayBuffer(); }
+      catch (e) { toast('Не удалось прочитать файл', 'error'); return; }
+      parsed = await M.parseXlsxTransactions(buf);
+      if (!parsed.ok) {
+        if (parsed.error === 'empty') {
+          toast('В файле Excel не найдено корректных операций' + (parsed.skipped ? ' (пропущено строк: ' + parsed.skipped + ')' : ''), 'error');
+        } else {
+          toast('Не похоже на таблицу Excel с выпиской: на первом листе нужны колонки «Дата» и «Сумма»', 'error');
+        }
+        return;
       }
-      return;
+    } else {
+      let text;
+      try { text = await readTextSmart(file); }
+      catch (e) { toast('Не удалось прочитать файл', 'error'); return; }
+      parsed = M.parseCsvTransactions(text);
+      if (!parsed.ok) {
+        if (parsed.error === 'empty') {
+          toast('В файле не найдено корректных операций' + (parsed.skipped ? ' (пропущено строк: ' + parsed.skipped + ')' : ''), 'error');
+        } else {
+          toast('Не похоже на CSV-выписку: нужны колонки «Дата» и «Сумма»', 'error');
+        }
+        return;
+      }
     }
+    parsed.sourceLabel = 'Файл «' + file.name + '»';
     state.pendingCsv = parsed;
     pendingFolderFiles = null;
     renderCsvAccountSelect();
@@ -6681,6 +6763,20 @@
     $('dataBankNotesBtn').addEventListener('click', function () { closeDialog($('dataDialog')); openBankNotesDialog(); });
     $('bankNotesBar').addEventListener('click', openBankNotesDialog);
     $('bankNotesForm').addEventListener('submit', submitBankNotes);
+    $('bankAutoCheck').addEventListener('change', function (e) {
+      bankAuto.enabled = !!e.target.checked;
+      if (bankAuto.enabled) {
+        bankAuto.accountId = $('bankAutoAccountSelect').value || lastUsedAccountId();
+      }
+      saveBankAuto();
+      renderBankAutoSettings();
+      updateDataDialog();
+      if (bankAuto.enabled) pullBankNotifications({ announce: true });
+    });
+    $('bankAutoAccountSelect').addEventListener('change', function (e) {
+      bankAuto.accountId = e.target.value || '';
+      saveBankAuto();
+    });
     $('bankNotesCancelBtn').addEventListener('click', function () { closeDialog($('bankNotesDialog')); });
     $('bankNotesCloseBtn').addEventListener('click', function () { closeDialog($('bankNotesDialog')); });
     $('bankNotesSkipBtn').addEventListener('click', skipBankNotes);

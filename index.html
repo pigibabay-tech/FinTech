@@ -310,7 +310,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.12 · работает офлайн</div>
+      <div>FinTech 0.7.13 · работает офлайн</div>
     </footer>
   </div>
 
@@ -1037,7 +1037,7 @@
   <dialog id="csvDialog" class="sheet sheet-sm" aria-labelledby="csvDialogTitle">
     <form class="sheet-inner" id="csvForm" novalidate>
       <div class="sheet-head">
-        <h2 id="csvDialogTitle">Импорт CSV-выписки</h2>
+        <h2 id="csvDialogTitle">Импорт выписки</h2>
         <button type="button" class="icon-btn ghost" id="csvCloseBtn" aria-label="Закрыть">
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
@@ -1067,7 +1067,18 @@
         </button>
       </div>
       <p class="note" id="bankNotesStatus"></p>
-      <p class="note note-sm">FinTech читает только уведомления банковских приложений с признаками операции и суммой в рублях (покупки, списания, зачисления, переводы) — локально, без интернета. Сообщения мессенджеров и почты не учитываются. Операции добавляются только после вашей проверки.</p>
+      <p class="note note-sm">FinTech читает только уведомления банковских приложений с признаками операции и суммой в рублях (покупки, списания, зачисления, переводы) — локально, без интернета. Сообщения мессенджеров и почты не учитываются. Операции добавляются после вашей проверки — или сразу, если включено авто-добавление ниже.</p>
+      <div class="bank-auto" id="bankAutoBlock">
+        <label class="check-row">
+          <input type="checkbox" id="bankAutoCheck">
+          <span>Добавлять операции из уведомлений автоматически (без подтверждения)</span>
+        </label>
+        <div id="bankAutoAccountWrap" hidden>
+          <label class="field-label" for="bankAutoAccountSelect">Счёт для авто-добавления</label>
+          <select id="bankAutoAccountSelect" class="field"></select>
+        </div>
+        <p class="note note-sm">Если включено, подходящие уведомления банка сразу становятся операциями (сумма, дата, категория по тексту, комментарий) — при открытии или возврате в приложение. Выключите, чтобы проверять каждую операцию вручную.</p>
+      </div>
       <div class="rates-actions">
         <button type="button" class="btn" id="bankNotesSettingsBtn">
           <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
@@ -1129,9 +1140,9 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note">FinTech понимает CSV-выписки банков (файл <b>.csv</b>, разделитель <b>;</b>, <b>,</b> или табуляция, кодировка UTF-8 или Windows-1251). Excel (.xlsx), PDF и скриншоты приложение не читает.</p>
+      <p class="note">FinTech понимает CSV-выписки банков (файл <b>.csv</b>, разделитель <b>;</b>, <b>,</b> или табуляция, кодировка UTF-8 или Windows-1251) и таблицы Excel <b>.xlsx</b> (первый лист, колонки «Дата» и «Сумма»). PDF и скриншоты приложение не читает.</p>
       <div class="csv-help-body">
-        <p><b>Общий путь в любом банке:</b> приложение или сайт банка → нужный счёт или карта → «История операций» / «Операции» / «Выписка» → выбрать период → «Экспорт» / «Скачать» / «Выгрузить» → формат <b>CSV</b> (не PDF) → сохранить файл. Затем в FinTech: «Данные» → «Импорт CSV-выписки». На Android можно также нажать «Поделиться» у файла или текста операции и выбрать FinTech.</p>
+        <p><b>Общий путь в любом банке:</b> приложение или сайт банка → нужный счёт или карта → «История операций» / «Операции» / «Выписка» → выбрать период → «Экспорт» / «Скачать» / «Выгрузить» → формат <b>CSV</b> (не PDF) → сохранить файл. Затем в FinTech: «Данные» → «Импорт выписки». На Android можно также нажать «Поделиться» у файла или текста операции и выбрать FinTech.</p>
         <p><b>Т-Банк:</b> CSV истории операций выгружается в личном кабинете на компьютере: «Все операции» → выбрать период → кнопка скачивания. В мобильном приложении обычно доступна только PDF-выписка.</p>
         <p><b>Альфа-Банк:</b> карта или счёт → «Выписка» / «История операций» → период → «Экспорт» → CSV (если банк предлагает только XLS/XLSX — FinTech его пока не читает).</p>
         <p><b>СберБанк:</b> в СберБанк Онлайн откройте счёт или карту → «Выписка» (или история операций) → период → сохраните в CSV; в «Анализе расходов» бывает выгрузка таблицей.</p>
@@ -1271,8 +1282,8 @@
         <button type="button" class="data-btn" id="importCsvBtn">
           <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
           <span class="data-item-main">
-            <span class="data-item-title">Импорт CSV-выписки</span>
-            <span class="data-item-sub">Выписка банка или таблица «дата;сумма;категория;комментарий» — добавится без дублей</span>
+            <span class="data-item-title">Импорт выписки (CSV, Excel)</span>
+            <span class="data-item-sub">Выписка банка CSV или Excel (.xlsx), либо таблица «дата;сумма;категория;комментарий» — добавится без дублей</span>
           </span>
         </button>
         <button type="button" class="data-btn" id="dataCsvHelpBtn">
@@ -1319,9 +1330,9 @@
         </button>
       </div>
       <input type="file" id="importInput" accept=".json,application/json" hidden>
-      <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" hidden>
+      <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.12.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.13.</p>
     </div>
   </dialog>
 

@@ -4713,6 +4713,233 @@
     };
   }
 
+  // ============================ Импорт Excel .xlsx (0.7.13) ============================
+  // Без внешних библиотек: zip читается вручную (central directory + local headers),
+  // сжатие — DecompressionStream('deflate-raw'), XML листа — простыми шаблонами,
+  // затем таблица превращается в CSV (разделитель «;») и разбирается parseCsvTransactions.
+
+  function xmlDecodeText(s) {
+    return String(s)
+      .replace(/&#x([0-9a-f]+);/gi, function (m, h) { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return m; } })
+      .replace(/&#(\d+);/g, function (m, d) { try { return String.fromCodePoint(Number(d)); } catch (e) { return m; } })
+      .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  }
+
+  async function inflateRawBytes(bytes) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('no-inflate');
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const reader = ds.readable.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      chunks.push(step.value);
+      total += step.value.length;
+    }
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (let i = 0; i < chunks.length; i++) { out.set(chunks[i], off); off += chunks[i].length; }
+    return out;
+  }
+
+  /** Central directory zip: { entries: { name: { method, compSize, size, localOff } } } или null. */
+  function readZipDirectory(u8) {
+    if (!u8 || u8.length < 22) return null;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let eocd = -1;
+    const minPos = Math.max(0, u8.length - 22 - 65535);
+    for (let i = u8.length - 22; i >= minPos; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) return null;
+    const count = dv.getUint16(eocd + 10, true);
+    const cdOffset = dv.getUint32(eocd + 16, true);
+    const dec = new TextDecoder('utf-8');
+    const entries = Object.create(null);
+    let p = cdOffset;
+    for (let i = 0; i < count && p + 46 <= u8.length; i++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const method = dv.getUint16(p + 10, true);
+      const compSize = dv.getUint32(p + 20, true);
+      const size = dv.getUint32(p + 24, true);
+      const nameLen = dv.getUint16(p + 28, true);
+      const extraLen = dv.getUint16(p + 30, true);
+      const commentLen = dv.getUint16(p + 32, true);
+      const localOff = dv.getUint32(p + 42, true);
+      if (p + 46 + nameLen > u8.length) break;
+      const name = dec.decode(u8.subarray(p + 46, p + 46 + nameLen));
+      entries[name] = { method: method, compSize: compSize, size: size, localOff: localOff };
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return { entries: entries, dv: dv };
+  }
+
+  async function readZipText(u8, entry) {
+    if (!entry) return null;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const off = entry.localOff;
+    if (off + 30 > u8.length || dv.getUint32(off, true) !== 0x04034b50) return null;
+    const nameLen = dv.getUint16(off + 26, true);
+    const extraLen = dv.getUint16(off + 28, true);
+    const start = off + 30 + nameLen + extraLen;
+    if (start + entry.compSize > u8.length) return null;
+    const data = u8.subarray(start, start + entry.compSize);
+    let raw;
+    if (entry.method === 0) raw = data;
+    else if (entry.method === 8) raw = await inflateRawBytes(data);
+    else return null;
+    return new TextDecoder('utf-8').decode(raw);
+  }
+
+  /** Общие строки xl/sharedStrings.xml: массив строк (rich text склеивается). */
+  function parseXlsxSharedStrings(xml) {
+    const out = [];
+    if (!xml) return out;
+    const re = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      let txt = '';
+      const tre = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+      let t;
+      while ((t = tre.exec(m[1])) !== null) txt += xmlDecodeText(t[1]);
+      out.push(txt);
+    }
+    return out;
+  }
+
+  /** Лист xlsx → строки (массив массивов строк); пустые строки пропускаются. */
+  function parseXlsxSheetRows(xml, shared) {
+    const rows = [];
+    const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+    let rm;
+    while ((rm = rowRe.exec(xml)) !== null) {
+      const cells = [];
+      const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+      let cm;
+      let autoIdx = 0;
+      while ((cm = cellRe.exec(rm[1])) !== null) {
+        const attrs = cm[1] || '';
+        const inner = cm[2] || '';
+        const ref = /r="([A-Z]+)\d+"/.exec(attrs);
+        let idx = autoIdx;
+        if (ref) {
+          idx = 0;
+          for (let k = 0; k < ref[1].length; k++) idx = idx * 26 + (ref[1].charCodeAt(k) - 64);
+          idx -= 1;
+        }
+        autoIdx = idx + 1;
+        const t = /t="([^"]+)"/.exec(attrs);
+        const vm = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        let val = '';
+        if (t && t[1] === 's') {
+          const si = vm ? Number(vm[1]) : NaN;
+          val = Number.isInteger(si) && shared[si] !== undefined ? shared[si] : '';
+        } else if (t && t[1] === 'inlineStr') {
+          let txt = '';
+          const tre = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+          let tt;
+          while ((tt = tre.exec(inner)) !== null) txt += xmlDecodeText(tt[1]);
+          val = txt;
+        } else if (t && t[1] === 'str') {
+          val = vm ? xmlDecodeText(vm[1]) : '';
+        } else if (t && t[1] === 'b') {
+          val = vm && vm[1] === '1' ? 'TRUE' : 'FALSE';
+        } else if (t && t[1] === 'e') {
+          val = '';
+        } else {
+          val = vm ? xmlDecodeText(vm[1]) : '';
+        }
+        cells[idx] = val;
+      }
+      const arr = [];
+      for (let k = 0; k < cells.length; k++) arr.push(cells[k] === undefined ? '' : String(cells[k]));
+      if (arr.some(function (s) { return s !== ''; })) rows.push(arr);
+    }
+    return rows;
+  }
+
+  /** Серийное число даты Excel (система 1900) → 'YYYY-MM-DD'. */
+  function excelSerialToDateStr(n) {
+    if (!Number.isFinite(n) || n < 1 || n > 2958465) return '';
+    const ms = Math.round((n - 25569) * 86400000);
+    const d = new Date(ms);
+    return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+
+  function xlsxCsvCell(s) {
+    const v = String(s === undefined || s === null ? '' : s);
+    if (/[";\r\n]/.test(v)) return '"' + v.replace(/"/g, '""') + '"';
+    return v;
+  }
+
+  /**
+   * Импорт выписки Excel .xlsx (0.7.13): ArrayBuffer/Uint8Array → { ok, transactions, skipped }
+   * или { ok:false, error:'format'|'empty' }. Колонки — как у CSV («Дата», «Сумма», …),
+   * серийные даты Excel переводятся в YYYY-MM-DD. Только локально, без сети.
+   */
+  async function parseXlsxTransactions(buffer) {
+    try {
+      const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+      const zip = readZipDirectory(u8);
+      if (!zip) return { ok: false, error: 'format' };
+      let sheetPath = 'xl/worksheets/sheet1.xml';
+      const wb = await readZipText(u8, zip.entries['xl/workbook.xml']);
+      const rels = await readZipText(u8, zip.entries['xl/_rels/workbook.xml.rels']);
+      if (wb && rels) {
+        const sm = /<sheet\b[^>]*?r:id="([^"]+)"[^>]*>/.exec(wb);
+        if (sm) {
+          const rid = sm[1];
+          const rm = new RegExp('<Relationship\\b[^>]*Id="' + rid + '"[^>]*Target="([^"]+)"').exec(rels)
+            || new RegExp('<Relationship\\b[^>]*Target="([^"]+)"[^>]*Id="' + rid + '"').exec(rels);
+          if (rm) {
+            const target = rm[1];
+            sheetPath = target.charAt(0) === '/' ? target.slice(1) : 'xl/' + target.replace(/^\.\//, '');
+          }
+        }
+      }
+      if (!zip.entries[sheetPath]) {
+        const alt = Object.keys(zip.entries).find(function (k) { return /^xl\/worksheets\/sheet\d+\.xml$/.test(k); });
+        if (!alt) return { ok: false, error: 'format' };
+        sheetPath = alt;
+      }
+      const sheetXml = await readZipText(u8, zip.entries[sheetPath]);
+      if (!sheetXml) return { ok: false, error: 'format' };
+      const shared = parseXlsxSharedStrings(await readZipText(u8, zip.entries['xl/sharedStrings.xml']));
+      const rows = parseXlsxSheetRows(sheetXml, shared);
+      if (!rows.length) return { ok: false, error: 'empty' };
+      // Заголовок ищем в первых 25 строках (как в CSV), серийные даты Excel переводим в дату.
+      let header = null;
+      let headerIdx = -1;
+      for (let i = 0; i < Math.min(rows.length, 25) && headerIdx === -1; i++) {
+        const h = csvHeaderOf(rows[i]);
+        if (findHeaderColumn(h, CSV_DATE_NAMES) !== -1 && findHeaderColumn(h, CSV_AMOUNT_NAMES) !== -1) {
+          header = h;
+          headerIdx = i;
+        }
+      }
+      if (headerIdx === -1) return parseCsvTransactions(rows.map(function (r) { return r.map(xlsxCsvCell).join(';'); }).join('\n'));
+      const dateIdx = findHeaderColumn(header, CSV_DATE_NAMES);
+      if (dateIdx >= 0) {
+        for (let r = headerIdx + 1; r < rows.length; r++) {
+          const v = String(rows[r][dateIdx] || '').trim();
+          if (/^\d{5}(?:\.\d+)?$/.test(v)) {
+            const ds = excelSerialToDateStr(Number(v));
+            if (ds) rows[r][dateIdx] = ds;
+          }
+        }
+      }
+      const csv = rows.map(function (r) { return r.map(xlsxCsvCell).join(';'); }).join('\n');
+      return parseCsvTransactions(csv);
+    } catch (e) {
+      return { ok: false, error: 'format' };
+    }
+  }
+
   // ============================ Экспорт / импорт / хранилище ============================
 
   /** Готовит объект резервной копии для скачивания в JSON. */
@@ -5347,13 +5574,71 @@
     // Авто-id не зависит от часов, если у уведомления нет своего ts: одинаковые
     // данные дают одинаковый id (дедупликация в пачке и между вызовами).
     if (!id) id = 'bn-' + hashKey([pkg, hasTs ? ts : '', title, body].join('|'));
+    // 0.7.13: банк по шаблону (пакет / заголовок / текст) — для подписи в списке и подсказки.
+    const bank = detectBank({ pkg: pkg, title: title, text: body });
     return {
       ok: true,
       item: {
         id: id, type: type, amountKopecks: pick.amountKopecks, category: category,
-        date: date, comment: comment, ts: ts, pkg: pkg
+        date: date, comment: comment, ts: ts, pkg: pkg,
+        bank: bank ? bank.key : '', bankName: bank ? bank.name : ''
       }
     };
+  }
+
+  // 0.7.13: шаблоны банков — определение банка по пакету приложения, заголовку или тексту.
+  const BANK_TEMPLATES = [
+    { key: 'sber', name: 'Сбербанк', pkgRe: /sber/i, titleRe: /сбербанк|сбер\b/i, textRe: /сбербанк/i },
+    { key: 'tbank', name: 'Т-Банк', pkgRe: /tinkoff|tbank|idamob/i, titleRe: /тинькофф|т-банк|тбанк/i, textRe: /тинькофф|т-банк|тбанк/i },
+    { key: 'alfa', name: 'Альфа-Банк', pkgRe: /alfa/i, titleRe: /альфа/i, textRe: /альфа-банк|альфа банк/i },
+    { key: 'vtb', name: 'ВТБ', pkgRe: /vtb/i, titleRe: /втб/i, textRe: /втб/i },
+    { key: 'gazprom', name: 'Газпромбанк', pkgRe: /gazprom/i, titleRe: /газпромбанк/i, textRe: /газпромбанк/i },
+    { key: 'raiffeisen', name: 'Райффайзенбанк', pkgRe: /raiff/i, titleRe: /райффайзен|райфайзен/i, textRe: /райффайзен|райфайзен/i },
+    { key: 'sovcom', name: 'Совкомбанк', pkgRe: /sovcom/i, titleRe: /совкомбанк/i, textRe: /совкомбанк/i },
+    { key: 'halva', name: 'Халва', pkgRe: /halva/i, titleRe: /халва|halva/i, textRe: /халва/i },
+    { key: 'ozon', name: 'Озон Банк', pkgRe: /ozon/i, titleRe: /озон ?банк|ozon ?bank/i, textRe: /озон ?банк/i },
+    { key: 'pochta', name: 'Почта Банк', pkgRe: /pochta/i, titleRe: /почта ?банк/i, textRe: /почта ?банк/i },
+    { key: 'otkritie', name: 'Открытие', pkgRe: /otkritie|openbank/i, titleRe: /открытие|openbank/i, textRe: /банк открытие|открытие/i },
+    { key: 'rosbank', name: 'Росбанк', pkgRe: /rosbank/i, titleRe: /росбанк/i, textRe: /росбанк/i },
+    { key: 'homecredit', name: 'Хоум Кредит', pkgRe: /homecredit|home_credit/i, titleRe: /хоум ?кредит|home ?credit/i, textRe: /хоум ?кредит/i },
+    { key: 'uralsib', name: 'Уралсиб', pkgRe: /uralsib/i, titleRe: /уралсиб/i, textRe: /уралсиб/i },
+    { key: 'akbars', name: 'Ак Барс', pkgRe: /akbars|ak_bars/i, titleRe: /ак ?барс/i, textRe: /ак ?барс/i },
+    { key: 'mts', name: 'МТС Банк', pkgRe: /mtsbank/i, titleRe: /мтс ?банк/i, textRe: /мтс ?банк/i },
+    { key: 'psb', name: 'ПСБ', pkgRe: /psbank/i, titleRe: /псб|промсвязь/i, textRe: /промсвязьбанк|псб/i },
+    { key: 'rencredit', name: 'Ренессанс', pkgRe: /rencredit|renessans/i, titleRe: /ренессанс/i, textRe: /ренессанс/i },
+    { key: 'russianstandard', name: 'Русский Стандарт', pkgRe: /russianstandard/i, titleRe: /русский стандарт/i, textRe: /русский стандарт/i },
+    { key: 'unicredit', name: 'ЮниКредит', pkgRe: /unicredit/i, titleRe: /юникредит/i, textRe: /юникредит/i },
+    { key: 'citibank', name: 'Ситибанк', pkgRe: /citi/i, titleRe: /ситибанк|citi/i, textRe: /ситибанк/i },
+    { key: 'tochka', name: 'Точка', pkgRe: /tochka/i, titleRe: /точка/i, textRe: /точка ?банк/i },
+    { key: 'zenit', name: 'Банк Зенит', pkgRe: /zenit/i, titleRe: /банк зенит|зенит/i, textRe: /банк зенит/i },
+    { key: 'mkb', name: 'МКБ', pkgRe: /mkb/i, titleRe: /мкб/i, textRe: /мкб/i },
+    { key: 'yandex', name: 'Яндекс Банк', pkgRe: /yandex/i, titleRe: /яндекс ?банк|yandex ?bank/i, textRe: /яндекс ?банк/i }
+  ];
+
+  /** Банк уведомления по шаблонам: пакет → заголовок → текст; { key, name } или null. */
+  function detectBank(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const pkg = typeof raw.pkg === 'string' ? raw.pkg.trim() : '';
+    const title = bankNormalizeText(raw.title || '');
+    const body = bankNormalizeText(raw.text || '');
+    if (pkg) {
+      for (let i = 0; i < BANK_TEMPLATES.length; i++) {
+        const t = BANK_TEMPLATES[i];
+        if (t.pkgRe.test(pkg)) return { key: t.key, name: t.name };
+      }
+    }
+    if (title) {
+      for (let i = 0; i < BANK_TEMPLATES.length; i++) {
+        const t = BANK_TEMPLATES[i];
+        if (t.titleRe.test(title)) return { key: t.key, name: t.name };
+      }
+    }
+    const full = title + ' ' + body;
+    for (let i = 0; i < BANK_TEMPLATES.length; i++) {
+      const t = BANK_TEMPLATES[i];
+      if (t.textRe.test(full)) return { key: t.key, name: t.name };
+    }
+    return null;
   }
 
   const BANK_SRC_BAD_PKG_RE = /(telegram|whatsapp|viber|thoughtcrime|discord|slack|messaging|mms|sms|oneme|vkontakte|vk\.|instagram|facebook|tiktok|youtube|snapchat|wechat|android\.gm|outlook|yandex\.mail|mail\.ru|nspk|mirpay|sbpay)/i;
@@ -5373,6 +5658,7 @@
     if (!pkg) return true;
     if (BANK_SRC_BAD_PKG_RE.test(pkg)) return false;
     if (BANK_SRC_PKG_RE.test(pkg)) return true;
+    if (detectBank(raw)) return true;
     const title = bankNormalizeText(raw.title || '');
     if (BANK_SRC_TITLE_RE.test(title)) return true;
     const combined = title + ' ' + bankNormalizeText(raw.text || '');
@@ -5416,6 +5702,37 @@
     return out.length > max ? out.slice(out.length - max) : out;
   }
 
+  /**
+   * Авто-добавление операций из уведомлений банка без подтверждения (0.7.13).
+   * Каждый кандидат добавляется через addTransaction (счёт — opts.accountId или
+   * «Основной»; должен быть активным рублёвым). Кандидаты, которые не удалось
+   * добавить, возвращаются в failed (их можно показать на ручную проверку).
+   * Возвращает { data, added: [{ item, tx }], failed: [item] }.
+   */
+  function autoAddBankCandidates(data, items, opts) {
+    opts = opts || {};
+    let cur = normalizeData(data);
+    const added = [];
+    const failed = [];
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const accRaw = (typeof opts.accountId === 'string') ? opts.accountId.trim() : '';
+    const accId = accRaw && accRaw !== DEFAULT_ACCOUNT_ID && validAccountId(accRaw) ? accRaw : '';
+    const list = Array.isArray(items) ? items : [];
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!item || typeof item !== 'object') { if (item) failed.push(item); continue; }
+      const input = {
+        type: item.type, amountKopecks: item.amountKopecks, category: item.category,
+        date: item.date, comment: item.comment
+      };
+      if (accId) input.accountId = accId;
+      const res = addTransaction(cur, input, { now: now + added.length });
+      if (res.ok) { cur = res.data; added.push({ item: item, tx: res.tx }); }
+      else failed.push(item);
+    }
+    return { data: cur, added: added, failed: failed };
+  }
+
   return {
     DATA_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
     PROFILES_KEY, PROFILE_KEY_PREFIX, MAX_PROFILES, MAX_PROFILE_NAME_LEN,
@@ -5440,13 +5757,14 @@
     parseDateStr, isValidDateStr, todayStr, daysInMonth, addDaysStr,
     getPeriod, shiftAnchor, canGoForward,
     buildTransaction, normalizeData, emptyData, generateId,
-    MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, isBankNotificationSource, parseBankNotification, collectBankCandidates, mergeBankProcessed,
+    BANK_TEMPLATES, detectBank,
+    MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, isBankNotificationSource, parseBankNotification, collectBankCandidates, mergeBankProcessed, autoAddBankCandidates,
     addTransaction, editTransaction, removeTransaction,
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
     parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, debtStatus, debtSummary,
-    budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions,
+    budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData
   };
