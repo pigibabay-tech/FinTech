@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.18'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.19'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -485,6 +485,13 @@
     const latest = tag.replace(/^v/i, '');
     const cur = String(currentVersion === undefined || currentVersion === null ? '' : currentVersion).trim().replace(/^v/i, '');
     const body = typeof raw.body === 'string' ? raw.body : '';
+    // 0.7.19: ссылки — только на наш репозиторий GitHub (как в нативных загрузчиках).
+    const releaseUrlOk = function (u) {
+      return typeof u === 'string' && /^https:\/\/github\.com\/pigibabay-tech\/FinTech\/releases(?:[/?#]|$)/.test(u);
+    };
+    const dlUrlOk = function (u) {
+      return typeof u === 'string' && /^https:\/\/github\.com\/pigibabay-tech\/FinTech\/releases\/download\//.test(u);
+    };
     const pick = function (re) {
       const list = Array.isArray(raw.assets) ? raw.assets : [];
       for (let i = 0; i < list.length; i++) {
@@ -492,6 +499,7 @@
         if (!a || typeof a !== 'object') continue;
         if (typeof a.name !== 'string' || typeof a.browser_download_url !== 'string') continue;
         if (!re.test(a.name)) continue;
+        if (!dlUrlOk(a.browser_download_url)) continue;
         return {
           name: a.name,
           url: a.browser_download_url,
@@ -506,7 +514,7 @@
       latest: latest,
       tag: tag,
       available: !!cur && compareVersions(latest, cur) > 0,
-      url: (typeof raw.html_url === 'string' && /^https:\/\//.test(raw.html_url)) ? raw.html_url : UPDATE_RELEASES_URL,
+      url: releaseUrlOk(raw.html_url) ? raw.html_url : UPDATE_RELEASES_URL,
       notes: body.slice(0, 4000),
       publishedAt: typeof raw.published_at === 'string' ? raw.published_at : '',
       assets: {
@@ -1450,11 +1458,6 @@
     if (!Number.isSafeInteger(forgiven) || forgiven < 0 || paid + forgiven > raw.principal) return null;
     if (typeof raw.date !== 'string' || !isValidDateStr(raw.date)) return null;
     const date = raw.date;
-    // 0.7.18: дата последнего платежа — следующий платёж в графике строго после неё.
-    let lastPayDate = '';
-    if (typeof raw.lastPayDate === 'string' && isValidDateStr(raw.lastPayDate.trim()) && raw.lastPayDate.trim() >= date) {
-      lastPayDate = raw.lastPayDate.trim();
-    }
     let dueDate = typeof raw.dueDate === 'string' ? raw.dueDate.trim() : '';
     if (dueDate && (!isValidDateStr(dueDate) || dueDate < date)) return null;
     let rateBp = 0;
@@ -1481,7 +1484,6 @@
     if (!id) id = 'debt-' + idx;
     const out = { id, title, direction, principal: raw.principal, paid, date, createdAt };
     if (forgiven) out.forgiven = forgiven;
-    if (lastPayDate) out.lastPayDate = lastPayDate;
     if (dueDate) out.dueDate = dueDate;
     if (rateBp) out.rateBp = rateBp;
     if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
@@ -3567,11 +3569,6 @@
       if (typeof input.date !== 'string' || !isValidDateStr(input.date.trim())) return { ok: false, error: 'date' };
       date = input.date.trim();
     }
-    // 0.7.18: дата последнего платежа (для графика); не раньше даты долга, иначе не сохраняется.
-    let lastPayDate = '';
-    if (typeof input.lastPayDate === 'string' && isValidDateStr(input.lastPayDate.trim()) && input.lastPayDate.trim() >= date) {
-      lastPayDate = input.lastPayDate.trim();
-    }
     let dueDate = '';
     if (input.dueDate !== undefined && input.dueDate !== null && input.dueDate !== '') {
       if (typeof input.dueDate !== 'string' || !isValidDateStr(input.dueDate.trim())) return { ok: false, error: 'dueDate' };
@@ -3621,7 +3618,6 @@
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
     const debt = { id, title, direction, principal, paid, date, createdAt };
     if (forgiven) debt.forgiven = forgiven;
-    if (lastPayDate) debt.lastPayDate = lastPayDate;
     if (dueDate) debt.dueDate = dueDate;
     if (rateBp) debt.rateBp = rateBp;
     if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
@@ -3648,7 +3644,8 @@
     if (input.moneyFlow === 'now') {
       // 0.7.12: «деньги переходят сейчас» — долг новый, «уже выплачено» должно быть 0
       // (иначе счёт и долг расходятся: возвраты/платежи вносятся после создания).
-      if (built.debt.paid > 0) return { ok: false, error: 'paid' };
+      // 0.7.19: прощённая часть в новом долге тоже запрещена — иначе операция и остаток разойдутся.
+      if (built.debt.paid > 0 || (built.debt.forgiven || 0) > 0) return { ok: false, error: 'paid' };
       const lend = built.debt.direction === 'lend';
       const txInput = {
         type: lend ? 'expense' : 'income',
@@ -3684,7 +3681,6 @@
       // 0.7.12: пустая/пробельная/null дата в правке не подменяется сегодняшней — остаётся прежняя.
       date: (patch.date === undefined || patch.date === null ||
         (typeof patch.date === 'string' && patch.date.trim() === '')) ? prev.date : patch.date,
-      lastPayDate: patch.lastPayDate !== undefined ? patch.lastPayDate : (prev.lastPayDate || ''),
       dueDate: patch.dueDate !== undefined ? patch.dueDate : (prev.dueDate || ''),
       note: patch.note !== undefined ? patch.note : (prev.note || '')
     };
@@ -3778,9 +3774,7 @@
     }
     const addRes = addTransaction(base, txInput, { now: now });
     if (!addRes.ok) return addRes;
-    // 0.7.18: запоминаем дату последнего платежа — следующий платёж графика строго после неё.
-    const lastPayDate = (prev.lastPayDate && prev.lastPayDate > date) ? prev.lastPayDate : date;
-    const debt = Object.assign({}, prev, { paid: prev.paid + amount, lastPayDate: lastPayDate });
+    const debt = Object.assign({}, prev, { paid: prev.paid + amount });
     const debts = list.slice();
     debts[idx] = debt;
     return { ok: true, data: withExtras(addRes.data, { debts: debts }), debt: debt, tx: addRes.tx };
@@ -3805,6 +3799,24 @@
     const debts = list.slice();
     debts[idx] = debt;
     return { ok: true, data: withExtras(base, { debts: debts }), debt: debt, forgiven: left };
+  }
+
+  /**
+   * Подстановка платежа по долгу (0.7.19): без preset — весь остаток и сегодня;
+   * из строки графика — сумма (не больше остатка) и дата (не раньше даты долга,
+   * корректная), иначе сегодня. Возвращает { amountKopecks, date }.
+   */
+  function debtPaymentPreset(st, debt, preset, today) {
+    const left = (st && Number.isSafeInteger(st.left) && st.left > 0) ? st.left : 0;
+    let amountKopecks = left;
+    if (preset && Number.isSafeInteger(preset.amountKopecks) && preset.amountKopecks > 0) {
+      amountKopecks = left ? Math.min(preset.amountKopecks, left) : preset.amountKopecks;
+    }
+    let date = (typeof today === 'string' && isValidDateStr(today)) ? today : todayStr();
+    if (preset && typeof preset.date === 'string' && isValidDateStr(preset.date) && (!debt || !debt.date || preset.date >= debt.date)) {
+      date = preset.date;
+    }
+    return { amountKopecks: amountKopecks, date: date };
   }
 
   /**
@@ -3834,26 +3846,32 @@
           overdue = !done && d.dueDate < t;
         }
       }
-      // 0.7.18: график платежей — равные суммы monthlyPayment (последний — остаток),
-      // даты — день paymentDay каждый месяц; первый платёж не раньше даты долга и сегодня (0.7.12).
+      // 0.7.18–0.7.19: якорный график платежей — день paymentDay каждый месяц от даты долга;
+      // равные суммы monthlyPayment (последний — остаток). Уже покрытые платежи
+      // (floor(paid / monthlyPayment)) сдвигают начало; просроченные строки остаются
+      // в графике с days < 0; частичный платёж строку не стирает (0.7.19).
       const schedule = [];
       let payoffDate = '';
       if (!done && d.monthlyPayment > 0 && d.paymentDay > 0 && td && left > 0) {
-        let startStr = d.date > t ? d.date : t;
-        // 0.7.18: следующий платёж — строго после даты последнего платежа (оплата строки графика сдвигает график).
-        if (d.lastPayDate && d.lastPayDate >= startStr) startStr = addDaysStr(d.lastPayDate, 1);
-        const sd = parseDateStr(startStr);
+        const sd = parseDateStr(d.date);
         let y = sd ? sd.getFullYear() : td.getFullYear();
         let m = sd ? (sd.getMonth() + 1) : (td.getMonth() + 1);
+        let firstY = y;
+        let firstM = m;
+        for (let guard = 0; guard < 4; guard++) {
+          const ds0 = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
+          if (ds0 >= d.date) { firstY = y; firstM = m; break; }
+          m += 1;
+          if (m > 12) { m = 1; y += 1; }
+        }
+        const covered = Math.floor(d.paid / d.monthlyPayment);
+        const totalM = (firstM - 1) + covered;
+        y = firstY + Math.floor(totalM / 12);
+        m = (totalM % 12) + 1;
         let rest = left;
         for (let i = 0; i < MAX_DEBT_SCHEDULE && rest > 0; i++) {
-          let ds = '';
-          for (let guard = 0; guard < 4; guard++) {
-            ds = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
-            if (ds >= startStr) break;
-            m += 1;
-            if (m > 12) { m = 1; y += 1; }
-          }
+          if (y > 9999) break; // даты за 9999 годом не строим
+          const ds = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
           const amount = Math.min(d.monthlyPayment, rest);
           const nd = parseDateStr(ds);
           schedule.push({ date: ds, amount: amount, days: nd ? Math.round((nd.getTime() - td.getTime()) / 86400000) : 0 });
@@ -5237,6 +5255,7 @@
     if (base.debts && base.debts.length) {
       out.debts = base.debts.map(function (d) {
         const o = { id: d.id, title: d.title, direction: d.direction, principal: d.principal, paid: d.paid, date: d.date, createdAt: d.createdAt };
+        if (d.forgiven) o.forgiven = d.forgiven; // 0.7.19: прощённая часть не должна теряться в бэкапе
         if (d.dueDate) o.dueDate = d.dueDate;
         if (d.rateBp) o.rateBp = d.rateBp;
         if (d.monthlyPayment) { o.monthlyPayment = d.monthlyPayment; o.paymentDay = d.paymentDay; }
@@ -5974,7 +5993,7 @@
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
-    parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtStatus, debtSummary,
+    parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtPaymentPreset, debtStatus, debtSummary,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData

@@ -27,10 +27,14 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.security.MessageDigest;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -64,7 +68,12 @@ public class MainActivity extends Activity {
     private String pendingShared = "";
     private String pendingNewType = null;
     private static final int SHARED_MAX_BYTES = 2 * 1024 * 1024;
+    private static final String UPDATE_PREFS = "fintech_update"; // 0.7.19: SHA-256 проверенного APK
+    private static final String UPDATE_SHA_KEY = "apk_sha";
     private volatile boolean updateBusy = false; // 0.7.16: скачивание обновления
+    private AlertDialog jsDialog = null; // 0.7.19: открытый системный confirm/alert
+    private JsResult jsPendingResult = null;
+    private boolean jsPendingAccept = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -83,6 +92,9 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportZoom(false);
         s.setTextZoom(100);
+        // 0.7.19: target="_blank" (ссылка на релиз) идёт в этот же WebView, а shouldOverrideUrlLoading
+        // открывает внешний https в браузере.
+        s.setSupportMultipleWindows(false);
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -90,41 +102,65 @@ public class MainActivity extends Activity {
                 super.onPageFinished(view, url);
                 flushPendingNewOperation();
             }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                if (url == null) return false;
+                if (url.startsWith("file:///android_asset/")) return false;
+                // 0.7.19: внешние ссылки (страница релиза GitHub) — в системный браузер, не в WebView.
+                if (url.startsWith("https://github.com/pigibabay-tech/FinTech/releases")) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) { }
+                }
+                return true;
+            }
         });
         web.setWebChromeClient(new WebChromeClient() {
-            // 0.7.17: системные подтверждения window.confirm/alert в WebView (удаление, «Простить долг» и др.).
+            // 0.7.17: системные подтверждения window.confirm/alert в WebView (удаление, «Простить долг» и др.);
+            // 0.7.19: JsResult завершается ровно один раз (в т.ч. при dismiss/уничтожении Activity).
             @Override
             public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
                 try {
-                    new AlertDialog.Builder(MainActivity.this)
+                    settleJsResult(jsPendingAccept && jsPendingResult != null ? true : false);
+                    jsPendingResult = result;
+                    jsPendingAccept = true;
+                    jsDialog = new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
                         .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface d, int which) { result.confirm(); }
+                            @Override public void onClick(DialogInterface d, int which) { settleJsResult(true); }
                         })
                         .setOnCancelListener(new DialogInterface.OnCancelListener() {
-                            @Override public void onCancel(DialogInterface d) { result.confirm(); }
+                            @Override public void onCancel(DialogInterface d) { settleJsResult(true); }
+                        })
+                        .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                            @Override public void onDismiss(DialogInterface d) { jsDialog = null; settleJsResult(jsPendingAccept); }
                         })
                         .show();
-                } catch (Exception e) { result.confirm(); }
+                } catch (Exception e) { settleJsResult(true); }
                 return true;
             }
 
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
                 try {
-                    new AlertDialog.Builder(MainActivity.this)
+                    settleJsResult(jsPendingAccept && jsPendingResult != null ? true : false);
+                    jsPendingResult = result;
+                    jsPendingAccept = false;
+                    jsDialog = new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
                         .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface d, int which) { result.confirm(); }
+                            @Override public void onClick(DialogInterface d, int which) { settleJsResult(true); }
                         })
                         .setNegativeButton(android.R.string.cancel, new DialogInterface.OnClickListener() {
-                            @Override public void onClick(DialogInterface d, int which) { result.cancel(); }
+                            @Override public void onClick(DialogInterface d, int which) { settleJsResult(false); }
                         })
                         .setOnCancelListener(new DialogInterface.OnCancelListener() {
-                            @Override public void onCancel(DialogInterface d) { result.cancel(); }
+                            @Override public void onCancel(DialogInterface d) { settleJsResult(false); }
+                        })
+                        .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                            @Override public void onDismiss(DialogInterface d) { jsDialog = null; settleJsResult(jsPendingAccept); }
                         })
                         .show();
-                } catch (Exception e) { result.cancel(); }
+                } catch (Exception e) { settleJsResult(false); }
                 return true;
             }
 
@@ -292,6 +328,16 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.evaluateJavascript("window.__finTechResume && window.__finTechResume()", null);
+    }
+
+    @Override
+    protected void onDestroy() {
+        // 0.7.19: закрываем системный confirm/alert и завершаем его JsResult, чтобы JS не завис.
+        if (jsDialog != null) {
+            try { jsDialog.dismiss(); } catch (Exception ignored) { }
+            jsDialog = null;
+        }
+        super.onDestroy();
     }
 
     class Bridge {
@@ -482,13 +528,13 @@ public class MainActivity extends Activity {
 
         // 0.7.16: обновление приложения — скачать APK релиза, проверить SHA-256 и открыть установщик.
         @JavascriptInterface
-        public void downloadUpdate(final String url, final String sha256) {
-            if (updateBusy) { notifyUpdateJs(false, "error", "download"); return; }
+        public void downloadUpdate(final String url, final String sha256, final int expectedSize) {
+            if (updateBusy) { notifyUpdateJs(false, "error", "busy"); return; }
             updateBusy = true;
             new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    String code = downloadUpdateFile(url, sha256);
+                    String code = downloadUpdateFile(url, sha256, expectedSize);
                     updateBusy = false;
                     if (code != null) {
                         notifyUpdateJs(false, "error", code);
@@ -576,45 +622,87 @@ public class MainActivity extends Activity {
         return sb.append("'").toString();
     }
 
-    // ---- Обновление приложения (0.7.16) ----
+    // ---- Обновление приложения (0.7.16; 0.7.19 — проверка SHA при установке, редиректы, лимиты, busy) ----
 
-    /** Скачивает APK обновления и сверяет SHA-256; null — успех, иначе код ошибки. */
-    private String downloadUpdateFile(String url, String sha256) {
+    private void settleJsResult(boolean ok) {
+        JsResult r = jsPendingResult;
+        jsPendingResult = null;
+        if (r == null) return;
+        try { if (ok) r.confirm(); else r.cancel(); } catch (Exception ignored) { }
+    }
+
+    private static boolean isAllowedUpdateHost(URL u) {
+        if (u == null || !"https".equalsIgnoreCase(u.getProtocol())) return false;
+        String h = u.getHost();
+        if (h == null) return false;
+        h = h.toLowerCase();
+        return h.equals("github.com") || h.endsWith(".githubusercontent.com");
+    }
+
+    /** Скачивает APK обновления (0.7.19: ручные редиректы с проверкой хоста, лимит размера, дедлайн 120 с)
+     *  и сверяет SHA-256; null — успех, иначе код ошибки. */
+    private String downloadUpdateFile(String url, String sha256, int expectedSize) {
         String expected = sha256 == null ? "" : sha256.trim().toUpperCase();
         if (expected.length() != 64) return "no-sha";
         if (url == null || !url.startsWith("https://github.com/pigibabay-tech/FinTech/releases/download/")) return "download";
+        long maxBytes = expectedSize > 0 ? (long) expectedSize : 200L * 1024 * 1024;
+        if (maxBytes > 400L * 1024 * 1024) maxBytes = 400L * 1024 * 1024;
+        long deadline = System.currentTimeMillis() + 120000L;
         File tmp = new File(getFilesDir(), "update.apk.tmp");
         File dst = new File(getFilesDir(), "update.apk");
+        // старый файл и его SHA больше не действительны для новой загрузки
+        try { if (dst.exists()) dst.delete(); } catch (Exception ignored) { }
+        getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE).edit().remove(UPDATE_SHA_KEY).apply();
         HttpURLConnection conn = null;
         InputStream in = null;
         FileOutputStream out = null;
         try {
-            URL u = new URL(url);
-            conn = (HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(60000);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "FinTech/Android");
-            int code = conn.getResponseCode();
-            if (code != 200) return "network";
+            URL cur = new URL(url);
+            int hops = 0;
+            while (true) {
+                conn = (HttpURLConnection) cur.openConnection();
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(30000);
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestProperty("User-Agent", "FinTech/Android");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || ++hops > 5) return "download";
+                    URL next = new URL(cur, loc);
+                    if (!isAllowedUpdateHost(next)) return "download";
+                    cur = next;
+                    continue;
+                }
+                if (code != 200) { conn.disconnect(); conn = null; return "network"; }
+                break;
+            }
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             in = conn.getInputStream();
             out = new FileOutputStream(tmp);
             byte[] buf = new byte[16384];
+            long total = 0;
             int n;
             while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > maxBytes || System.currentTimeMillis() > deadline) { return "download"; }
                 out.write(buf, 0, n);
                 md.update(buf, 0, n);
             }
+            if (expectedSize > 0 && total != expectedSize) return "download";
             out.flush();
             out.close();
             out = null;
             in.close();
             in = null;
+            if (conn != null) { conn.disconnect(); conn = null; }
             byte[] digest = md.digest();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < digest.length; i++) sb.append(String.format("%02X", digest[i] & 0xFF));
-            if (!expected.equals(sb.toString())) {
+            String actual = sb.toString();
+            if (!expected.equals(actual)) {
                 tmp.delete();
                 return "sha256";
             }
@@ -626,9 +714,17 @@ public class MainActivity extends Activity {
                 tmp.delete();
                 return "download";
             }
+            // 0.7.19: запоминаем SHA проверенного APK — установщик сверит файл ещё раз.
+            getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE).edit().putString(UPDATE_SHA_KEY, actual).apply();
             return null;
-        } catch (Exception e) {
+        } catch (UnknownHostException e) {
             return "network";
+        } catch (ConnectException e) {
+            return "network";
+        } catch (SocketTimeoutException e) {
+            return "network";
+        } catch (Exception e) {
+            return "download";
         } finally {
             try { if (out != null) out.close(); } catch (Exception ignored) { }
             try { if (in != null) in.close(); } catch (Exception ignored) { }
@@ -637,11 +733,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static String sha256File(File f) {
+        InputStream in = null;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            in = new FileInputStream(f);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < digest.length; i++) sb.append(String.format("%02X", digest[i] & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        } finally {
+            try { if (in != null) in.close(); } catch (Exception ignored) { }
+        }
+    }
+
     /** Открывает установщик Android для скачанного APK; без разрешения — настройки «неизвестные источники». */
     private void tryInstallUpdate() {
         final File apk = new File(getFilesDir(), "update.apk");
-        if (!apk.exists()) {
+        // 0.7.19: ставим только APK, SHA-256 которого совпадает с сохранённым после проверенной загрузки.
+        String expected = getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE).getString(UPDATE_SHA_KEY, "");
+        if (!apk.exists() || expected == null || expected.length() != 64) {
             notifyUpdateJs(false, "error", "download");
+            return;
+        }
+        if (!expected.equals(sha256File(apk))) {
+            try { apk.delete(); } catch (Exception ignored) { }
+            getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE).edit().remove(UPDATE_SHA_KEY).apply();
+            notifyUpdateJs(false, "error", "sha256");
             return;
         }
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {

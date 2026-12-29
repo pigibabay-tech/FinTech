@@ -1345,7 +1345,9 @@
     if (code === 'format' || code === 'json') return 'Не удалось разобрать ответ GitHub.';
     if (code === 'sha256') return 'Контрольная сумма скачанного файла не совпала — обновление отменено.';
     if (code === 'no-write') return 'Нет прав на запись в папку программы — скачайте новую версию на странице релиза.';
-    if (code === 'download') return 'Не удалось скачать обновление — проверьте интернет и попробуйте ещё раз.';
+    if (code === 'busy') return 'Обновление уже скачивается — дождитесь окончания.';
+    if (code === 'timeout') return 'Превышено время ожидания загрузки — проверьте интернет и попробуйте ещё раз.';
+    if (code === 'download') return 'Не удалось скачать или сохранить обновление — проверьте интернет и попробуйте ещё раз.';
     if (code === 'no-sha') return 'В релизе не указана контрольная сумма — скачайте новую версию вручную со страницы релиза.';
     if (code === 'no-asset') return 'В релизе нет файла для вашей платформы — скачайте вручную со страницы релиза.';
     return 'Не удалось выполнить действие — попробуйте ещё раз.';
@@ -1415,10 +1417,16 @@
   }
 
   function openUpdateDialog() {
-    updateUi = { checking: true, busy: false, info: null, error: '', status: '', progress: '', needInstall: false };
+    // 0.7.19: если загрузка уже идёт, повторное открытие не сбрасывает её состояние.
+    const prev = updateUi;
+    const keep = !!prev.busy;
+    updateUi = {
+      checking: !keep, busy: keep, info: keep ? prev.info : null, error: '',
+      status: keep ? prev.status : '', progress: keep ? prev.progress : '', needInstall: keep ? prev.needInstall : false
+    };
     renderUpdateDialog();
     openDialog($('updateDialog'), $('updateCloseBtn'));
-    checkForUpdates();
+    if (!keep) checkForUpdates();
   }
 
   async function checkForUpdates() {
@@ -1471,7 +1479,7 @@
     renderUpdateDialog();
     if (plat === 'win') {
       // Windows: нативная часть скачивает архив, сверяет SHA-256, готовит замену и перезапуск.
-      const res = await desktopCall('updateDownload', { url: asset.url, sha256: asset.sha256, name: asset.name }, 180000);
+      const res = await desktopCall('updateDownload', { url: asset.url, sha256: asset.sha256, name: asset.name, size: asset.size || 0 }, 180000);
       updateUi.busy = false;
       if (res && res.ok) {
         updateUi.needInstall = true;
@@ -1485,7 +1493,7 @@
     }
     if (plat === 'apk' && window.FinTechAndroid && typeof window.FinTechAndroid.downloadUpdate === 'function') {
       // Android: Java-часть скачивает APK, сверяет SHA-256 и открывает установщик.
-      try { window.FinTechAndroid.downloadUpdate(asset.url, asset.sha256); }
+      try { window.FinTechAndroid.downloadUpdate(asset.url, asset.sha256, asset.size || 0); }
       catch (e) { updateUi.busy = false; updateUi.progress = ''; updateUi.error = updateErrorText('download'); renderUpdateDialog(); }
       return;
     }
@@ -1507,6 +1515,8 @@
   }
 
   function onAndroidUpdateResult(ok, kind, message) {
+    // 0.7.19: «занято» от Android-моста не сбрасывает состояние идущей загрузки.
+    if (!ok && kind === 'error' && message === 'busy') return;
     updateUi.busy = false;
     if (ok && kind === 'installing') {
       updateUi.needInstall = false;
@@ -4309,7 +4319,11 @@
     if (!list.length) { $('debtBarText').textContent = ''; return; }
     const r = list[0];
     let text;
-    if (r.kind === 'overdue') text = 'Срок истёк: ' + r.title + ' — ' + fmt(r.amount);
+    if (r.kind === 'payment' && r.days < 0) {
+      // 0.7.19: пропущенный платёж по графику — просрочен.
+      text = 'Платёж просрочен: ' + r.title + ' — ' + fmt(r.amount) +
+        ' (' + (-r.days) + ' ' + plural(-r.days, ['день', 'дня', 'дней']) + ')';
+    } else if (r.kind === 'overdue') text = 'Срок истёк: ' + r.title + ' — ' + fmt(r.amount);
     else if (r.kind === 'due') {
       text = (r.days === 0 ? 'Сегодня срок: ' : 'Срок через ' + r.days + ' ' + plural(r.days, ['день', 'дня', 'дней']) + ': ') +
         r.title + ' — ' + fmt(r.amount);
@@ -4387,6 +4401,7 @@
         if (d.nextPayment) {
           text += ' · платёж ' + formatRuDate(d.nextPayment.date) + ' (' + fmt(d.schedule && d.schedule.length ? d.schedule[0].amount : Math.min(d.monthlyPayment, d.left)) + ')';
           if (d.nextPayment.days === 0) text += ' — сегодня';
+          else if (d.nextPayment.days < 0) text += ' — просрочен';
           else if (d.nextPayment.days <= 7) text += ' — через ' + d.nextPayment.days + ' ' + plural(d.nextPayment.days, ['день', 'дня', 'дней']);
         }
         if (d.payoffDate && d.schedule && d.schedule.length > 1) text += ' · закроется ' + formatRuDate(d.payoffDate);
@@ -4445,11 +4460,11 @@
       item.appendChild(bar);
       item.appendChild(foot);
 
-      // 0.7.18: раскрытый график платежей (даты, суммы, «Оплатить» с подставленной датой и суммой).
-      if (!d.done && d.schedule && d.schedule.length) {
+      // 0.7.18–0.7.19: раскрытый график платежей (даты, суммы, «Оплатить» с подставленной датой и суммой).
+      // Строки строятся только у раскрытых долгов (0.7.19) — иначе до 600 строк на карточку.
+      if (!d.done && d.schedule && d.schedule.length && state.debtSchedules[d.id]) {
         const sched = document.createElement('div');
         sched.className = 'debt-schedule';
-        sched.hidden = !state.debtSchedules[d.id];
         d.schedule.forEach(function (p) {
           const row = document.createElement('div');
           row.className = 'debt-sched-row';
@@ -4676,13 +4691,10 @@
     // Поле «Сумма платежа, ₽» — в рублях, поэтому и остаток показываем в рублях (0.7.15),
     // как и «Сейчас в приложении» в сверке.
     $('debtPayLeft').textContent = 'Осталось: ' + M.formatKopecks(st.left) + ' из ' + M.formatKopecks(st.principal);
-    // 0.7.18: из графика платежей — дата и сумма выбранного платежа (не больше остатка, не раньше даты долга).
-    const presetAmount = (preset && Number.isSafeInteger(preset.amountKopecks) && preset.amountKopecks > 0)
-      ? Math.min(preset.amountKopecks, st.left) : st.left;
-    const presetDate = (preset && typeof preset.date === 'string' && M.isValidDateStr && M.isValidDateStr(preset.date) && preset.date >= d.date)
-      ? preset.date : M.todayStr();
-    $('debtPayAmountInput').value = formatAmountForInput(presetAmount);
-    $('debtPayDateInput').value = presetDate;
+    // 0.7.18–0.7.19: из графика платежей — дата и сумма выбранного платежа (расчёт в модели: не больше остатка, не раньше даты долга).
+    const pr = M.debtPaymentPreset(st, d, preset, M.todayStr());
+    $('debtPayAmountInput').value = formatAmountForInput(pr.amountKopecks);
+    $('debtPayDateInput').value = pr.date;
     state.debtPayAccount = fillAccountSelect($('debtPayAccountSelect'), state.debtPayAccount || lastUsedAccountId(), { rubOnly: true });
     $('debtPayCommentInput').value = '';
     $('debtPayNote').textContent = d.direction === 'owe'
@@ -4716,7 +4728,8 @@
     closeDialog($('debtPayDialog'));
     renderAll();
     updateDataDialog();
-    const closed = res.debt.paid >= res.debt.principal;
+    // 0.7.19: закрытие — с учётом прощённой части (paid + forgiven >= principal).
+    const closed = (res.debt.paid + (res.debt.forgiven || 0)) >= res.debt.principal;
     toast((res.tx.type === 'income' ? 'Возврат внесён: доход +' : 'Платёж внесён: расход −') + fmt(res.tx.amount) + (closed ? ' · долг закрыт' : ''));
   }
 
@@ -6762,12 +6775,9 @@
       if (btn.dataset.action === 'edit') openDebtDialog(btn.dataset.id);
       else if (btn.dataset.action === 'delete') deleteDebt(btn.dataset.id);
       else if (btn.dataset.action === 'schedule') {
-        const open = !state.debtSchedules[btn.dataset.id];
-        state.debtSchedules[btn.dataset.id] = open;
-        const itemEl = btn.closest ? btn.closest('.debt-item') : null;
-        const block = itemEl ? itemEl.querySelector('.debt-schedule') : null;
-        if (block) block.hidden = !open;
-        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        // 0.7.19: строки графика строятся только у раскрытых долгов — перерисовываем список.
+        state.debtSchedules[btn.dataset.id] = !state.debtSchedules[btn.dataset.id];
+        renderDebts();
       } else if (btn.dataset.action === 'pay') {
         // 0.7.18: из строки графика приходят сумма и дата платежа.
         const preset = btn.dataset.amount ? { amountKopecks: Number(btn.dataset.amount), date: btn.dataset.date || '' } : null;

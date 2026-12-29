@@ -194,7 +194,9 @@ namespace FinTechDesktop
                     requestId = msg.ContainsKey("requestId") ? Convert.ToString(msg["requestId"]) : "";
                     string updUrl = msg.ContainsKey("url") ? Convert.ToString(msg["url"]) : "";
                     string updSha = msg.ContainsKey("sha256") ? Convert.ToString(msg["sha256"]) : "";
-                    HandleUpdateDownload(requestId, updUrl, updSha);
+                    long updSize = 0;
+                    if (msg.ContainsKey("size")) { try { updSize = Convert.ToInt64(msg["size"]); } catch (Exception) { updSize = 0; } }
+                    HandleUpdateDownload(requestId, updUrl, updSha, updSize);
                     return;
                 }
                 if (msgType != "saveFile") return;
@@ -418,39 +420,57 @@ namespace FinTechDesktop
             });
         }
 
-        // ---- Обновление приложения (0.7.16, Windows) ----
+        // ---- Обновление приложения (0.7.16, Windows; 0.7.19 — занятость, лимиты, безопасный скрипт) ----
         // Скачивает FinTech-<версия>-win64.zip с релиза GitHub, сверяет SHA-256, распаковывает
         // во временную папку и запускает PowerShell-скрипт: после закрытия приложения он
         // копирует новые файлы в папку программы и запускает FinTech.exe заново.
-        void HandleUpdateDownload(string requestId, string url, string sha256)
+        static volatile bool UpdateBusy = false;
+
+        void PostUpdateResult(string requestId, bool ok, string error)
         {
+            try
+            {
+                Dictionary<string, object> reply = new Dictionary<string, object>();
+                reply["type"] = "updateResult";
+                reply["requestId"] = requestId;
+                reply["ok"] = ok;
+                reply["error"] = error;
+                web.CoreWebView2.PostWebMessageAsJson(ser.Serialize(reply));
+            }
+            catch (Exception) { }
+        }
+
+        void HandleUpdateDownload(string requestId, string url, string sha256, long expectedSize)
+        {
+            // 0.7.19: одна загрузка за раз; повторный запрос получает 'busy', а не вторую гонку в temp.
+            if (UpdateBusy)
+            {
+                PostUpdateResult(requestId, false, "busy");
+                return;
+            }
+            UpdateBusy = true;
             Task.Run(delegate
             {
                 bool ok = false;
                 string error = "";
-                try { UpdateDownloadWork(url, sha256, out error, out ok); }
+                try { UpdateDownloadWork(url, sha256, expectedSize, out error, out ok); }
                 catch (Exception) { error = "download"; ok = false; }
                 try
                 {
                     BeginInvoke((Action)delegate
                     {
-                        try
-                        {
-                            Dictionary<string, object> reply = new Dictionary<string, object>();
-                            reply["type"] = "updateResult";
-                            reply["requestId"] = requestId;
-                            reply["ok"] = ok;
-                            reply["error"] = error;
-                            web.CoreWebView2.PostWebMessageAsJson(ser.Serialize(reply));
-                        }
-                        catch (Exception) { }
+                        PostUpdateResult(requestId, ok, error);
                         if (ok)
                         {
                             try { Close(); } catch (Exception) { }
                         }
+                        else
+                        {
+                            UpdateBusy = false;
+                        }
                     });
                 }
-                catch (Exception) { }
+                catch (Exception) { UpdateBusy = false; }
             });
         }
 
@@ -459,7 +479,7 @@ namespace FinTechDesktop
             try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { }
         }
 
-        static void UpdateDownloadWork(string url, string sha256, out string error, out bool ok)
+        static void UpdateDownloadWork(string url, string sha256, long expectedSize, out string error, out bool ok)
         {
             ok = false;
             error = "";
@@ -471,18 +491,22 @@ namespace FinTechDesktop
                 !string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
                 !uri.AbsolutePath.StartsWith("/pigibabay-tech/FinTech/releases/download/", StringComparison.OrdinalIgnoreCase))
             { error = "download"; return; }
-            string tmp = Path.Combine(Path.GetTempPath(), "fintech-update");
+            // 0.7.19: свой каталог на каждую попытку (не мешает другим) + лимит размера и общий дедлайн.
+            string tmp = Path.Combine(Path.GetTempPath(), "fintech-update-" + Guid.NewGuid().ToString("N"));
             string zipPath = Path.Combine(tmp, "update.zip");
             string newDir = Path.Combine(tmp, "new");
-            CleanupQuiet(tmp);
-            Directory.CreateDirectory(tmp);
-            // 1. Скачиваем архив
+            long maxBytes = expectedSize > 0 ? expectedSize : 200L * 1024 * 1024;
+            if (maxBytes > 400L * 1024 * 1024) maxBytes = 400L * 1024 * 1024;
+            try { Directory.CreateDirectory(tmp); }
+            catch (Exception) { error = "download"; return; }
+            // 1. Скачиваем архив (лимит байт, общий дедлайн 120 с, конечный хост после редиректов — GitHub)
+            DateTime deadline = DateTime.UtcNow.AddSeconds(120);
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(uri);
                 req.Method = "GET";
-                req.Timeout = 60000;
-                req.ReadWriteTimeout = 60000;
+                req.Timeout = 30000;
+                req.ReadWriteTimeout = 30000;
                 req.UserAgent = "FinTech/" + VersionInfo.AppVersion;
                 req.AllowAutoRedirect = true;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
@@ -490,9 +514,25 @@ namespace FinTechDesktop
                 using (FileStream fs = File.Create(zipPath))
                 {
                     if (resp.StatusCode != HttpStatusCode.OK) { error = "download"; CleanupQuiet(tmp); return; }
-                    rs.CopyTo(fs);
+                    Uri finalUri = resp.ResponseUri;
+                    string fhost = finalUri != null ? finalUri.Host : "";
+                    bool finalOk = finalUri != null && string.Equals(finalUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+                        (string.Equals(fhost, "github.com", StringComparison.OrdinalIgnoreCase) ||
+                         fhost.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
+                    if (!finalOk) { error = "download"; CleanupQuiet(tmp); return; }
+                    byte[] buf = new byte[65536];
+                    long total = 0;
+                    int n;
+                    while ((n = rs.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += n;
+                        if (total > maxBytes || DateTime.UtcNow > deadline) { error = "download"; CleanupQuiet(tmp); return; }
+                        fs.Write(buf, 0, n);
+                    }
+                    if (expectedSize > 0 && total != expectedSize) { error = "download"; CleanupQuiet(tmp); return; }
                 }
             }
+            catch (WebException) { error = "network"; CleanupQuiet(tmp); return; }
             catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
             // 2. SHA-256 (обязательно)
             string actual;
@@ -523,18 +563,38 @@ namespace FinTechDesktop
                 File.Delete(probe);
             }
             catch (Exception) { error = "no-write"; CleanupQuiet(tmp); return; }
-            // 5. Скрипт применения: ждёт закрытия приложения, копирует новые файлы и запускает его
+            // 5. Скрипт применения: ждёт завершения именно нашего PID (0.7.19), проверяет доступность
+            // всех целевых файлов на запись до копирования (без частичной замены), при неудаче
+            // перезапускает прежнюю версию и не оставляет приложение работать из temp с удалением temp.
             string ps1 = Path.Combine(tmp, "apply-update.ps1");
+            string pid = Process.GetCurrentProcess().Id.ToString();
             string script =
-                "Start-Sleep -Milliseconds 800\r\n" +
-                // ждём закрытия приложения (до 15 с), чтобы файлы не были заняты
-                "for ($i = 0; $i -lt 30; $i++) {\r\n" +
-                "  if (-not (Get-Process -Name 'FinTech' -ErrorAction SilentlyContinue)) { break }\r\n" +
+                "Start-Sleep -Milliseconds 600\r\n" +
+                "$procId = " + pid + "\r\n" +
+                "for ($i = 0; $i -lt 40; $i++) {\r\n" +
+                "  if (-not (Get-Process -Id $procId -ErrorAction SilentlyContinue)) { break }\r\n" +
                 "  Start-Sleep -Milliseconds 500\r\n" +
                 "}\r\n" +
                 "$src = '" + newDir.Replace("'", "''") + "'\r\n" +
                 "$dst = '" + installDir.Replace("'", "''") + "'\r\n" +
                 "$root = Split-Path -Parent $src\r\n" +
+                "if (Get-Process -Id $procId -ErrorAction SilentlyContinue) {\r\n" +
+                "  try { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop } catch { }\r\n" +
+                "  Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
+                "  exit 1\r\n" +
+                "}\r\n" +
+                "$locked = $false\r\n" +
+                "foreach ($f in (Get-ChildItem -Path $src -File)) {\r\n" +
+                "  $t = Join-Path $dst $f.Name\r\n" +
+                "  if (Test-Path -LiteralPath $t) {\r\n" +
+                "    try { $fs = [IO.File]::Open($t, 'Open', 'Write', 'None'); $fs.Close() } catch { $locked = $true }\r\n" +
+                "  }\r\n" +
+                "}\r\n" +
+                "if ($locked) {\r\n" +
+                "  try { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop } catch { }\r\n" +
+                "  Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
+                "  exit 2\r\n" +
+                "}\r\n" +
                 "$done = $false\r\n" +
                 "for ($t = 0; $t -lt 3 -and -not $done; $t++) {\r\n" +
                 "  try {\r\n" +
@@ -542,10 +602,15 @@ namespace FinTechDesktop
                 "    $done = $true\r\n" +
                 "  } catch { Start-Sleep -Milliseconds 700 }\r\n" +
                 "}\r\n" +
-                "if ($done) { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') }\r\n" +
-                "else { Start-Process -FilePath (Join-Path $src 'FinTech.exe') }\r\n" +
-                "Start-Sleep -Seconds 2\r\n" +
-                "Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n";
+                "if ($done) {\r\n" +
+                "  try {\r\n" +
+                "    Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop\r\n" +
+                "    Start-Sleep -Seconds 2\r\n" +
+                "    Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
+                "    exit 0\r\n" +
+                "  } catch { }\r\n" +
+                "}\r\n" +
+                "try { Start-Process -FilePath (Join-Path $src 'FinTech.exe') -ErrorAction Stop } catch { }\r\n";
             try { File.WriteAllText(ps1, script, new UTF8Encoding(true)); }
             catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
             try
