@@ -61,11 +61,17 @@
 
   let backup = { handle: null, status: 'off', error: '', lastAt: 0 };
   let backupTimer = null;
-  const FSA_SUPPORTED = typeof window.showSaveFilePicker === 'function';
 
   // Мосты настольных обёрток: Windows-exe (WebView2) и Android (WebView + FinTechAndroid).
   const DESKTOP_BRIDGE = !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
   const ANDROID_BRIDGE = !!(window.FinTechAndroid && typeof window.FinTechAndroid.saveFile === 'function');
+
+  // Авто-бэкап в файл (File System Access API) — только на ПК (Chrome/Edge, WebView2).
+  // В Android-приложении и мобильных браузерах метод showSaveFilePicker бывает
+  // объявлен, но диалог не открывается (и ничего не происходит), поэтому там
+  // кнопка скрыта: на телефоне бэкап — кнопкой «Скачать бэкап».
+  const FSA_SUPPORTED = !ANDROID_BRIDGE && !/Android/i.test(navigator.userAgent || '')
+    && typeof window.showSaveFilePicker === 'function';
   let desktopSaveSeq = 0;
   const desktopPending = Object.create(null);
   let androidSaveResolve = null;

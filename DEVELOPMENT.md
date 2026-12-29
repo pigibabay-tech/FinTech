@@ -533,7 +533,10 @@ exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
 ### Авто-бэкап в файл (на ПК)
 
 Используется File System Access API (`window.showSaveFilePicker`); если API нет
-(телефоны, Firefox, Safari), кнопка скрыта. Выбранный `FileSystemFileHandle`
+(Firefox, Safari) или это телефон/Android (`ANDROID_BRIDGE` или Android в
+`navigator.userAgent`), кнопка скрыта. В Android-WebView `showSaveFilePicker`
+бывает объявлен, но диалог не открывается — поэтому в 0.7.7 кнопка на Android
+скрыта, там бэкап — «Скачать бэкап». Выбранный `FileSystemFileHandle`
 хранится в IndexedDB (`fintech-meta`, store `kv`, ключ `backupHandle`). При
 каждом `persist()` — отложенная запись (200 мс) `exportData` в файл
 (`createWritable` → `write` → `close`). При запуске проверяется
@@ -1177,7 +1180,25 @@ exportedAt: ISO, transactions, recurring}` плюс `budgets`, `goals`,
 - Версия 0.7.6: `CACHE_NAME = 'fintech-v0.7.6'`, `manifest.version = 0.7.6`,
   подписи в UI/README; exe/APK пересобраны (`versionCode 706`).
 
-## Бэклог после 0.7.6 (не блокирует релиз)
+## Версия 0.7.7 (patch; авто-бэкап в файл — только на ПК)
+
+- **Причина:** на Android-приложении в меню «Данные» показывалась кнопка
+  «Включить авто-бэкап в файл»: в Android-WebView `window.showSaveFilePicker`
+  объявлен, поэтому `FSA_SUPPORTED` был истинным, но диалог не открывался —
+  нажатие ничего не делало.
+- **`app.js`:** `FSA_SUPPORTED = !ANDROID_BRIDGE && !/Android/i.test(navigator.userAgent || '') && typeof window.showSaveFilePicker === 'function'`
+  (объявлен после `ANDROID_BRIDGE`). На Android-приложении и в мобильных
+  браузерах кнопки «Включить авто-бэкап в файл» и «Выключить авто-бэкап»
+  скрыты (`renderAutoBackupRow`); на ПК (Chrome/Edge, WebView2) — как раньше.
+- **`README.md`:** уточнено, что на телефоне (в приложении Android и мобильных
+  браузерах) кнопка не показывается, бэкап — «Скачать бэкап».
+- **Тесты:** 200/200 (0.7.7: `FSA_SUPPORTED` — `!ANDROID_BRIDGE`, проверка
+  Android в `navigator.userAgent`, порядок объявлений; smoke 0.7.7 — тексты и
+  версии).
+- Версия 0.7.7: `CACHE_NAME = 'fintech-v0.7.7'`, `manifest.version = 0.7.7`,
+  подписи в UI/README; exe/APK пересобраны (`versionCode 707`).
+
+## Бэклог после 0.7.7 (не блокирует релиз)
 
 - Автополучение операций: импорт Excel `.xlsx` и PDF-выписок; авто-добавление
   без подтверждения (сейчас только через экран проверки); распознавание
