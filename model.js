@@ -30,6 +30,13 @@
   const MAX_CATEGORIES = 40; // категорий одного типа (доходы/расходы)
   const MAX_COMMENT_LEN = 200;
   const MAX_GOAL_TITLE_LEN = 60;
+  const MAX_DEBTS = 50; // долгов и кредитов на профиль (0.7.12)
+  const MAX_DEBT_TITLE_LEN = 60;
+  const MAX_RATE_BP = 100000; // ставка по долгу: до 1000% годовых в сотых процента (0.7.12)
+  const DEBT_DIRECTIONS = [
+    { key: 'owe', label: 'Я должен' },
+    { key: 'lend', label: 'Мне должны' }
+  ];
 
   // Счета и переводы (0.5.0)
   const DEFAULT_ACCOUNT_ID = 'default';
@@ -630,16 +637,20 @@
       if (styles) out.categoryStyles = styles;
       const tpls = normalizeTemplateList(more.templates, acc);
       if (tpls.length) out.templates = tpls;
+      // 0.7.12: долги и кредиты.
+      const debts = normalizeDebtList(more.debts);
+      if (debts.length) out.debts = debts;
     }
     return out;
   }
 
-  /** Необязательные разделы 0.7.0 из нормализованных данных (для мутаторов). */
+  /** Необязательные разделы 0.7.0/0.7.12 из нормализованных данных (для мутаторов). */
   function extrasOf(base) {
     return {
       subcategories: base ? base.subcategories : null,
       categoryStyles: base ? base.categoryStyles : null,
-      templates: base ? base.templates : null
+      templates: base ? base.templates : null,
+      debts: base ? base.debts : null
     };
   }
 
@@ -653,6 +664,7 @@
       if (patch.subcategories !== undefined) more.subcategories = patch.subcategories;
       if (patch.categoryStyles !== undefined) more.categoryStyles = patch.categoryStyles;
       if (patch.templates !== undefined) more.templates = patch.templates;
+      if (patch.debts !== undefined) more.debts = patch.debts;
     }
     return composeData(base.transactions, base.recurring, base.budgets, base.goals,
       base.categories, base.accounts, base.plans, base.settings, more);
@@ -1177,6 +1189,9 @@
     if (!id) id = 'rec-' + idx;
     const acc = (typeof raw.accountId === 'string') ? raw.accountId.trim() : '';
     const accId = (acc && acc !== DEFAULT_ACCOUNT_ID && accountExists(accounts, acc)) ? acc : '';
+    // 0.7.12: явно указанный, но несуществующий счёт-источник — битый шаблон:
+    // не подменяем его молча на «Основной» (для перевода это увело бы деньги с другого счёта).
+    if (acc && acc !== DEFAULT_ACCOUNT_ID && !accId) return null;
     if (type === 'transfer') {
       // 0.7.11: регулярный перевод — нужен существующий счёт-получатель, отличный от источника.
       const to = (typeof raw.toAccountId === 'string') ? raw.toAccountId.trim() : '';
@@ -1277,6 +1292,68 @@
       if (!g || seen[g.id]) continue;
       seen[g.id] = true;
       out.push(g);
+    }
+    return out;
+  }
+
+  /**
+   * Нормализует долг (0.7.12): { id, title, direction, principal, paid, date,
+   * dueDate?, rateBp?, monthlyPayment?, paymentDay?, note?, createdAt }.
+   * Битые записи отбрасываются (в т.ч. если выплачено больше суммы долга).
+   */
+  function normalizeDebt(raw, idx) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    let title = typeof raw.title === 'string' ? raw.title.trim().replace(/\s+/g, ' ') : '';
+    if (!title) return null;
+    title = title.slice(0, MAX_DEBT_TITLE_LEN);
+    const direction = raw.direction === 'owe' || raw.direction === 'lend' ? raw.direction : '';
+    if (!direction) return null;
+    if (!Number.isSafeInteger(raw.principal) || raw.principal <= 0 || raw.principal > MAX_AMOUNT_KOPECKS) return null;
+    const paid = (raw.paid === undefined || raw.paid === null) ? 0 : raw.paid;
+    if (!Number.isSafeInteger(paid) || paid < 0 || paid > raw.principal) return null;
+    if (typeof raw.date !== 'string' || !isValidDateStr(raw.date)) return null;
+    const date = raw.date;
+    let dueDate = typeof raw.dueDate === 'string' ? raw.dueDate.trim() : '';
+    if (dueDate && (!isValidDateStr(dueDate) || dueDate < date)) return null;
+    let rateBp = 0;
+    if (raw.rateBp !== undefined && raw.rateBp !== null) {
+      if (!Number.isSafeInteger(raw.rateBp) || raw.rateBp < 0 || raw.rateBp > MAX_RATE_BP) return null;
+      rateBp = raw.rateBp;
+    }
+    let monthlyPayment = 0;
+    if (raw.monthlyPayment !== undefined && raw.monthlyPayment !== null) {
+      if (!Number.isSafeInteger(raw.monthlyPayment) || raw.monthlyPayment < 0 || raw.monthlyPayment > MAX_AMOUNT_KOPECKS) return null;
+      monthlyPayment = raw.monthlyPayment;
+    }
+    let paymentDay = 0;
+    if (raw.paymentDay !== undefined && raw.paymentDay !== null) {
+      const pd = Number(raw.paymentDay);
+      if (!Number.isInteger(pd) || pd < 0 || pd > 31) return null;
+      paymentDay = pd;
+    }
+    // Ежемесячный платёж и день платежа задаются только вместе.
+    if ((monthlyPayment > 0) !== (paymentDay > 0)) return null;
+    const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, MAX_COMMENT_LEN) : '';
+    const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+    let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
+    if (!id) id = 'debt-' + idx;
+    const out = { id, title, direction, principal: raw.principal, paid, date, createdAt };
+    if (dueDate) out.dueDate = dueDate;
+    if (rateBp) out.rateBp = rateBp;
+    if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
+    if (note) out.note = note;
+    return out;
+  }
+
+  function normalizeDebtList(list) {
+    const out = [];
+    const seen = Object.create(null);
+    if (!Array.isArray(list)) return out;
+    for (let i = 0; i < list.length && out.length < MAX_DEBTS; i++) {
+      const d = normalizeDebt(list[i], i);
+      if (!d || seen[d.id]) continue;
+      seen[d.id] = true;
+      out.push(d);
     }
     return out;
   }
@@ -1524,7 +1601,7 @@
       });
       if (!Object.keys(subs[type]).length) delete subs[type];
     }
-    const more = { subcategories: subs, categoryStyles: base.categoryStyles, templates: base.templates };
+    const more = { subcategories: subs, categoryStyles: base.categoryStyles, templates: base.templates, debts: base.debts };
     const dataNext = type === 'expense'
       ? withCategories(base, next, listCategories(base, 'income').map(function (c) { return c.key; }), more)
       : withCategories(base, listCategories(base, 'expense').map(function (c) { return c.key; }), next, more);
@@ -1537,7 +1614,7 @@
     return {
       ok: true,
       data: composeData(base.transactions, base.recurring, base.budgets, base.goals, null,
-        base.accounts, base.plans, base.settings, { subcategories: null, categoryStyles: base.categoryStyles, templates: base.templates })
+        base.accounts, base.plans, base.settings, { subcategories: null, categoryStyles: base.categoryStyles, templates: base.templates, debts: base.debts })
     };
   }
 
@@ -1735,6 +1812,8 @@
     const tags = normalizeStoredTags(raw.tags);
     let accountId = typeof raw.accountId === 'string' ? raw.accountId.trim() : '';
     if (accountId === DEFAULT_ACCOUNT_ID || (accountId && !validAccountId(accountId))) accountId = '';
+    // 0.7.12: несуществующий счёт из битого/старого бэкапа не оставляем висячим — сбрасываем на «Основной».
+    if (accountId && !accountExists(accounts, accountId)) accountId = '';
     // 0.7.4: шаблоны — только для рублёвых счетов.
     if (accountCurrencyFromList(accounts, accountId || DEFAULT_ACCOUNT_ID) !== BASE_CURRENCY) return null;
     let id = typeof raw.id === 'string' ? raw.id.trim() : '';
@@ -2052,11 +2131,13 @@
         }
       }
       // 0.7.11: группы счетов с итогами (в порядке появления счетов).
+      // 0.7.12: «Банки» и «банки» — одна группа; имя — первое встреченное написание.
       const gname = a.group || '';
-      let g = groupMap[gname];
+      const gkey = gname.toLowerCase();
+      let g = groupMap[gkey];
       if (!g) {
         g = { name: gname, total: 0, complete: true, missingRates: [], accountIds: [] };
-        groupMap[gname] = g;
+        groupMap[gkey] = g;
         groups.push(g);
       }
       g.accountIds.push(a.id);
@@ -2093,7 +2174,7 @@
       input = String(input);
     }
     if (typeof input !== 'string') return null;
-    let s = input.trim().replace(/[\u00A0\u202F]/g, ' ').replace(/[\u2212\u2013]/g, '-');
+    let s = input.trim().replace(/[\u00A0\u202F]/g, ' ').replace(/[\u2212\u2013\u2014\u2010\u2011]/g, '-');
     if (!s) return null;
     let sign = 1;
     if (s[0] === '-') { sign = -1; s = s.slice(1).trim(); }
@@ -2167,8 +2248,12 @@
       if (g.length > MAX_ACCOUNT_GROUP_LEN) return { ok: false, error: 'group' };
       group = g;
     }
-    const creditLimit = parseCreditLimit(input);
-    if (creditLimit === null) return { ok: false, error: 'creditLimit' };
+    // 0.7.12: лимит проверяем только у «Кредитной карты»; у других типов поле не используется.
+    let creditLimit = 0;
+    if (kind === 'credit') {
+      creditLimit = parseCreditLimit(input);
+      if (creditLimit === null) return { ok: false, error: 'creditLimit' };
+    }
     const now = opts.now !== undefined ? opts.now : Date.now();
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && validAccountId(String(opts.id).trim()))
@@ -2265,10 +2350,23 @@
     const ai = accounts.findIndex(function (a) { return a.id === acc.id; });
     if (ai === -1) accounts.push(acc);
     else accounts[ai] = acc;
+    // 0.7.12: при архивации счёта его регулярные платежи/переводы выключаются,
+    // чтобы операции не продолжали создаваться на архивном счёте.
+    let disabledRecurring = 0;
+    let recurringOut = base.recurring;
+    if (acc.archived && !prev.archived) {
+      const nextRec = base.recurring.map(function (r) {
+        const hit = (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
+        if (hit && r.active) { disabledRecurring += 1; return Object.assign({}, r, { active: false }); }
+        return r;
+      });
+      if (disabledRecurring) recurringOut = nextRec;
+    }
     return {
       ok: true,
-      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
-      account: acc
+      data: composeData(base.transactions, recurringOut, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
+      account: acc,
+      disabledRecurring: disabledRecurring
     };
   }
 
@@ -2278,11 +2376,12 @@
     const acc = list.find(function (a) { return a.id === id; });
     if (!acc) return { ok: false, error: 'not_found' };
     if (id === DEFAULT_ACCOUNT_ID) return { ok: false, error: 'default' };
+    // 0.7.12: счёт, на который ссылается шаблон, тоже «используется» (как в accountInUse).
     const used = base.transactions.some(function (t) {
       return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
     }) || base.recurring.some(function (r) {
       return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
-    });
+    }) || (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
     if (used) return { ok: false, error: 'in_use' };
     if (!acc.archived && !list.some(function (a) { return a.id !== id && !a.archived; })) {
       return { ok: false, error: 'last' };
@@ -2537,7 +2636,8 @@
     const more = det.legacy ? null : {
       subcategories: raw.subcategories,
       categoryStyles: raw.categoryStyles,
-      templates: raw.templates
+      templates: raw.templates,
+      debts: raw.debts
     };
     return composeData(n.transactions, recurring, budgets, goals, categories, accounts, plans, settings, more);
   }
@@ -2908,8 +3008,17 @@
     const transactions = base.transactions.slice();
     const recurring = [];
     const added = [];
+    // 0.7.12: архивный счёт = пауза для его регулярных платежей (не создаём и не двигаем nextDate).
+    const accList = listAccounts(base);
+    const accById = Object.create(null);
+    accList.forEach(function (a) { accById[a.id] = a; });
+    const accArchived = function (id) {
+      const a = accById[id || DEFAULT_ACCOUNT_ID];
+      return !!(a && a.archived);
+    };
     for (let r = 0; r < base.recurring.length; r++) {
       const tpl = base.recurring[r];
+      const pausedByArchive = accArchived(tpl.accountId) || (tpl.type === 'transfer' && accArchived(tpl.toAccountId));
       const updated = {
         id: tpl.id, type: tpl.type, amount: tpl.amount, category: tpl.category, comment: tpl.comment,
         day: tpl.day, active: tpl.active, startDate: tpl.startDate, nextDate: tpl.nextDate, createdAt: tpl.createdAt
@@ -2917,7 +3026,7 @@
       if (tpl.accountId) updated.accountId = tpl.accountId;
       if (tpl.type === 'transfer' && tpl.toAccountId) updated.toAccountId = tpl.toAccountId;
       if (tpl.tags && tpl.tags.length) updated.tags = tpl.tags.slice();
-      if (tpl.active) {
+      if (tpl.active && !pausedByArchive) {
         const lower = (tpl.nextDate && tpl.nextDate > tpl.startDate) ? tpl.nextDate : tpl.startDate;
         const start = parseDateStr(tpl.nextDate || tpl.startDate);
         if (start) {
@@ -2931,9 +3040,13 @@
               const id = 'rec-' + tpl.id + '-' + date;
               if (!existing[id]) {
                 existing[id] = true;
-                const tx = { id, type: tpl.type, amount: tpl.amount, category: tpl.category, date, comment: tpl.comment, createdAt: now };
+                const tx = { id, type: tpl.type, amount: tpl.amount, date, comment: tpl.comment, createdAt: now };
+                if (tpl.type === 'transfer') {
+                  if (tpl.toAccountId) tx.toAccountId = tpl.toAccountId;
+                } else {
+                  tx.category = tpl.category || '';
+                }
                 if (tpl.accountId) tx.accountId = tpl.accountId;
-                if (tpl.type === 'transfer' && tpl.toAccountId) tx.toAccountId = tpl.toAccountId;
                 if (tpl.type !== 'transfer' && tpl.tags && tpl.tags.length) tx.tags = tpl.tags.slice();
                 transactions.push(tx);
                 added.push(tx);
@@ -2971,9 +3084,17 @@
     days = Math.floor(days);
     const to = addDaysStr(from, days);
     const items = [];
+    // 0.7.12: прогноз согласован с applyRecurring — шаблоны с архивным счётом (источником или получателем) на паузе.
+    const accMap = Object.create(null);
+    listAccounts(base).forEach(function (a) { accMap[a.id] = a; });
+    const accArchived = function (id) {
+      const a = accMap[id || DEFAULT_ACCOUNT_ID];
+      return !!(a && a.archived);
+    };
     for (let r = 0; r < base.recurring.length; r++) {
       const tpl = base.recurring[r];
       if (!tpl.active) continue;
+      if (accArchived(tpl.accountId) || (tpl.type === 'transfer' && accArchived(tpl.toAccountId))) continue;
       const lower = (tpl.nextDate && tpl.nextDate > tpl.startDate) ? tpl.nextDate : tpl.startDate;
       const d = parseDateStr(from);
       let y = d.getFullYear();
@@ -2982,11 +3103,14 @@
         const date = y + '-' + pad2(m) + '-' + pad2(Math.min(tpl.day, daysInMonth(y, m)));
         if (date > to) break;
         if (date >= from && date >= lower) {
+          // 0.7.12: у пункта прогноза есть счёт-источник (нужен freeMoney),
+          // у перевода нет категории (как у операции перевода).
           const item = {
             date, templateId: tpl.id, type: tpl.type, amount: tpl.amount,
-            category: tpl.category, comment: tpl.comment
+            comment: tpl.comment, accountId: tpl.accountId || DEFAULT_ACCOUNT_ID
           };
           if (tpl.type === 'transfer') item.toAccountId = tpl.toAccountId || '';
+          else item.category = tpl.category || '';
           items.push(item);
         }
         m += 1;
@@ -3207,6 +3331,372 @@
     const goals = list.slice();
     goals[idx] = goal;
     return { ok: true, data: composeData(base.transactions, base.recurring, base.budgets, goals, base.categories, base.accounts, base.plans, base.settings, extrasOf(base)), goal };
+  }
+
+  // ============================ Долги и кредиты (0.7.12) ============================
+
+  /** Ставка в процентах годовых («12,5») → сотые процента (1250); пусто/0 → 0. */
+  function parsePercentToBp(input) {
+    if (input === undefined || input === null || input === '') return { ok: true, bp: 0 };
+    if (typeof input === 'number') {
+      if (!Number.isFinite(input) || input < 0 || input > 1000) return { ok: false, error: 'rate' };
+      const bp = Math.round(input * 100);
+      if (!Number.isSafeInteger(bp) || bp < 0 || bp > MAX_RATE_BP) return { ok: false, error: 'rate' };
+      return { ok: true, bp: bp };
+    }
+    if (typeof input !== 'string') return { ok: false, error: 'rate' };
+    const s = input.trim().replace(/[\u00A0\u202F\s]/g, '').replace(/%$/, '').replace(',', '.');
+    if (!s) return { ok: true, bp: 0 };
+    const m = /^(\d+)(?:\.(\d{1,2}))?$/.exec(s);
+    if (!m) return { ok: false, error: 'rate' };
+    const bp = Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0'));
+    if (!Number.isSafeInteger(bp) || bp < 0 || bp > MAX_RATE_BP) return { ok: false, error: 'rate' };
+    return { ok: true, bp: bp };
+  }
+
+  /** Уже выплачено по долгу: 0 допустим (аналог parseSavedKopecks для поля paid). */
+  function parsePaidKopecks(input) {
+    if (input.paidKopecks !== undefined) {
+      const k = input.paidKopecks;
+      return (Number.isSafeInteger(k) && k >= 0 && k <= MAX_AMOUNT_KOPECKS) ? k : null;
+    }
+    const raw = input.paid;
+    if (raw === undefined || raw === null || raw === '') return 0;
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw) || raw < 0) return null;
+      if (raw === 0) return 0;
+      return parseAmountToKopecks(raw);
+    }
+    if (typeof raw === 'string') {
+      const s = raw.trim().replace(/[\u00A0\u202F]/g, ' ');
+      if (!s) return 0;
+      if (/^0+(?:[.,]0{1,2})?$/.test(s)) return 0;
+      return parseAmountToKopecks(s);
+    }
+    return null;
+  }
+
+  /**
+   * Проверяет и собирает долг/кредит (0.7.12).
+   * input: { title, direction: 'owe'|'lend', principal | principalKopecks, paid? | paidKopecks?,
+   *          date?, dueDate?, rate? (строка/число) | rateBp?, monthlyPayment? | monthlyPaymentKopecks?,
+   *          paymentDay?, note? }.
+   * Возвращает { ok:true, debt } или { ok:false, error }.
+   */
+  function buildDebt(input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
+    const title = typeof input.title === 'string' ? input.title.trim().replace(/\s+/g, ' ') : '';
+    if (!title || title.length > MAX_DEBT_TITLE_LEN) return { ok: false, error: 'title' };
+    const direction = input.direction;
+    if (direction !== 'owe' && direction !== 'lend') return { ok: false, error: 'direction' };
+    let principal;
+    if (input.principalKopecks !== undefined) {
+      const k = input.principalKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'principal' };
+      principal = k;
+    } else {
+      principal = parseAmountToKopecks(input.principal);
+      if (principal === null) return { ok: false, error: 'principal' };
+    }
+    const paid = parsePaidKopecks(input);
+    if (paid === null) return { ok: false, error: 'paid' };
+    if (paid > principal) return { ok: false, error: 'paid' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const today = opts.today !== undefined ? opts.today : todayStr(now);
+    let date = today;
+    if (input.date !== undefined && input.date !== null && input.date !== '') {
+      if (typeof input.date !== 'string' || !isValidDateStr(input.date.trim())) return { ok: false, error: 'date' };
+      date = input.date.trim();
+    }
+    let dueDate = '';
+    if (input.dueDate !== undefined && input.dueDate !== null && input.dueDate !== '') {
+      if (typeof input.dueDate !== 'string' || !isValidDateStr(input.dueDate.trim())) return { ok: false, error: 'dueDate' };
+      dueDate = input.dueDate.trim();
+      if (dueDate < date) return { ok: false, error: 'dueDate' };
+    }
+    let rateBp = 0;
+    if (input.rateBp !== undefined) {
+      const bp = input.rateBp;
+      if (!Number.isSafeInteger(bp) || bp < 0 || bp > MAX_RATE_BP) return { ok: false, error: 'rate' };
+      rateBp = bp;
+    } else {
+      const r = parsePercentToBp(input.rate);
+      if (!r.ok) return { ok: false, error: 'rate' };
+      rateBp = r.bp;
+    }
+    let monthlyPayment = 0;
+    if (input.monthlyPaymentKopecks !== undefined) {
+      const k = input.monthlyPaymentKopecks;
+      if (k === 0 || k === null || k === undefined || k === '') monthlyPayment = 0;
+      else if (!Number.isSafeInteger(k) || k < 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'monthlyPayment' };
+      else monthlyPayment = k;
+    } else {
+      const raw = input.monthlyPayment;
+      if (raw === undefined || raw === null || raw === '') monthlyPayment = 0;
+      else if (typeof raw === 'number' && raw === 0) monthlyPayment = 0;
+      else if (typeof raw === 'string' && /^0+(?:[.,]0{1,2})?$/.test(raw.trim())) monthlyPayment = 0;
+      else {
+        const k = parseAmountToKopecks(raw);
+        if (k === null) return { ok: false, error: 'monthlyPayment' };
+        monthlyPayment = k;
+      }
+    }
+    let paymentDay = 0;
+    const pdRaw = input.paymentDay;
+    // 0.7.12: 0 / '0' — «дня платежа нет» (частичный editDebt подставляет prev.paymentDay || 0).
+    if (pdRaw !== undefined && pdRaw !== null && pdRaw !== '' && pdRaw !== 0 && pdRaw !== '0') {
+      const pd = Number(pdRaw);
+      if (!Number.isInteger(pd) || pd < 1 || pd > 31) return { ok: false, error: 'paymentDay' };
+      paymentDay = pd;
+    }
+    if (monthlyPayment > 0 && paymentDay === 0) return { ok: false, error: 'paymentDay' };
+    if (monthlyPayment === 0 && paymentDay > 0) return { ok: false, error: 'monthlyPayment' };
+    const note = typeof input.note === 'string' ? input.note.trim() : '';
+    if (note.length > MAX_COMMENT_LEN) return { ok: false, error: 'note' };
+    const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
+    const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
+    const debt = { id, title, direction, principal, paid, date, createdAt };
+    if (dueDate) debt.dueDate = dueDate;
+    if (rateBp) debt.rateBp = rateBp;
+    if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
+    if (note) debt.note = note;
+    return { ok: true, debt };
+  }
+
+  /**
+   * Добавляет долг (0.7.12). Если input.moneyFlow === 'now' («деньги переходят
+   * сейчас», по умолчанию для «Мне должны»), сразу создаётся операция со счёта
+   * (input.accountId, по умолчанию «Основной»): «Дал в долг: …» — расход,
+   * «Занял: …» — доход, категория «Другое», дата — дата долга.
+   * Возвращает { ok, data, debt, tx (null, если операция не создавалась) }.
+   */
+  function addDebt(data, input, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = base.debts || [];
+    if (list.length >= MAX_DEBTS) return { ok: false, error: 'limit' };
+    const built = buildDebt(input, opts);
+    if (!built.ok) return built;
+    let baseAfter = base;
+    let tx = null;
+    if (input.moneyFlow === 'now') {
+      // 0.7.12: «деньги переходят сейчас» — долг новый, «уже выплачено» должно быть 0
+      // (иначе счёт и долг расходятся: возвраты/платежи вносятся после создания).
+      if (built.debt.paid > 0) return { ok: false, error: 'paid' };
+      const lend = built.debt.direction === 'lend';
+      const txInput = {
+        type: lend ? 'expense' : 'income',
+        amountKopecks: built.debt.principal,
+        category: 'Другое',
+        date: built.debt.date,
+        comment: (lend ? 'Дал в долг: ' : 'Занял: ') + built.debt.title
+      };
+      const accRaw = input.accountId;
+      const accId = (accRaw === undefined || accRaw === null) ? '' : String(accRaw).trim();
+      if (accId && !validAccountId(accId)) return { ok: false, error: 'account' };
+      if (accId && accId !== DEFAULT_ACCOUNT_ID) txInput.accountId = accId;
+      const addRes = addTransaction(base, txInput, { now: opts.now !== undefined ? opts.now : Date.now() });
+      if (!addRes.ok) return addRes;
+      baseAfter = addRes.data;
+      tx = addRes.tx;
+    }
+    const debts = (baseAfter.debts || []).concat([built.debt]);
+    return { ok: true, data: withExtras(baseAfter, { debts: debts }), debt: built.debt, tx: tx };
+  }
+
+  function editDebt(data, id, patch, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = base.debts || [];
+    const idx = list.findIndex(function (d) { return d.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    if (!patch || typeof patch !== 'object') return { ok: false, error: 'type' };
+    const prev = list[idx];
+    const merged = {
+      title: patch.title !== undefined ? patch.title : prev.title,
+      direction: patch.direction !== undefined ? patch.direction : prev.direction,
+      // 0.7.12: пустая/пробельная/null дата в правке не подменяется сегодняшней — остаётся прежняя.
+      date: (patch.date === undefined || patch.date === null ||
+        (typeof patch.date === 'string' && patch.date.trim() === '')) ? prev.date : patch.date,
+      dueDate: patch.dueDate !== undefined ? patch.dueDate : (prev.dueDate || ''),
+      note: patch.note !== undefined ? patch.note : (prev.note || '')
+    };
+    if (patch.principal !== undefined) merged.principal = patch.principal;
+    else if (patch.principalKopecks !== undefined) merged.principalKopecks = patch.principalKopecks;
+    else merged.principalKopecks = prev.principal;
+    if (patch.paid !== undefined) merged.paid = patch.paid;
+    else if (patch.paidKopecks !== undefined) merged.paidKopecks = patch.paidKopecks;
+    else merged.paidKopecks = prev.paid;
+    if (patch.rateBp !== undefined) merged.rateBp = patch.rateBp;
+    else if (patch.rate !== undefined) merged.rate = patch.rate;
+    else merged.rateBp = prev.rateBp || 0;
+    if (patch.monthlyPayment !== undefined) merged.monthlyPayment = patch.monthlyPayment;
+    else if (patch.monthlyPaymentKopecks !== undefined) merged.monthlyPaymentKopecks = patch.monthlyPaymentKopecks;
+    else merged.monthlyPaymentKopecks = prev.monthlyPayment || 0;
+    if (patch.paymentDay !== undefined) merged.paymentDay = patch.paymentDay;
+    else merged.paymentDay = prev.paymentDay || 0;
+    const built = buildDebt(merged, {
+      now: opts.now !== undefined ? opts.now : Date.now(),
+      today: opts.today,
+      id: prev.id,
+      createdAt: prev.createdAt
+    });
+    if (!built.ok) return built;
+    const debts = list.slice();
+    debts[idx] = built.debt;
+    return { ok: true, data: withExtras(base, { debts: debts }), debt: built.debt };
+  }
+
+  function removeDebt(data, id) {
+    const base = normalizeData(data);
+    const list = base.debts || [];
+    if (!list.some(function (d) { return d.id === id; })) return { ok: false, error: 'not_found' };
+    const debts = list.filter(function (d) { return d.id !== id; });
+    return { ok: true, data: withExtras(base, { debts: debts }) };
+  }
+
+  /**
+   * Платёж по долгу (0.7.12): частичное погашение. Создаёт обычную операцию
+   * («Платёж по долгу: …» — расход «Другое»; «Возврат долга: …» — доход
+   * «Возврат») и увеличивает выплаченное. Сумма больше остатка — ошибка 'overpay'.
+   * input: { amount | amountKopecks, date?, accountId?, comment? }.
+   */
+  function addDebtPayment(data, id, input, opts) {
+    input = input || {};
+    opts = opts || {};
+    const base = normalizeData(data);
+    const list = base.debts || [];
+    const idx = list.findIndex(function (d) { return d.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const prev = list[idx];
+    let amount;
+    if (input.amountKopecks !== undefined) {
+      const k = input.amountKopecks;
+      if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
+      amount = k;
+    } else {
+      amount = parseAmountToKopecks(input.amount);
+      if (amount === null) return { ok: false, error: 'amount' };
+    }
+    const left = prev.principal - prev.paid;
+    if (amount > left) return { ok: false, error: 'overpay' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const today = opts.today !== undefined ? opts.today : todayStr(now);
+    let date = today;
+    if (input.date !== undefined && input.date !== null && input.date !== '') {
+      if (typeof input.date !== 'string' || !isValidDateStr(input.date.trim())) return { ok: false, error: 'date' };
+      date = input.date.trim();
+    }
+    // 0.7.12: платёж не может быть раньше даты возникновения долга.
+    if (date < prev.date) return { ok: false, error: 'date' };
+    let comment = typeof input.comment === 'string' ? input.comment.trim() : '';
+    if (comment.length > MAX_COMMENT_LEN) return { ok: false, error: 'comment' };
+    if (!comment) comment = (prev.direction === 'owe' ? 'Платёж по долгу: ' : 'Возврат долга: ') + prev.title;
+    const txInput = {
+      type: prev.direction === 'owe' ? 'expense' : 'income',
+      amountKopecks: amount,
+      // Возврат долга — доход «Возврат» (стандартная категория), платёж — расход «Другое».
+      category: prev.direction === 'owe' ? 'Другое' : 'Возврат',
+      date: date, comment: comment
+    };
+    if (input.accountId !== undefined && input.accountId !== null && input.accountId !== '') {
+      const s = String(input.accountId).trim();
+      if (!validAccountId(s)) return { ok: false, error: 'account' };
+      if (s !== DEFAULT_ACCOUNT_ID) txInput.accountId = s;
+    }
+    const addRes = addTransaction(base, txInput, { now: now });
+    if (!addRes.ok) return addRes;
+    const debt = Object.assign({}, prev, { paid: prev.paid + amount });
+    const debts = list.slice();
+    debts[idx] = debt;
+    return { ok: true, data: withExtras(addRes.data, { debts: debts }), debt: debt, tx: addRes.tx };
+  }
+
+  /**
+   * Статусы долгов на дату today: [{ id, title, direction, principal, paid, left,
+   * share, done, date, dueDate, daysLeft, overdue, rateBp, monthlyPayment,
+   * paymentDay, note, nextPayment: { date, days } | null }].
+   */
+  function debtStatus(data, today) {
+    const base = normalizeData(data);
+    const debts = base.debts || [];
+    if (!debts.length) return [];
+    const t = isValidDateStr(today) ? today : todayStr();
+    const td = parseDateStr(t);
+    return debts.map(function (d) {
+      const left = Math.max(0, d.principal - d.paid);
+      const share = d.principal > 0 ? Math.min(1, d.paid / d.principal) : 0;
+      const done = d.paid >= d.principal;
+      let daysLeft = null;
+      let overdue = false;
+      if (d.dueDate) {
+        const dd = parseDateStr(d.dueDate);
+        if (dd && td) {
+          daysLeft = Math.max(0, Math.round((dd.getTime() - td.getTime()) / 86400000));
+          overdue = !done && d.dueDate < t;
+        }
+      }
+      let nextPayment = null;
+      if (!done && d.monthlyPayment > 0 && d.paymentDay > 0 && td) {
+        // 0.7.12: ближайший платёж — не раньше даты возникновения долга (и не раньше сегодня).
+        const startStr = d.date > t ? d.date : t;
+        const sd = parseDateStr(startStr);
+        let y = sd ? sd.getFullYear() : td.getFullYear();
+        let m = sd ? (sd.getMonth() + 1) : (td.getMonth() + 1);
+        for (let guard = 0; guard < 4; guard++) {
+          const ds = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
+          if (ds >= startStr) {
+            const nd = parseDateStr(ds);
+            nextPayment = { date: ds, days: nd ? Math.round((nd.getTime() - td.getTime()) / 86400000) : 0 };
+            break;
+          }
+          m += 1;
+          if (m > 12) { m = 1; y += 1; }
+        }
+      }
+      return {
+        id: d.id, title: d.title, direction: d.direction, principal: d.principal, paid: d.paid,
+        left: left, share: share, done: done, date: d.date, dueDate: d.dueDate || '',
+        daysLeft: daysLeft, overdue: overdue, rateBp: d.rateBp || 0,
+        monthlyPayment: d.monthlyPayment || 0, paymentDay: d.paymentDay || 0,
+        note: d.note || '', nextPayment: nextPayment
+      };
+    });
+  }
+
+  /**
+   * Сводка долгов на дату today: { items: debtStatus(), owe, lend, reminders }.
+   * Итоги owe/lend — остатки по незакрытым долгам. Напоминания: просроченный
+   * срок (kind 'overdue'), срок в ближайшие 7 дней ('due'), ежемесячный платёж
+   * в ближайшие 7 дней ('payment'), сортировка по дням, затем по дате.
+   */
+  function debtSummary(data, today) {
+    const items = debtStatus(data, today);
+    let owe = 0;
+    let lend = 0;
+    const reminders = [];
+    items.forEach(function (it) {
+      if (it.done) return;
+      if (it.direction === 'owe') owe += it.left;
+      else lend += it.left;
+      if (it.dueDate) {
+        if (it.overdue) reminders.push({ id: it.id, title: it.title, kind: 'overdue', date: it.dueDate, days: it.daysLeft, amount: it.left });
+        else if (it.daysLeft !== null && it.daysLeft <= 7) reminders.push({ id: it.id, title: it.title, kind: 'due', date: it.dueDate, days: it.daysLeft, amount: it.left });
+      }
+      if (it.nextPayment && it.nextPayment.days <= 7) {
+        reminders.push({
+          id: it.id, title: it.title, kind: 'payment', date: it.nextPayment.date,
+          days: it.nextPayment.days, amount: Math.min(it.monthlyPayment, it.left)
+        });
+      }
+    });
+    reminders.sort(function (a, b) {
+      if (a.days !== b.days) return a.days - b.days;
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      return 0;
+    });
+    return { items: items, owe: owe, lend: lend, reminders: reminders };
   }
 
   /**
@@ -3562,8 +4052,28 @@
       const from = addDaysStr(t, 1);
       const days = Math.round((parseDateStr(p.end).getTime() - parseDateStr(from).getTime()) / 86400000);
       const f = recurringForecast(base, from, { days: days });
-      upcomingIncome = f.income;
-      upcomingExpense = f.expense;
+      // 0.7.12: свободные деньги — только по учитываемым счетам (как в balance):
+      // доход/расход на исключённом или архивном счёте пул не меняет; перевод
+      // учитываемый → исключённый уменьшает пул, обратный — увеличивает.
+      const accMap = Object.create(null);
+      listAccounts(base).forEach(function (a) { accMap[a.id] = a; });
+      const countableOf = function (id) {
+        const a = accMap[id || DEFAULT_ACCOUNT_ID];
+        return !!a && !a.excluded && !a.archived;
+      };
+      for (let i = 0; i < f.items.length; i++) {
+        const it = f.items[i];
+        if (it.type === 'income') {
+          if (countableOf(it.accountId)) upcomingIncome += it.amount;
+        } else if (it.type === 'expense') {
+          if (countableOf(it.accountId)) upcomingExpense += it.amount;
+        } else if (it.type === 'transfer') {
+          const fromC = countableOf(it.accountId);
+          const toC = countableOf(it.toAccountId);
+          if (fromC && !toC) upcomingExpense += it.amount;
+          else if (!fromC && toC) upcomingIncome += it.amount;
+        }
+      }
     }
     const daysLeft = Math.max(1, p.days - daysElapsed(view, t, ms) + 1);
     const upcomingNet = upcomingIncome - upcomingExpense;
@@ -4288,6 +4798,16 @@
         return tpl;
       });
     }
+    if (base.debts && base.debts.length) {
+      out.debts = base.debts.map(function (d) {
+        const o = { id: d.id, title: d.title, direction: d.direction, principal: d.principal, paid: d.paid, date: d.date, createdAt: d.createdAt };
+        if (d.dueDate) o.dueDate = d.dueDate;
+        if (d.rateBp) o.rateBp = d.rateBp;
+        if (d.monthlyPayment) { o.monthlyPayment = d.monthlyPayment; o.paymentDay = d.paymentDay; }
+        if (d.note) o.note = d.note;
+        return o;
+      });
+    }
     return out;
   }
 
@@ -4333,6 +4853,8 @@
         const settings = normalizeSettings(raw.settings);
         const rawTemplates = Array.isArray(raw.templates) ? raw.templates : [];
         const templates = normalizeTemplateList(raw.templates, accounts);
+        const rawDebts = Array.isArray(raw.debts) ? raw.debts : [];
+        const debts = normalizeDebtList(raw.debts);
         const subcategories = normalizeSubcategories(raw.subcategories);
         const categoryStyles = normalizeCategoryStyles(raw.categoryStyles);
         let catSkipped = 0;
@@ -4348,13 +4870,14 @@
           data: composeData(n.transactions, recurring, budgets, goals, categories, accounts, plans, settings, {
             subcategories: subcategories,
             categoryStyles: categoryStyles,
-            templates: templates
+            templates: templates,
+            debts: debts
           }),
           imported: n.transactions.length,
           skipped: n.skipped + Math.max(0, rawRec.length - recurring.length) +
             Math.max(0, rawBudgets.length - budgets.length) + Math.max(0, rawGoals.length - goals.length) +
             catSkipped + Math.max(0, rawAccounts.length - accList.length) + Math.max(0, rawPlans.length - plans.length) +
-            Math.max(0, rawTemplates.length - templates.length)
+            Math.max(0, rawTemplates.length - templates.length) + Math.max(0, rawDebts.length - debts.length)
         };
         const pn = normalizeProfileName(raw.profileName);
         if (pn) out.profileName = pn;
@@ -4458,6 +4981,7 @@
       (Array.isArray(data.accounts) && data.accounts.length) ||
       (Array.isArray(data.plans) && data.plans.length) ||
       (Array.isArray(data.templates) && data.templates.length) ||
+      (Array.isArray(data.debts) && data.debts.length) ||
       !!data.settings ||
       !!data.categories ||
       !!data.subcategories ||
@@ -4898,6 +5422,7 @@
     profileKey, loadProfiles, createProfile, renameProfile, deleteProfile, setActiveProfile,
     readProfileData, writeProfileData, clearProfileData, migrateLegacyProfile,
     MAX_AMOUNT_KOPECKS, MAX_CATEGORY_LEN, MAX_CATEGORIES, MAX_COMMENT_LEN, MAX_GOAL_TITLE_LEN,
+    MAX_DEBTS, MAX_DEBT_TITLE_LEN, MAX_RATE_BP, DEBT_DIRECTIONS,
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, normalizeRates, applyCbrRates,
@@ -4920,6 +5445,7 @@
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
+    parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, debtStatus, debtSummary,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData

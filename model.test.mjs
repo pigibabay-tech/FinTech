@@ -629,7 +629,7 @@ test('статика: manifest, service worker, иконки и index.html со�
   assert.equal(manifest.start_url, './');
   assert.equal(manifest.scope, './');
   assert.equal(manifest.display, 'standalone');
-  assert.equal(manifest.version, '0.7.11');
+  assert.equal(manifest.version, '0.7.12');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
   for (const icon of manifest.icons) {
     const buf = readFileSync(new URL(icon.src, base));
@@ -640,7 +640,7 @@ test('статика: manifest, service worker, иконки и index.html со�
   }
 
   const sw = read('sw.js');
-  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.11';/);
+  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.12';/);
   const shellBlock = /const APP_SHELL = \[([\s\S]*?)\];/.exec(sw);
   assert.ok(shellBlock, 'в sw.js нет APP_SHELL');
   const shell = [...shellBlock[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -656,8 +656,8 @@ test('статика: manifest, service worker, иконки и index.html со�
     const ref = m[1];
     assert.ok(existsSync(new URL(ref, base)), 'index.html ссылается на несуществующий файл: ' + ref);
   }
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере');
-  assert.ok(read('README.md').includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере');
+  assert.ok(read('README.md').includes('Версия: 0.7.12'), 'версия в README');
 
   // Никаких небезопасных вставок HTML и eval в интерфейсе
   const app = read('app.js');
@@ -2932,8 +2932,8 @@ test('smoke 0.5.0: счета, переводы, фильтр, «Повтори�
     assert.ok(html.includes('id="' + sym + '"'), 'нет иконки #' + sym);
   }
   assert.ok(html.includes('Сбер') && html.includes('Т-Банк') && html.includes('Озон') && html.includes('Халва'), 'пресеты счетов');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных');
   const app = read('app.js');
   for (const needle of [
     'M.listAccounts', 'M.accountBalances', 'M.addAccount', 'M.editAccount', 'M.removeAccount',
@@ -2959,8 +2959,8 @@ test('smoke 0.6.0: план, отчёт, свободные деньги, нас
   ]) {
     assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
   }
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных');
   const app = read('app.js');
   for (const needle of [
     'M.addPlan', 'M.editPlan', 'M.removePlan', 'M.planStatus', 'M.freeMoney', 'M.periodReport',
@@ -2970,9 +2970,9 @@ test('smoke 0.6.0: план, отчёт, свободные деньги, нас
     assert.ok(app.includes(needle), 'в app.js нет ' + needle);
   }
   const sw = read('sw.js');
-  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.11';/);
+  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.12';/);
   const mf = JSON.parse(read('manifest.json'));
-  assert.equal(mf.version, '0.7.11');
+  assert.equal(mf.version, '0.7.12');
 });
 
 // ============================ 0.7.0: детализация трат ============================
@@ -4031,7 +4031,8 @@ test('0.7.0: шаблоны — терпимая чистка полей (commen
   assert.equal(a.comment.length, 200);
   assert.equal(a.subcategory.length, 40);
   assert.deepEqual(a.tags, ['x', 'я'.repeat(30), 'c', 'd', 'e', 'f', 'g', 'h']);
-  assert.equal(a.accountId, 'acc-1');
+  // 0.7.12: счёта 'acc-1' нет в данных — висячий accountId сбрасывается на «Основной»
+  assert.equal('accountId' in a, false);
   assert.equal('accountId' in b, false);
   assert.equal(b.comment, '');
   assert.equal('accountId' in c, false);
@@ -4087,22 +4088,27 @@ test('0.7.0: шаблоны — бэкап только с шаблонами и
   assert.equal(F.importData(JSON.stringify({ app: 'other', version: 1, transactions: [] })).error, 'format');
 });
 
-test('0.7.0: шаблоны — счёт необязателен, удаление счёта шаблон не ломает', () => {
+test('0.7.0: шаблоны — счёт необязателен, удаление счёта с шаблоном блокируется (0.7.12)', () => {
   let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card' }, { now: 1, id: 'acc1' }).data;
   d = F.addAccount(d, { name: 'Наличные 2', kind: 'cash' }, { now: 2, id: 'acc2' }).data;
   let r = F.addTemplate(d, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'default' }, { now: 3, id: 'tp0' });
   assert.equal('accountId' in r.template, false);
   r = F.addTemplate(r.data, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'acc1' }, { now: 4, id: 'tp1' });
   assert.equal(r.template.accountId, 'acc1');
-  r = F.addTemplate(r.data, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'acc2' }, { now: 5, id: 'tp2' });
+  // счёт без шаблонов удалить можно (0.7.12: acc2 тоже занят шаблоном tp2 — проверим на отдельном счёте)
+  const free = F.addAccount(r.data, { name: 'Свободный', kind: 'card' }, { now: 5, id: 'acc3' }).data;
+  r = F.addTemplate(free, { type: 'expense', amount: '100', category: 'Продукты', accountId: 'acc2' }, { now: 6, id: 'tp2' });
+  assert.equal(F.removeAccount(r.data, 'acc3').ok, true);
+  // 0.7.12: счёт, на который ссылается шаблон, удалить нельзя — иначе шаблон молча уводил бы деньги на «Основной»
   const rm = F.removeAccount(r.data, 'acc2');
-  assert.equal(rm.ok, true);
-  assert.deepEqual(F.listTemplates(rm.data).map((t) => t.id), ['tp0', 'tp1', 'tp2']);
-  assert.equal(F.listTemplates(rm.data).find((t) => t.id === 'tp2').accountId, 'acc2');
-  // несуществующий счёт в шаблоне из бэкапа не ошибка: шаблон сохраняется (форма подставит счёт по умолчанию)
+  assert.equal(rm.ok, false);
+  assert.equal(rm.error, 'in_use');
+  assert.deepEqual(F.listTemplates(r.data).map((t) => t.id), ['tp0', 'tp1', 'tp2']);
+  assert.equal(F.listTemplates(r.data).find((t) => t.id === 'tp2').accountId, 'acc2');
+  // несуществующий счёт в шаблоне из бэкапа не ошибка: шаблон сохраняется, висячий accountId сбрасывается на «Основной»
   const imp = F.importData(JSON.stringify({ app: 'fintech', version: 1, transactions: [], templates: [{ id: 'tp9', type: 'expense', amount: 100, category: 'Продукты', accountId: 'ghost' }] }));
   assert.equal(imp.ok, true);
-  assert.equal(imp.data.templates[0].accountId, 'ghost');
+  assert.equal('accountId' in imp.data.templates[0], false);
 });
 
 test('0.7.0: шаблоны — счета из шаблона при применении проверяются приложением (activeAccounts)', () => {
@@ -4275,11 +4281,11 @@ test('smoke 0.7.0: элементы UI, иконки CATEGORY_ICONS и обра�
     assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
   }
   // Версия 0.7.0 во всех подписях и в PWA-оболочке
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных');
-  assert.ok(read('README.md').includes('Версия: 0.7.11'), 'версия в README');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных');
+  assert.ok(read('README.md').includes('Версия: 0.7.12'), 'версия в README');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
 });
 
 // ============================ 0.7.0: регрессии и исправления ============================
@@ -4436,7 +4442,7 @@ test('0.7.0: renderAll считает непустым профиль с шаб�
   // «Данные» считают профиль пустым по тем же разделам
   const data = /function updateDataDialog\(\) \{([\s\S]*?)\n  \}/.exec(app);
   assert.ok(data, 'updateDataDialog в app.js');
-  assert.ok(data[1].includes('const empty = n === 0 && rn === 0 && bn === 0 && gn === 0 && !hasCats && !hasSubs && !hasStyles'));
+  assert.ok(data[1].includes('const empty = n === 0 && rn === 0 && bn === 0 && gn === 0 && dn === 0 && !hasCats && !hasSubs && !hasStyles'));
   assert.ok(data[1].includes('tn === 0 && an === 0 && pn === 0 && !hasSettings'));
 });
 
@@ -5677,11 +5683,11 @@ test('smoke 0.7.2: split, теги регулярных, фильтр тегов
     assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
   }
   // версии оболочки
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(read('README.md').includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.12'), 'версия в README');
   // шрифты и внешние ссылки не появлялись
   assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
   assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
@@ -5747,11 +5753,11 @@ test('smoke 0.7.1: валюты и курсы — разметка, обрабо
     assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
   }
   // версия 0.7.1
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных');
-  assert.ok(read('README.md').includes('Версия: 0.7.11'), 'версия в README');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных');
+  assert.ok(read('README.md').includes('Версия: 0.7.12'), 'версия в README');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
 });
 
 // ============================ 0.7.3: smoke автополучения операций ============================
@@ -5851,9 +5857,9 @@ test('smoke 0.7.3: шаринг, уведомления банка, автоим
   const dev = read('DEVELOPMENT.md');
   assert.ok(dev.includes('## Версия 0.7.3 (patch; автополучение операций)'), 'DEVELOPMENT: раздел 0.7.3');
   assert.ok(dev.includes('195/195'), 'DEVELOPMENT: счётчик тестов');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.3');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.3');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
 });
 
 // ============================ 0.7.4: валютные счета ============================
@@ -5934,14 +5940,14 @@ test('0.7.4: счета с валютой — создание, нормализ
   const recUsed = F.addRecurring(used, { type: 'expense', amount: '100', category: 'Связь', day: 5, accountId: 'save' }, { now: 6, today: '2026-12-01' }).data;
   assert.equal(F.accountInUse(recUsed, 'save'), true);
   assert.equal(F.editAccount(recUsed, 'save', { currency: 'USD' }).error, 'currencyInUse');
-  // шаблон частой операции тоже использование для смены валюты;
-  // удаление счёта по-прежнему шаблон не блокирует (0.7.0: шаблон остаётся, форма подставит счёт)
+  // шаблон частой операции тоже использование для смены валюты и для удаления счёта (0.7.12)
   const tplUsed = F.addTemplate(used, { type: 'expense', amount: '50', category: 'Продукты', accountId: 'save' }, { now: 7, id: 'tpl1' }).data;
   assert.equal(F.accountInUse(tplUsed, 'save'), true);
   assert.equal(F.editAccount(tplUsed, 'save', { currency: 'USD' }).error, 'currencyInUse');
   const rmSave = F.removeAccount(tplUsed, 'save');
-  assert.equal(rmSave.ok, true);
-  assert.equal(F.listTemplates(rmSave.data).length, 1);
+  assert.equal(rmSave.ok, false);
+  assert.equal(rmSave.error, 'in_use');
+  assert.equal(F.listTemplates(tplUsed).length, 1);
   assert.equal(F.accountInUse(used, 'nope'), false);
 
   // JSON-бэкап переносит валюту счетов
@@ -6467,11 +6473,11 @@ test('smoke 0.7.4: валютные счета — разметка, обраб�
   const dev = read('DEVELOPMENT.md');
   assert.ok(dev.includes('## Версия 0.7.4 (patch; валютные счета)'), 'DEVELOPMENT: раздел 0.7.4');
   assert.ok(dev.includes('195/195'), 'DEVELOPMENT: счётчик тестов');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.4');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.4');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(read('README.md').includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.4');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.4');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.12'), 'версия в README');
 });
 
 // ============================ 0.7.5: уведомления банка и авто-курс ============================
@@ -6527,11 +6533,11 @@ test('smoke 0.7.5: уведомления банка — активные уве
   assert.ok(dev.includes('## Версия 0.7.5 (patch; уведомления банка и авто-курс)'), 'DEVELOPMENT: раздел 0.7.5');
   assert.ok(dev.includes('197/197'), 'DEVELOPMENT: счётчик тестов 0.7.5');
   assert.ok(dev.includes("отсутствие ключа\n  означает «включено»") || dev.includes('отсутствие ключа'), 'DEVELOPMENT: дефолт авто-курса');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.5');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.5');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(read('README.md').includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.5');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.5');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.12'), 'версия в README');
   assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
   assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
 });
@@ -6592,11 +6598,11 @@ test('smoke 0.7.6: фильтр банковских уведомлений — 
   const dev = read('DEVELOPMENT.md');
   assert.ok(dev.includes('## Версия 0.7.6 (patch; фильтр банковских уведомлений)'), 'DEVELOPMENT: раздел 0.7.6');
   assert.ok(dev.includes('199/199'), 'DEVELOPMENT: счётчик тестов 0.7.6');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.6');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.6');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(readme.includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.6');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.6');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
   assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
   assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
 });
@@ -6620,11 +6626,11 @@ test('smoke 0.7.7: авто-бэкап в файл скрыт на Android (FSA 
   assert.ok(readme.includes('В мобильных браузерах этой кнопки'), 'README: в мобильных браузерах кнопки нет');
   assert.ok(dev.includes('## Версия 0.7.7 (patch; авто-бэкап в файл — только на ПК)'), 'DEVELOPMENT: раздел 0.7.7');
   assert.ok(dev.includes('200/200'), 'DEVELOPMENT: счётчик тестов 0.7.7');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.7');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.7');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(readme.includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.7');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.7');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
 });
 
 // ============================ 0.7.8: платёжные приложения не считаются банковскими ============================
@@ -6663,11 +6669,11 @@ test('smoke 0.7.8: платёжные приложения (Mir Pay, СБПэй)
   assert.ok(readme.includes('СБПэй'), 'README: СБПэй');
   assert.ok(dev.includes('## Версия 0.7.8 (patch; платёжные приложения не считаются банковскими уведомлениями)'), 'DEVELOPMENT: раздел 0.7.8');
   assert.ok(dev.includes('202/202'), 'DEVELOPMENT: счётчик тестов 0.7.8');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.8');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.8');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(readme.includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.8');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.8');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
 });
 
 // ============================ 0.7.9: виджет Android и авто-бэкап на телефоне ============================
@@ -6720,11 +6726,11 @@ test('smoke 0.7.9: виджет Android «+/-», авто-бэкап на Androi
   assert.ok(readme.includes('Авто-бэкап в файл (ПК и Android, 0.7.9)'), 'README: авто-бэкап на Android');
   assert.ok(dev.includes('## Версия 0.7.9 (minor; виджет Android «+ / −» и авто-бэкап на телефоне)'), 'DEVELOPMENT: раздел 0.7.9');
   assert.ok(dev.includes('204/204'), 'DEVELOPMENT: счётчик тестов 0.7.9');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.9');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.9');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(readme.includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.9');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.9');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
 });
 
 test('0.7.9: новая операция по типу (виджет/ярлык) — форма дохода и расхода', () => {
@@ -6780,11 +6786,11 @@ test('smoke 0.7.10: плитка курсов на главной, ссылка 
   // доки и версии
   assert.ok(readme.includes('Курсы валют на главной'), 'README: плитка курсов');
   assert.ok(dev.includes('## Версия 0.7.10'), 'DEVELOPMENT: раздел 0.7.10');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.10');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.10');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(readme.includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.10');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.10');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
 });
 
 
@@ -7031,11 +7037,606 @@ test('smoke 0.7.11: сверка, группы и лимит счёта, пер�
     assert.ok(readme.includes(phrase), 'README: ' + phrase);
   }
   assert.ok(dev.includes('## Версия 0.7.11'), 'DEVELOPMENT: раздел 0.7.11');
-  assert.ok(html.includes('FinTech 0.7.11'), 'версия в футере 0.7.11');
-  assert.ok(html.includes('Версия 0.7.11'), 'версия в диалоге данных 0.7.11');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.11');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.11';/);
-  assert.ok(readme.includes('Версия: 0.7.11'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.11');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.11');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
+});
+
+
+// ============================ 0.7.12: долги и кредиты ============================
+
+test('0.7.12: долг — создание, валидация, нормализация, правка, удаление, экспорт', () => {
+  assert.equal(F.MAX_DEBTS, 50);
+  assert.equal(F.MAX_DEBT_TITLE_LEN, 60);
+  assert.deepEqual(F.DEBT_DIRECTIONS.map((d) => d.key), ['owe', 'lend']);
+  assert.ok(F.DEBT_DIRECTIONS.find((d) => d.key === 'owe').label === 'Я должен');
+  assert.ok(F.DEBT_DIRECTIONS.find((d) => d.key === 'lend').label === 'Мне должны');
+
+  // полный долг: кредит с ежемесячным платежом и ставкой
+  const r1 = F.addDebt(F.emptyData(), {
+    title: '  Сбер —   ипотека ', direction: 'owe', principal: '1 000 000', paid: '0',
+    date: '2026-12-01', dueDate: '2036-12-01', rate: '12,5', monthlyPayment: '15 000',
+    paymentDay: 15, note: 'Квартира'
+  }, { now: 10, id: 'deb-1' });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.debt.id, 'deb-1');
+  assert.equal(r1.debt.title, 'Сбер — ипотека');
+  assert.equal(r1.debt.direction, 'owe');
+  assert.equal(r1.debt.principal, 100000000);
+  assert.equal(r1.debt.paid, 0);
+  assert.equal(r1.debt.date, '2026-12-01');
+  assert.equal(r1.debt.dueDate, '2036-12-01');
+  assert.equal(r1.debt.rateBp, 1250);
+  assert.equal(r1.debt.monthlyPayment, 1500000);
+  assert.equal(r1.debt.paymentDay, 15);
+  assert.equal(r1.debt.note, 'Квартира');
+  assert.equal(r1.debt.createdAt, 10);
+  assert.equal(r1.data.debts.length, 1);
+
+  // минимальный долг: дата по умолчанию — сегодня, необязательные поля не хранятся
+  const r2 = F.addDebt(F.emptyData(), { title: 'Иван', direction: 'lend', principal: '5000' }, { now: 11, today: '2026-12-29', id: 'deb-2' });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.debt.direction, 'lend');
+  assert.equal(r2.debt.principal, 500000);
+  assert.equal(r2.debt.paid, 0);
+  assert.equal(r2.debt.date, '2026-12-29');
+  for (const k of ['dueDate', 'rateBp', 'monthlyPayment', 'paymentDay', 'note']) {
+    assert.equal(k in r2.debt, false, 'лишнее поле ' + k);
+  }
+
+  // ошибки
+  const base = { title: 'X', direction: 'owe', principal: '100' };
+  assert.equal(F.addDebt(F.emptyData(), null).error, 'type');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, title: '  ' }).error, 'title');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, title: 'Я'.repeat(61) }).error, 'title');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, direction: 'x' }).error, 'direction');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, direction: '' }).error, 'direction');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, principal: '0' }).error, 'principal');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, principal: 'abc' }).error, 'principal');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, paid: 'abc' }).error, 'paid');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, paid: '-5' }).error, 'paid');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, paid: '101' }).error, 'paid');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, date: '2026-13-40' }).error, 'date');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, date: '2026-12-10', dueDate: '2026-12-09' }).error, 'dueDate');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, dueDate: 'завтра' }).error, 'dueDate');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, rate: 'abc' }).error, 'rate');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, rate: '-5' }).error, 'rate');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, rate: '1001' }).error, 'rate');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, monthlyPayment: 'abc' }).error, 'monthlyPayment');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, monthlyPayment: '0' }).debt.monthlyPayment, undefined);
+  assert.equal(F.addDebt(F.emptyData(), { ...base, paymentDay: 10 }).error, 'monthlyPayment');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, monthlyPayment: '1000' }).error, 'paymentDay');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, monthlyPayment: '1000', paymentDay: 0 }).error, 'paymentDay');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, monthlyPayment: '1000', paymentDay: 32 }).error, 'paymentDay');
+  assert.equal(F.addDebt(F.emptyData(), { ...base, note: 'Я'.repeat(201) }).error, 'note');
+  // нулевая ставка — то же, что не задана
+  assert.equal(F.addDebt(F.emptyData(), { ...base, rate: '0' }).debt.rateBp, undefined);
+
+  // лимит
+  let many = F.emptyData();
+  for (let i = 0; i < F.MAX_DEBTS; i++) {
+    const r = F.addDebt(many, { title: 'Долг ' + i, direction: 'owe', principal: '100' }, { now: 100 + i, id: 'd-' + i });
+    assert.equal(r.ok, true);
+    many = r.data;
+  }
+  assert.equal(F.addDebt(many, { title: 'Лишний', direction: 'owe', principal: '100' }).error, 'limit');
+
+  // нормализация: битые отбрасываются, дубли id — тоже
+  const raw = F.normalizeData({ version: 1, transactions: [], debts: [
+    { id: 'ok', title: ' Ok ', direction: 'owe', principal: 100000, paid: 50000, date: '2026-12-01', dueDate: '2027-01-01', rateBp: 1250, monthlyPayment: 10000, paymentDay: 5, note: ' n ', createdAt: 1 },
+    { id: 'ok', title: 'Дубль', direction: 'owe', principal: 100, date: '2026-12-01' },
+    { id: 'no-title', direction: 'owe', principal: 100, date: '2026-12-01' },
+    { id: 'bad-dir', title: 'X', direction: 'x', principal: 100, date: '2026-12-01' },
+    { id: 'bad-principal', title: 'X', direction: 'owe', principal: 0, date: '2026-12-01' },
+    { id: 'paid-gt', title: 'X', direction: 'owe', principal: 100, paid: 200, date: '2026-12-01' },
+    { id: 'bad-date', title: 'X', direction: 'owe', principal: 100, date: '2026-02-30' },
+    { id: 'half', title: 'Half', direction: 'lend', principal: 100, date: '2026-12-01', monthlyPayment: 10000 },
+    { id: 'half2', title: 'Half2', direction: 'lend', principal: 100, date: '2026-12-01', paymentDay: 3 }
+  ] });
+  assert.deepEqual(raw.debts.map((d) => d.id), ['ok']);
+  assert.equal(raw.debts[0].rateBp, 1250);
+  assert.equal(raw.debts[0].note, 'n');
+
+  // правка: меняем поля и сбрасываем необязательные
+  const ed = F.editDebt(r1.data, 'deb-1', { principal: '900 000', paid: '100 000', rate: '', monthlyPayment: '', paymentDay: '', dueDate: '', note: '' }, { now: 20 });
+  assert.equal(ed.ok, true);
+  assert.equal(ed.debt.principal, 90000000);
+  assert.equal(ed.debt.paid, 10000000);
+  for (const k of ['dueDate', 'rateBp', 'monthlyPayment', 'paymentDay', 'note']) {
+    assert.equal(k in ed.debt, false, 'после сброса нет ' + k);
+  }
+  assert.equal(F.editDebt(r1.data, 'deb-1', { principal: '10', paid: '200' }).error, 'paid');
+  assert.equal(F.editDebt(r1.data, 'deb-1', { paid: '200000000' }).error, 'paid');
+  assert.equal(F.editDebt(r1.data, 'nope', { title: 'X' }).error, 'not_found');
+  const ed2 = F.editDebt(r1.data, 'deb-1', { title: 'ВТБ', direction: 'lend', paymentDay: '' }, { now: 21 });
+  assert.equal(ed2.ok, false); // ежемесячный платёж есть, дня нет — 'paymentDay'
+  assert.equal(ed2.error, 'paymentDay');
+
+  // удаление
+  assert.equal(F.removeDebt(r1.data, 'deb-1').data.debts, undefined);
+  assert.equal(F.removeDebt(r1.data, 'nope').error, 'not_found');
+
+  // экспорт/импорт
+  const exp = F.exportData(r1.data, 30);
+  assert.equal(exp.debts.length, 1);
+  assert.equal(exp.debts[0].rateBp, 1250);
+  assert.equal(exp.debts[0].monthlyPayment, 1500000);
+  assert.equal(exp.debts[0].paymentDay, 15);
+  const imp = F.importData(JSON.stringify(exp));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.data.debts.length, 1);
+  assert.equal(imp.data.debts[0].note, 'Квартира');
+  const impBad = F.importData(JSON.stringify({ version: 1, transactions: [], debts: [{ id: 'x', title: '', direction: 'owe', principal: 1, date: '2026-12-01' }, exp.debts[0]] }));
+  assert.equal(impBad.skipped, 1);
+  assert.equal(impBad.data.debts.length, 1);
+});
+
+test('0.7.12: платёж по долгу создаёт операцию и уменьшает остаток', () => {
+  let data = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card', initial: '10000' }, { now: 1, id: 'acc-1' }).data;
+  data = F.addDebt(data, { title: 'Сбер — ипотека', direction: 'owe', principal: '100 000' }, { now: 2, today: '2026-12-29', id: 'deb-1' }).data;
+  data = F.addDebt(data, { title: 'Иван', direction: 'lend', principal: '5000' }, { now: 3, today: '2026-12-29', id: 'deb-2' }).data;
+
+  // платёж по своему долгу — расход, счёт уменьшается
+  const p1 = F.addDebtPayment(data, 'deb-1', { amount: '15 000', date: '2026-12-31', accountId: 'acc-1' }, { now: 4, today: '2026-12-29' });
+  assert.equal(p1.ok, true);
+  assert.equal(p1.debt.paid, 1500000);
+  assert.equal(p1.tx.type, 'expense');
+  assert.equal(p1.tx.amount, 1500000);
+  assert.equal(p1.tx.category, 'Другое');
+  assert.equal(p1.tx.comment, 'Платёж по долгу: Сбер — ипотека');
+  assert.equal(p1.tx.date, '2026-12-31');
+  assert.equal(p1.tx.accountId, 'acc-1');
+  assert.equal(p1.data.transactions.length, 1);
+  assert.equal(F.accountBalances(p1.data).items.find((a) => a.id === 'acc-1').balance, 1000000 - 1500000);
+  data = p1.data;
+
+  // возврат долга — доход на основной счёт, дата по умолчанию — сегодня
+  const p2 = F.addDebtPayment(data, 'deb-2', { amount: '3 000' }, { now: 5, today: '2026-12-29' });
+  assert.equal(p2.ok, true);
+  assert.equal(p2.debt.paid, 300000);
+  assert.equal(p2.tx.type, 'income');
+  assert.equal(p2.tx.amount, 300000);
+  assert.equal(p2.tx.category, 'Возврат');
+  assert.equal(p2.tx.comment, 'Возврат долга: Иван');
+  assert.equal(p2.tx.date, '2026-12-29');
+  assert.equal(p2.tx.accountId, undefined);
+  data = p2.data;
+
+  // свой комментарий
+  const p3 = F.addDebtPayment(data, 'deb-2', { amount: '1 000', comment: 'Часть долга' }, { now: 6, today: '2026-12-29' });
+  assert.equal(p3.ok, true);
+  assert.equal(p3.tx.comment, 'Часть долга');
+  data = p3.data;
+
+  // последний платёж = остаток → долг закрыт
+  const p4 = F.addDebtPayment(data, 'deb-2', { amount: '1 000' }, { now: 7, today: '2026-12-29' });
+  assert.equal(p4.ok, true);
+  assert.equal(p4.debt.paid, 500000);
+  assert.equal(F.debtStatus(p4.data, '2026-12-29').find((d) => d.id === 'deb-2').done, true);
+  assert.equal(p4.tx.type, 'income');
+
+  // ошибки
+  assert.equal(F.addDebtPayment(data, 'nope', { amount: '100' }).error, 'not_found');
+  assert.equal(F.addDebtPayment(data, 'deb-1', { amount: 'abc' }).error, 'amount');
+  assert.equal(F.addDebtPayment(data, 'deb-1', { amount: '0' }).error, 'amount');
+  assert.equal(F.addDebtPayment(data, 'deb-1', { amount: '200 000' }).error, 'overpay');
+  assert.equal(F.addDebtPayment(data, 'deb-1', { amount: '100', date: '2026-13-01' }).error, 'date');
+  assert.equal(F.addDebtPayment(data, 'deb-1', { amount: '100', accountId: 'ghost' }).error, 'account');
+  const arch = F.editAccount(data, 'acc-1', { archived: true }, { now: 8 }).data;
+  assert.equal(F.addDebtPayment(arch, 'deb-1', { amount: '100', accountId: 'acc-1' }).error, 'account');
+  const usd = F.addAccount(data, { name: 'USD', kind: 'card', currency: 'USD', initial: '10' }, { now: 9, id: 'acc-usd' }).data;
+  assert.equal(F.addDebtPayment(usd, 'deb-1', { amount: '100', accountId: 'acc-usd' }).error, 'accountCurrency');
+  // при ошибке данные не меняются
+  const before = JSON.stringify(data);
+  F.addDebtPayment(data, 'deb-1', { amount: '200 000' });
+  assert.equal(JSON.stringify(data), before);
+  // платёж по закрытому долгу
+  const closedPay = F.addDebtPayment(p4.data, 'deb-2', { amount: '100' }, { now: 9, today: '2026-12-29' });
+  assert.equal(closedPay.error, 'overpay');
+  assert.equal(p4.tx.category, 'Возврат');
+
+  // «Деньги переходят сейчас»: долг создаёт операцию со счёта
+  let cash = F.addAccount(F.emptyData(), { name: 'Наличные', kind: 'cash', initial: '50 000' }, { now: 1, id: 'acc-cash' }).data;
+  const lent = F.addDebt(cash, { title: 'Петя', direction: 'lend', principal: '10 000', moneyFlow: 'now', accountId: 'acc-cash', date: '2026-12-28' }, { now: 10, today: '2026-12-29', id: 'deb-lent' });
+  assert.equal(lent.ok, true);
+  assert.equal(lent.tx.type, 'expense');
+  assert.equal(lent.tx.amount, 1000000);
+  assert.equal(lent.tx.category, 'Другое');
+  assert.equal(lent.tx.comment, 'Дал в долг: Петя');
+  assert.equal(lent.tx.date, '2026-12-28');
+  assert.equal(lent.tx.accountId, 'acc-cash');
+  assert.equal(lent.data.transactions.length, 1);
+  assert.equal(F.accountBalances(lent.data).items.find((a) => a.id === 'acc-cash').balance, 5000000 - 1000000);
+  // «Я должен», деньги пришли сейчас — доход
+  const borrowed = F.addDebt(cash, { title: 'Банк', direction: 'owe', principal: '30 000', moneyFlow: 'now', accountId: 'acc-cash' }, { now: 11, today: '2026-12-29', id: 'deb-borrowed' });
+  assert.equal(borrowed.ok, true);
+  assert.equal(borrowed.tx.type, 'income');
+  assert.equal(borrowed.tx.amount, 3000000);
+  assert.equal(borrowed.tx.category, 'Другое');
+  assert.equal(borrowed.tx.comment, 'Занял: Банк');
+  assert.equal(borrowed.tx.date, '2026-12-29');
+  assert.equal(F.accountBalances(borrowed.data).items.find((a) => a.id === 'acc-cash').balance, 5000000 + 3000000);
+  // без moneyFlow или «долг уже был» — операция не создаётся
+  const past1 = F.addDebt(cash, { title: 'Старый', direction: 'owe', principal: '100' }, { now: 12, today: '2026-12-29', id: 'deb-old' });
+  assert.equal(past1.ok, true);
+  assert.equal(past1.tx, null);
+  assert.equal(past1.data.transactions.length, 0);
+  const past2 = F.addDebt(cash, { title: 'Старый 2', direction: 'lend', principal: '100', moneyFlow: 'past' }, { now: 13, today: '2026-12-29', id: 'deb-old2' });
+  assert.equal(past2.ok, true);
+  assert.equal(past2.tx, null);
+  assert.equal(past2.data.transactions.length, 0);
+  // ошибки счёта: долг не создаётся, операция не появляется
+  assert.equal(F.addDebt(cash, { title: 'X', direction: 'lend', principal: '100', moneyFlow: 'now', accountId: 'ghost' }, { now: 14 }).error, 'account');
+  const cashArch = F.editAccount(cash, 'acc-cash', { archived: true }, { now: 15 }).data;
+  assert.equal(F.addDebt(cashArch, { title: 'X', direction: 'lend', principal: '100', moneyFlow: 'now', accountId: 'acc-cash' }, { now: 16 }).error, 'account');
+  const usdCash = F.addAccount(cash, { name: 'USD', kind: 'card', currency: 'USD', initial: '100' }, { now: 17, id: 'acc-usd-cash' }).data;
+  assert.equal(F.addDebt(usdCash, { title: 'X', direction: 'lend', principal: '100', moneyFlow: 'now', accountId: 'acc-usd-cash' }, { now: 18 }).error, 'accountCurrency');
+  // по умолчанию счёт «Основной»
+  const defNow = F.addDebt(F.emptyData(), { title: 'Вася', direction: 'lend', principal: '500', moneyFlow: 'now' }, { now: 19, today: '2026-12-29', id: 'deb-def' });
+  assert.equal(defNow.ok, true);
+  assert.equal(defNow.tx.accountId, undefined);
+  assert.equal(defNow.tx.type, 'expense');
+  assert.equal(defNow.data.transactions.length, 1);
+});
+
+test('0.7.12: статусы, итоги и напоминания по долгам', () => {
+  let data = F.addDebt(F.emptyData(), { title: 'Ипотека', direction: 'owe', principal: '1 000 000', paid: '250 000', date: '2026-12-01', dueDate: '2027-01-05', monthlyPayment: '50 000', paymentDay: 15 }, { now: 1, id: 'deb-1' }).data;
+  data = F.addDebt(data, { title: 'Иван', direction: 'lend', principal: '10 000', date: '2026-12-01', dueDate: '2026-12-20' }, { now: 2, id: 'deb-2' }).data;
+  data = F.addDebt(data, { title: 'Закрытый', direction: 'owe', principal: '500', paid: '500', date: '2026-12-01', dueDate: '2026-12-25' }, { now: 3, id: 'deb-3' }).data;
+  data = F.addDebt(data, { title: 'Машина', direction: 'lend', principal: '300 000', date: '2026-12-01', dueDate: '2027-06-01', monthlyPayment: '10 000', paymentDay: 31 }, { now: 4, id: 'deb-4' }).data;
+  // обычный долг без срока и платежей
+  data = F.addDebt(data, { title: 'Маме', direction: 'owe', principal: '2 000', date: '2026-12-01' }, { now: 5, id: 'deb-5' }).data;
+
+  const st = F.debtStatus(data, '2026-12-29');
+  const s1 = st.find((d) => d.id === 'deb-1');
+  assert.equal(s1.paid, 25000000);
+  assert.equal(s1.left, 75000000);
+  assert.equal(s1.share, 0.25);
+  assert.equal(s1.done, false);
+  assert.equal(s1.daysLeft, 7);
+  assert.equal(s1.overdue, false);
+  assert.deepEqual(s1.nextPayment, { date: '2027-01-15', days: 17 });
+  const s2 = st.find((d) => d.id === 'deb-2');
+  assert.equal(s2.left, 1000000);
+  assert.equal(s2.daysLeft, 0);
+  assert.equal(s2.overdue, true);
+  assert.equal(s2.nextPayment, null);
+  const s3 = st.find((d) => d.id === 'deb-3');
+  assert.equal(s3.done, true);
+  assert.equal(s3.left, 0);
+  assert.equal(s3.overdue, false);
+  assert.equal(s3.nextPayment, null);
+  const s4 = st.find((d) => d.id === 'deb-4');
+  assert.deepEqual(s4.nextPayment, { date: '2026-12-31', days: 2 });
+  assert.equal(s4.daysLeft, 154);
+  assert.equal(s4.overdue, false);
+  const s5 = st.find((d) => d.id === 'deb-5');
+  assert.equal(s5.daysLeft, null);
+  assert.equal(s5.overdue, false);
+  assert.equal(s5.nextPayment, null);
+
+  // день платежа 31 в коротком феврале; день платежа 29 в невисокосном феврале
+  let feb = F.addDebt(F.emptyData(), { title: 'Фев', direction: 'owe', principal: '1000', date: '2027-01-01', monthlyPayment: '100', paymentDay: 31 }, { now: 6, id: 'feb' }).data;
+  assert.deepEqual(F.debtStatus(feb, '2027-02-10')[0].nextPayment, { date: '2027-02-28', days: 18 });
+  feb = F.addDebt(F.emptyData(), { title: 'Фев29', direction: 'owe', principal: '1000', date: '2027-01-01', monthlyPayment: '100', paymentDay: 29 }, { now: 7, id: 'feb29' }).data;
+  assert.deepEqual(F.debtStatus(feb, '2027-02-10')[0].nextPayment, { date: '2027-02-28', days: 18 });
+  // в день платежа — 0 дней и сегодняшняя дата
+  assert.deepEqual(F.debtStatus(feb, '2027-02-28')[0].nextPayment, { date: '2027-02-28', days: 0 });
+  // после дня платежа — следующий месяц
+  assert.deepEqual(F.debtStatus(feb, '2027-03-01')[0].nextPayment, { date: '2027-03-29', days: 28 });
+
+  const sum = F.debtSummary(data, '2026-12-29');
+  assert.equal(sum.owe, 75200000);
+  assert.equal(sum.lend, 31000000);
+  assert.equal(sum.items.length, 5);
+  // напоминания: просрочка по сроку (Иван, 0 дн.), скоро срок (Ипотека, 7 дн.), скорый платёж (Машина, 2 дн.)
+  assert.deepEqual(sum.reminders.map((r) => [r.id, r.kind, r.date, r.days]), [
+    ['deb-2', 'overdue', '2026-12-20', 0],
+    ['deb-4', 'payment', '2026-12-31', 2],
+    ['deb-1', 'due', '2027-01-05', 7]
+  ]);
+  assert.equal(sum.reminders.find((r) => r.id === 'deb-4').amount, 1000000);
+  assert.equal(sum.reminders.find((r) => r.id === 'deb-1').amount, 75000000);
+  // в день платежа — платёж попадает в напоминания
+  const sumJan15 = F.debtSummary(data, '2027-01-15');
+  const rPay = sumJan15.reminders.find((r) => r.id === 'deb-1' && r.kind === 'payment');
+  assert.ok(rPay && rPay.date === '2027-01-15' && rPay.days === 0, 'платёж в день платежа');
+});
+
+test('smoke 0.7.12: раздел долгов, диалоги, напоминание, стили, доки, версии', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const app = read('app.js');
+  const html = read('index.html');
+  const css = read('styles.css');
+  const readme = read('README.md');
+  const dev = read('DEVELOPMENT.md');
+  for (const id of [
+    'debtsSection', 'debtList', 'debtEmpty', 'addDebtBtn', 'debtTotals', 'debtBar', 'debtBarText',
+    'debtDialog', 'debtForm', 'debtDialogTitle', 'debtTitleInput', 'debtDirSeg', 'debtFlowBlock',
+    'debtFlowSeg', 'debtFlowHint', 'debtAccountWrap', 'debtAccountSelect', 'debtPrincipalInput',
+    'debtPaidInput', 'debtPaidWrap', 'debtDateInput', 'debtDueDateInput', 'debtRateInput', 'debtMonthlyInput',
+    'debtDaySelect', 'debtNoteInput', 'debtError', 'debtCloseBtn', 'debtCancelBtn', 'debtSaveBtn',
+    'debtPayDialog', 'debtPayForm', 'debtPayTitle', 'debtPayName', 'debtPayLeft', 'debtPayAmountInput',
+    'debtPayDateInput', 'debtPayAccountSelect', 'debtPayCommentInput', 'debtPayError', 'debtPayCloseBtn',
+    'debtPayCancelBtn', 'debtPaySaveBtn'
+  ]) {
+    assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
+  }
+  assert.ok(html.includes('data-dir="owe"') && html.includes('data-dir="lend"'), 'направление долга в разметке');
+  assert.ok(html.includes('data-flow="now"') && html.includes('data-flow="past"'), 'движение денег по долгу в разметке');
+  for (const needle of [
+    'function renderDebts()', 'function renderDebtBar()', 'function renderDebtDir()', 'function renderDebtFlow()',
+    'function openDebtDialog(id)', 'function saveDebt(e)',
+    'function openDebtPayDialog(id)', 'function submitDebtPay(e)', 'function debtErrorText(code)',
+    'M.addDebt(', 'M.editDebt(', 'M.removeDebt(', 'M.addDebtPayment(', 'M.debtStatus(', 'M.debtSummary('
+  ]) {
+    assert.ok(app.includes(needle), 'app.js: ' + needle);
+  }
+  for (const did of ['debtDialog', 'debtPayDialog']) {
+    assert.ok(app.includes("'" + did + "'"), 'закрытие по фону/Esc: ' + did);
+  }
+  // 0.7.12: долги учтены в «Данных», импорте, очистке и профилях; ошибки счёта/малой разницы; смена дня
+  assert.ok(app.includes('dn === 0'), 'долги в пустоте «Данных»');
+  assert.ok(app.includes("'долгов: ' + dn"), 'долги в счётчике «Данных»');
+  assert.ok(app.includes('debtCount === 0'), 'долги в проверке импорта');
+  assert.ok(app.includes("'долги и кредиты (' + dn + ')'"), 'долги в очистке данных');
+  assert.ok(app.includes('code === \'fxAmount\''), 'текст ошибки малой разницы сверки');
+  assert.ok(app.includes('renderedDay'), 'перерисовка при смене дня');
+  assert.ok(app.includes('debtPaidWrap'), 'поле «Уже выплачено» скрывается при «сейчас»');
+  for (const cls of ['.debt-item', '.debt-bar', '.debt-list', '.debt-nums', '.debt-section']) {
+    assert.ok(css.includes(cls), 'styles.css: ' + cls);
+  }
+  for (const phrase of ['Долги и кредиты', 'Я должен', 'Мне должны', 'Ежемесячный платёж', 'напомин']) {
+    assert.ok(readme.includes(phrase), 'README: ' + phrase);
+  }
+  assert.ok(dev.includes('## Версия 0.7.12'), 'DEVELOPMENT: раздел 0.7.12');
+  assert.ok(!dev.includes('Долги и кредиты (0.7.x/0.8.0'), 'DEVELOPMENT: бэклог без долгов');
+  assert.ok(html.includes('FinTech 0.7.12'), 'версия в футере 0.7.12');
+  assert.ok(html.includes('Версия 0.7.12'), 'версия в диалоге данных 0.7.12');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.12');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.12';/);
+  assert.ok(readme.includes('Версия: 0.7.12'), 'версия в README');
+});
+
+
+test('0.7.12: правка долга, paymentDay 0, дата и будущие платежи', () => {
+  // частичный editDebt для долга без ежемесячного платежа (раньше падал на paymentDay: 0)
+  const e = F.addDebt(F.emptyData(), { title: 'Без платежа', direction: 'owe', principal: '100', date: '2026-01-05' }, { now: 1, id: 'e1' }).data;
+  const pe = F.editDebt(e, 'e1', { title: 'Переименован' }, { now: 2 });
+  assert.equal(pe.ok, true);
+  assert.equal(pe.debt.title, 'Переименован');
+  assert.equal('paymentDay' in pe.debt, false);
+  const pe0 = F.editDebt(e, 'e1', { paymentDay: 0 }, { now: 3 });
+  assert.equal(pe0.ok, true);
+  assert.equal('paymentDay' in pe0.debt, false);
+  const pd0 = F.addDebt(F.emptyData(), { title: 'День 0', direction: 'owe', principal: '100', paymentDay: 0 }, { today: '2026-12-29' });
+  assert.equal(pd0.ok, true);
+  assert.equal('paymentDay' in pd0.debt, false);
+  assert.equal(F.buildDebt({ title: 'X', direction: 'owe', principal: '100', paymentDay: '0' }).debt.paymentDay, undefined);
+  // сброс пары «платёж + день» нулями
+  const w = F.addDebt(F.emptyData(), { title: 'С платежом', direction: 'owe', principal: '1000', monthlyPayment: '100', paymentDay: 5 }, { today: '2026-12-29', id: 'w1' }).data;
+  const w0 = F.editDebt(w, 'w1', { monthlyPaymentKopecks: 0, paymentDay: 0 }, { now: 4 });
+  assert.equal(w0.ok, true);
+  assert.equal(w0.debt.monthlyPayment, undefined);
+  assert.equal(w0.debt.paymentDay, undefined);
+  assert.equal(F.editDebt(w, 'w1', { paymentDay: '' }, { now: 5 }).error, 'paymentDay');
+  // пустая дата в правке сохраняет прежнюю, а не ставит сегодня
+  const edDate = F.editDebt(e, 'e1', { date: '' }, { now: 6, today: '2026-12-29' });
+  assert.equal(edDate.ok, true);
+  assert.equal(edDate.debt.date, '2026-01-05');
+  // «Деньги переходят сейчас» + «уже выплачено» — ошибка paid (счёт и долг не расходятся)
+  assert.equal(F.addDebt(F.emptyData(), { title: 'X', direction: 'lend', principal: '1000', paid: '300', moneyFlow: 'now' }, { now: 7, today: '2026-12-29' }).error, 'paid');
+
+  // будущий долг: nextPayment не раньше даты долга, напоминаний до начала нет
+  const fut = F.addDebt(F.emptyData(), { title: 'Будущий', direction: 'owe', principal: '1000', date: '2027-02-10', monthlyPayment: '100', paymentDay: 5 }, { now: 8, today: '2026-12-29', id: 'fut' }).data;
+  assert.deepEqual(F.debtStatus(fut, '2026-12-29')[0].nextPayment, { date: '2027-03-05', days: 66 });
+  assert.equal(F.debtSummary(fut, '2026-12-29').reminders.length, 0);
+  const fut2 = F.addDebt(F.emptyData(), { title: 'Будущий 2', direction: 'owe', principal: '1000', date: '2027-06-15', monthlyPayment: '100', paymentDay: 10 }, { now: 9, today: '2026-12-01', id: 'fut2' }).data;
+  assert.deepEqual(F.debtStatus(fut2, '2026-12-01')[0].nextPayment, { date: '2027-07-10', days: 221 });
+
+  // платёж раньше даты долга запрещён
+  const p = F.addDebtPayment(e, 'e1', { amount: '10', date: '2025-12-31' }, { now: 10, today: '2026-12-29' });
+  assert.equal(p.ok, false);
+  assert.equal(p.error, 'date');
+  // платёж в дату долга — можно
+  assert.equal(F.addDebtPayment(e, 'e1', { amount: '10', date: '2026-01-05' }, { now: 11 }).ok, true);
+
+  // граница «за 7 дней» для ежемесячного платежа и «срок сегодня» — due, не overdue
+  const b1 = F.addDebt(F.emptyData(), { title: 'Ровно 7', direction: 'owe', principal: '1000', date: '2026-12-01', dueDate: '2027-01-05', monthlyPayment: '100', paymentDay: 5 }, { now: 12, today: '2026-12-29', id: 'b1' }).data;
+  const s1 = F.debtSummary(b1, '2026-12-29');
+  assert.deepEqual(s1.reminders.map((r) => r.kind).sort(), ['due', 'payment']);
+  assert.deepEqual(s1.reminders.find((r) => r.kind === 'payment'), { id: 'b1', title: 'Ровно 7', kind: 'payment', date: '2027-01-05', days: 7, amount: 10000 });
+  const b2 = F.addDebt(F.emptyData(), { title: 'Срок сегодня', direction: 'owe', principal: '1000', date: '2026-12-01', dueDate: '2026-12-29' }, { now: 13, today: '2026-12-29', id: 'b2' }).data;
+  const st2 = F.debtStatus(b2, '2026-12-29')[0];
+  assert.equal(st2.daysLeft, 0);
+  assert.equal(st2.overdue, false);
+  const s2 = F.debtSummary(b2, '2026-12-29');
+  assert.equal(s2.reminders.length, 1);
+  assert.equal(s2.reminders[0].kind, 'due');
+  assert.equal(s2.reminders[0].days, 0);
+});
+
+test('0.7.12: лимит долгов при импорте, юникод-знаки и малая разница сверки', () => {
+  // normalizeDebtList ограничивает 50 долгами, лишние — в skipped импорта
+  const many = [];
+  for (let i = 0; i < 60; i++) many.push({ id: 'db-' + i, title: 'Долг ' + i, direction: 'owe', principal: 100, date: '2026-12-01' });
+  const nd = F.normalizeData({ version: 1, transactions: [], debts: many });
+  assert.equal(nd.debts.length, F.MAX_DEBTS);
+  const imp = F.importData(JSON.stringify({ version: 1, transactions: [], debts: many }));
+  assert.equal(imp.ok, true);
+  assert.equal(imp.data.debts.length, 50);
+  assert.equal(imp.skipped, 10);
+
+  // parseSignedAmountToKopecks: юникод-минус, тире, плюс, ноль
+  assert.equal(F.parseSignedAmountToKopecks('\u2212500'), -50000);
+  assert.equal(F.parseSignedAmountToKopecks('\u2013500'), -50000);
+  assert.equal(F.parseSignedAmountToKopecks('+500'), 50000);
+  assert.equal(F.parseSignedAmountToKopecks('+0'), 0);
+  assert.equal(F.parseSignedAmountToKopecks('0,00'), 0);
+  assert.equal(F.parseSignedAmountToKopecks('\u22120,01'), -1);
+
+  // сверка валютного счёта с дешёвой валютой: разница < копейки в рублях — ошибка fxAmount;
+  // при курсе, где разница переводится в копейки, — операция создаётся
+  const R = 100000000;
+  const kzt = F.addAccount(F.emptyData(), { name: 'Тенге', kind: 'card', currency: 'KZT', initial: '1000' }, { now: 1, id: 'kzt' }).data;
+  const bad = F.reconcileAccount(kzt, 'kzt', '1000,01', { now: 2, rates: { KZT: 17000000 } });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, 'fxAmount');
+  const okFx = F.reconcileAccount(kzt, 'kzt', '1000,01', { now: 3, rates: { KZT: R } });
+  assert.equal(okFx.ok, true);
+  assert.equal(okFx.tx.currency, 'KZT');
+  assert.equal(okFx.tx.fxAmount, 1);
+  assert.equal(okFx.tx.amount, 1);
+  assert.equal(F.accountBalances(okFx.data).items.find((a) => a.id === 'kzt').balance, 100001);
+});
+
+test('0.7.12: свободные деньги, архив и регулярные — учёт исключённых счетов', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card', initial: '20 000' }, { now: 1, id: 'card' }).data;
+  d = F.addAccount(d, { name: 'Подотчёт', kind: 'cash', initial: '0', excluded: true }, { now: 2, id: 'rep' }).data;
+  // перевод учитываемый → исключённый уменьшает свободные деньги
+  d = F.addRecurring(d, { type: 'transfer', amount: '5 000', day: 10, accountId: 'card', toAccountId: 'rep' }, { today: '2026-12-01', now: 3, id: 'r1' }).data;
+  let f = F.freeMoney(d, '2026-12-07', { mode: 'month', anchor: '2026-12-07' });
+  assert.equal(f.balance, 2000000);
+  assert.equal(f.upcomingExpense, 500000);
+  assert.equal(f.upcomingIncome, 0);
+  assert.equal(f.free, 1500000);
+  // обратный перевод исключённый → учитываемый увеличивает; доход на исключённом — нет
+  d = F.addRecurring(d, { type: 'transfer', amount: '2 000', day: 12, accountId: 'rep', toAccountId: 'card' }, { today: '2026-12-01', now: 4, id: 'r2' }).data;
+  d = F.addRecurring(d, { type: 'income', amount: '3 000', category: 'Зарплата', day: 15, accountId: 'rep' }, { today: '2026-12-01', now: 5, id: 'r3' }).data;
+  d = F.addRecurring(d, { type: 'expense', amount: '700', category: 'Связь', day: 16, accountId: 'rep' }, { today: '2026-12-01', now: 6, id: 'r4' }).data;
+  f = F.freeMoney(d, '2026-12-07', { mode: 'month', anchor: '2026-12-07' });
+  assert.equal(f.upcomingExpense, 500000);
+  assert.equal(f.upcomingIncome, 200000);
+  assert.equal(f.free, 2000000 - 500000 + 200000);
+  // обычный перевод между учитываемыми счетами пул не меняет
+  let d2 = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card', initial: '10 000' }, { now: 1, id: 'c1' }).data;
+  d2 = F.addAccount(d2, { name: 'Копилка', kind: 'savings', initial: '0' }, { now: 2, id: 'c2' }).data;
+  d2 = F.addRecurring(d2, { type: 'transfer', amount: '1 000', day: 10, accountId: 'c1', toAccountId: 'c2' }, { today: '2026-12-01', now: 3, id: 'tr' }).data;
+  const f2 = F.freeMoney(d2, '2026-12-07', { mode: 'month', anchor: '2026-12-07' });
+  assert.equal(f2.upcomingIncome, 0);
+  assert.equal(f2.upcomingExpense, 0);
+  assert.equal(f2.free, 1000000);
+});
+
+test('0.7.12: архив счёта выключает регулярные, applyRecurring их не создаёт; группы и лимит', () => {
+  let d = F.addAccount(F.emptyData(), { name: 'Карта', kind: 'card', initial: '10 000' }, { now: 1, id: 'card' }).data;
+  d = F.addAccount(d, { name: 'Копилка', kind: 'savings', initial: '0' }, { now: 2, id: 'sav' }).data;
+  d = F.addRecurring(d, { type: 'transfer', amount: '1 000', day: 5, accountId: 'card', toAccountId: 'sav' }, { today: '2026-12-01', now: 3, id: 'r1' }).data;
+  // архивация счёта-получателя выключает перевод
+  const archSav = F.editAccount(d, 'sav', { archived: true }, { now: 4 });
+  assert.equal(archSav.ok, true);
+  assert.equal(archSav.disabledRecurring, 1);
+  assert.equal(archSav.data.recurring[0].active, false);
+  assert.equal(F.applyRecurring(archSav.data, '2026-12-05', { now: 5 }).added, 0);
+  // архивация счёта-источника тоже
+  const archCard = F.editAccount(d, 'card', { archived: true }, { now: 6 });
+  assert.equal(archCard.disabledRecurring, 1);
+  // активный шаблон на архивном счёте (из бэкапа) — пауза: не создаём и не двигаем nextDate
+  const man = F.normalizeData({ version: 1, transactions: [], accounts: [
+    { id: 'card', name: 'Карта', kind: 'card', initial: 0, archived: true, createdAt: 1 },
+    { id: 'sav', name: 'Копилка', kind: 'savings', initial: 0, createdAt: 2 }
+  ], recurring: [
+    { id: 'rr', type: 'expense', amount: 1000, category: 'Связь', day: 5, active: true, accountId: 'card', startDate: '2026-12-05', nextDate: '2026-12-05', createdAt: 1 },
+    { id: 'rt', type: 'transfer', amount: 1000, day: 5, active: true, accountId: 'sav', toAccountId: 'card', startDate: '2026-12-05', nextDate: '2026-12-05', createdAt: 1 }
+  ] });
+  const ap = F.applyRecurring(man, '2026-12-10', { now: 7 });
+  assert.equal(ap.added, 0);
+  assert.equal(ap.data.recurring[0].nextDate, '2026-12-05');
+  assert.equal(ap.data.recurring[1].nextDate, '2026-12-05');
+
+  // группы без учёта регистра: «Банки», «банки», «  БАНКИ » — одна группа с первым написанием
+  let g = F.addAccount(F.emptyData(), { name: 'A', kind: 'card', group: 'Банки', initial: '100' }, { now: 1, id: 'ga' }).data;
+  g = F.addAccount(g, { name: 'B', kind: 'card', group: 'банки', initial: '200' }, { now: 2, id: 'gb' }).data;
+  g = F.addAccount(g, { name: 'C', kind: 'card', group: '  БАНКИ ', initial: '300' }, { now: 3, id: 'gc' }).data;
+  const gb = F.accountBalances(g);
+  const bankGroups = gb.groups.filter((x) => x.name !== '');
+  assert.equal(bankGroups.length, 1);
+  assert.equal(bankGroups[0].name, 'Банки');
+  assert.equal(bankGroups[0].total, 60000);
+  assert.deepEqual(bankGroups[0].accountIds, ['ga', 'gb', 'gc']);
+
+  // лимит проверяется только у «Кредитной карты»; у обычной карты мусор в лимите не мешает
+  const c0 = F.addAccount(F.emptyData(), { name: 'Обычная', kind: 'card', creditLimit: 'abc' }, { now: 1 });
+  assert.equal(c0.ok, true);
+  assert.equal('creditLimit' in c0.account, false);
+  const cr = F.addAccount(F.emptyData(), { name: 'Кред', kind: 'credit', creditLimit: '50 000' }, { now: 2, id: 'cr' });
+  assert.equal(cr.account.creditLimit, 5000000);
+  assert.equal(F.editAccount(cr.data, 'cr', { creditLimit: '' }, { now: 3 }).account.creditLimit, undefined);
+  // смена типа с кредитной карты на обычную убирает лимит
+  assert.equal('creditLimit' in F.editAccount(cr.data, 'cr', { kind: 'card' }, { now: 4 }).account, false);
+
+  // неизвестный счёт-источник регулярного платежа/перевода — битый шаблон, а не «Основной»
+  const ghost = F.normalizeData({ version: 1, transactions: [], accounts: [
+    { id: 'a1', name: 'A', kind: 'card', initial: 0, createdAt: 1 },
+    { id: 'a2', name: 'B', kind: 'card', initial: 0, createdAt: 2 }
+  ], recurring: [
+    { id: 'ok-t', type: 'transfer', amount: 100, day: 5, active: true, accountId: 'a1', toAccountId: 'a2', startDate: '2027-01-05', nextDate: '2027-01-05', createdAt: 1 },
+    { id: 'ghost-from', type: 'transfer', amount: 100, day: 5, active: true, accountId: 'ghost', toAccountId: 'a2', startDate: '2027-01-05', nextDate: '2027-01-05', createdAt: 1 },
+    { id: 'ghost-exp', type: 'expense', amount: 100, category: 'Связь', day: 5, active: true, accountId: 'ghost', startDate: '2027-01-05', nextDate: '2027-01-05', createdAt: 1 }
+  ] });
+  assert.deepEqual(ghost.recurring.map((r) => r.id), ['ok-t']);
+
+  // прогноз: у пункта есть счёт-источник, у перевода нет category; transfers считается
+  const rf = F.recurringForecast(ghost, '2026-12-01', { days: 60 });
+  assert.equal(rf.transfers, 1);
+  assert.equal(rf.items[0].accountId, 'a1');
+  assert.equal(rf.items[0].toAccountId, 'a2');
+  assert.equal('category' in rf.items[0], false);
+  // applyRecurring: у операции-перевода нет category
+  const ap2 = F.applyRecurring(ghost, '2027-01-10', { now: 5 });
+  assert.equal(ap2.added, 1);
+  assert.equal('category' in ap2.transactions[0], false);
+});
+
+
+test('0.7.12: прогноз согласован с архивом, фокус окна, null-дата и длинное тире', () => {
+  // активный перевод на архивный счёт не попадает в прогноз и не меняет свободные деньги
+  const archived = F.normalizeData({ version: 1, transactions: [], accounts: [
+    { id: 'card', name: 'Карта', kind: 'card', initial: 1000000, createdAt: 1 },
+    { id: 'old', name: 'Старая', kind: 'savings', initial: 0, archived: true, createdAt: 2 },
+    { id: 'sav', name: 'Копилка', kind: 'savings', initial: 0, createdAt: 3 }
+  ], recurring: [
+    { id: 'to-old', type: 'transfer', amount: 100000, day: 10, active: true, accountId: 'card', toAccountId: 'old', startDate: '2026-12-10', nextDate: '2026-12-10', createdAt: 1 },
+    { id: 'from-old', type: 'transfer', amount: 200000, day: 12, active: true, accountId: 'old', toAccountId: 'card', startDate: '2026-12-12', nextDate: '2026-12-12', createdAt: 1 },
+    { id: 'exp-old', type: 'expense', amount: 50000, category: 'Связь', day: 14, active: true, accountId: 'old', startDate: '2026-12-14', nextDate: '2026-12-14', createdAt: 1 },
+    { id: 'ok', type: 'transfer', amount: 30000, day: 15, active: true, accountId: 'card', toAccountId: 'sav', startDate: '2026-12-15', nextDate: '2026-12-15', createdAt: 1 }
+  ] });
+  const f = F.recurringForecast(archived, '2026-12-01', { days: 30 });
+  assert.deepEqual(f.items.map((i) => i.templateId), ['ok']);
+  assert.equal(f.expense, 0);
+  assert.equal(f.income, 0);
+  assert.equal(f.transfers, 1);
+  const fm = F.freeMoney(archived, '2026-12-05', { mode: 'month', anchor: '2026-12-05' });
+  assert.equal(fm.balance, 1000000);
+  assert.equal(fm.upcomingIncome, 0);
+  assert.equal(fm.upcomingExpense, 0);
+  assert.equal(fm.free, 1000000);
+  // applyRecurring по тем же данным тоже ничего не создаёт по архивным счетам
+  assert.equal(F.applyRecurring(archived, '2026-12-20', { now: 1 }).added, 1);
+
+  // editDebt с date: null / пробелами сохраняет прежнюю дату
+  const e = F.addDebt(F.emptyData(), { title: 'Дата', direction: 'owe', principal: '100', date: '2026-01-05' }, { now: 1, id: 'e1' }).data;
+  for (const d of [null, '   ', '']) {
+    const r = F.editDebt(e, 'e1', { date: d }, { now: 2, today: '2026-12-29' });
+    assert.equal(r.ok, true, 'дата ' + JSON.stringify(d));
+    assert.equal(r.debt.date, '2026-01-05');
+  }
+  assert.equal(F.editDebt(e, 'e1', { date: '2026-13-40' }, { now: 3 }).error, 'date');
+
+  // длинное тире (U+2014) и дефисы U+2010/U+2011 в сумме сверки
+  assert.equal(F.parseSignedAmountToKopecks('\u2014500'), -50000);
+  assert.equal(F.parseSignedAmountToKopecks('\u2010500'), -50000);
+  assert.equal(F.parseSignedAmountToKopecks('\u2011500'), -50000);
+
+  // перерисовка по смене дня также по фокусу окна
+  const app = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes('function refreshIfDayChanged()'), 'refreshIfDayChanged в app.js');
+  assert.ok(app.includes("window.addEventListener('focus', refreshIfDayChanged)"), 'focus → refreshIfDayChanged');
+  const vis = /visibilitychange'[\s\S]{0,400}refreshIfDayChanged\(\)/.exec(app);
+  assert.ok(vis, 'visibilitychange → refreshIfDayChanged');
 });
 
 function indexText(html) {

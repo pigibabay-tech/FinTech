@@ -173,6 +173,12 @@
         <svg class="icon rates-bar-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
       </button>
 
+      <button type="button" class="debt-bar" id="debtBar" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
+        <span class="debt-bar-text" id="debtBarText"></span>
+        <svg class="icon debt-bar-arrow" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+      </button>
+
       <section class="kpis" aria-label="Итоги за период">
         <div class="kpi">
           <div class="kpi-label"><svg class="icon" aria-hidden="true"><use href="#i-trending"></use></svg>Доходы</div>
@@ -207,6 +213,16 @@
         </div>
         <div id="goalList" class="goal-list"></div>
         <div id="goalEmpty" class="empty" hidden>Копите на отпуск, технику или подушку безопасности — укажите цель и отмечайте, сколько уже отложено.</div>
+      </section>
+
+      <section class="debt-section" id="debtsSection" aria-label="Долги и кредиты">
+        <div class="list-head">
+          <h2>Долги и кредиты</h2>
+          <span class="list-count" id="debtTotals"></span>
+          <button type="button" class="chip-btn" id="addDebtBtn">+ Добавить</button>
+        </div>
+        <div id="debtList" class="debt-list"></div>
+        <div id="debtEmpty" class="empty" hidden>Кредиты, рассрочки и долги знакомым: укажите сумму и срок, отмечайте платежи — приложение покажет остаток и напомнит о ближайшем платеже.</div>
       </section>
 
       <section class="plan-section" aria-label="План на месяц">
@@ -294,7 +310,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.11 · работает офлайн</div>
+      <div>FinTech 0.7.12 · работает офлайн</div>
     </footer>
   </div>
 
@@ -611,6 +627,137 @@
         <span class="spacer"></span>
         <button type="button" class="btn" id="goalCancelBtn">Отмена</button>
         <button type="submit" class="btn btn-primary" id="goalSaveBtn">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Долг или кредит (0.7.12) -->
+  <dialog id="debtDialog" class="sheet" aria-labelledby="debtDialogTitle">
+    <form class="sheet-inner" id="debtForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="debtDialogTitle">Новый долг</h2>
+        <button type="button" class="icon-btn ghost" id="debtCloseBtn" aria-label="Закрыть">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+
+      <div>
+        <label class="field-label" for="debtTitleInput">Название или контрагент</label>
+        <input id="debtTitleInput" name="title" type="text" class="field" maxlength="60" placeholder="Например, Сбер — ипотека или Иван" autocomplete="off" aria-describedby="debtError">
+      </div>
+
+      <div>
+        <span class="field-label">Направление</span>
+        <div class="type-seg" id="debtDirSeg" role="group" aria-label="Направление долга">
+          <button type="button" data-dir="owe" aria-pressed="true">Я должен</button>
+          <button type="button" data-dir="lend" aria-pressed="false">Мне должны</button>
+        </div>
+      </div>
+
+      <div id="debtFlowBlock">
+        <span class="field-label">Деньги по долгу</span>
+        <div class="type-seg" id="debtFlowSeg" role="group" aria-label="Движение денег по долгу">
+          <button type="button" data-flow="now" aria-pressed="true">Переходят сейчас</button>
+          <button type="button" data-flow="past" aria-pressed="false">Долг уже был</button>
+        </div>
+        <p class="note note-sm" id="debtFlowHint"></p>
+      </div>
+
+      <div id="debtAccountWrap">
+        <label class="field-label" for="debtAccountSelect">Счёт</label>
+        <select id="debtAccountSelect" class="field"></select>
+      </div>
+
+      <div class="row-2">
+        <div>
+          <label class="field-label" for="debtPrincipalInput">Сумма, ₽</label>
+          <input id="debtPrincipalInput" name="principal" type="text" inputmode="decimal" class="field" placeholder="0,00" maxlength="24" autocomplete="off">
+        </div>
+        <div id="debtPaidWrap">
+          <label class="field-label" for="debtPaidInput">Уже выплачено, ₽</label>
+          <input id="debtPaidInput" name="paid" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="row-2">
+        <div>
+          <label class="field-label" for="debtDateInput">Дата</label>
+          <input id="debtDateInput" name="date" type="date" class="field">
+        </div>
+        <div>
+          <label class="field-label" for="debtDueDateInput">Срок (необязательно)</label>
+          <input id="debtDueDateInput" name="dueDate" type="date" class="field">
+        </div>
+      </div>
+
+      <div>
+        <label class="field-label" for="debtRateInput">Ставка, % годовых (необязательно)</label>
+        <input id="debtRateInput" name="rate" type="text" inputmode="decimal" class="field" placeholder="Например, 12,5" maxlength="8" autocomplete="off">
+        <p class="note note-sm">Справочно: проценты банка приложение не начисляет — сумма долга меняется только платежами.</p>
+      </div>
+
+      <div class="row-2">
+        <div>
+          <label class="field-label" for="debtMonthlyInput">Ежемесячный платёж, ₽ (необязательно)</label>
+          <input id="debtMonthlyInput" name="monthlyPayment" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off">
+        </div>
+        <div>
+          <label class="field-label" for="debtDaySelect">День платежа</label>
+          <select id="debtDaySelect" class="field"></select>
+        </div>
+      </div>
+      <p class="note note-sm">Если указать ежемесячный платёж и день, приложение напомнит о платеже за 7 дней и в день платежа.</p>
+
+      <div>
+        <label class="field-label" for="debtNoteInput">Комментарий (необязательно)</label>
+        <input id="debtNoteInput" name="note" type="text" class="field" maxlength="200" placeholder="Например, квартира" autocomplete="off">
+      </div>
+
+      <div class="form-error" id="debtError" role="alert" hidden></div>
+
+      <div class="sheet-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="debtCancelBtn">Отмена</button>
+        <button type="submit" class="btn btn-primary" id="debtSaveBtn">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Платёж по долгу (0.7.12) -->
+  <dialog id="debtPayDialog" class="sheet sheet-sm" aria-labelledby="debtPayTitle">
+    <form class="sheet-inner" id="debtPayForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="debtPayTitle">Платёж по долгу</h2>
+        <button type="button" class="icon-btn ghost" id="debtPayCloseBtn" aria-label="Закрыть">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <p class="note" id="debtPayName"></p>
+      <p class="note reconcile-now" id="debtPayLeft"></p>
+      <div class="row-2">
+        <div>
+          <label class="field-label" for="debtPayAmountInput">Сумма платежа, ₽</label>
+          <input id="debtPayAmountInput" name="amount" type="text" inputmode="decimal" class="field" placeholder="0,00" maxlength="24" autocomplete="off" aria-describedby="debtPayError">
+        </div>
+        <div>
+          <label class="field-label" for="debtPayDateInput">Дата</label>
+          <input id="debtPayDateInput" name="date" type="date" class="field">
+        </div>
+      </div>
+      <div>
+        <label class="field-label" for="debtPayAccountSelect">Счёт</label>
+        <select id="debtPayAccountSelect" class="field"></select>
+      </div>
+      <div>
+        <label class="field-label" for="debtPayCommentInput">Комментарий в операции (необязательно)</label>
+        <input id="debtPayCommentInput" name="comment" type="text" class="field" maxlength="200" placeholder="По умолчанию: Платёж по долгу: …" autocomplete="off">
+      </div>
+      <p class="note note-sm" id="debtPayNote">Платёж создаст обычную операцию (категория «Другое»), долг уменьшится на сумму платежа.</p>
+      <div class="form-error" id="debtPayError" role="alert" hidden></div>
+      <div class="sheet-actions">
+        <button type="button" class="btn" id="debtPayCancelBtn">Отмена</button>
+        <span class="spacer"></span>
+        <button type="submit" class="btn btn-primary" id="debtPaySaveBtn">Внести платёж</button>
       </div>
     </form>
   </dialog>
@@ -1174,7 +1321,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,text/csv,text/plain" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.11.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.12.</p>
     </div>
   </dialog>
 

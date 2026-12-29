@@ -1143,6 +1143,86 @@ b { font-weight: 650; }
 .budget-act:hover, .goal-act:hover { background: var(--surface-2); }
 @media (max-width: 640px) { .budget-act, .goal-act { width: 44px; height: 44px; } }
 
+/* ============================ Долги и кредиты (0.7.12) ============================ */
+
+.debt-section { margin-top: 22px; }
+.debt-list { display: flex; flex-direction: column; gap: 8px; }
+.debt-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+.debt-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.debt-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: .92rem;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.debt-dir {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: .7rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.debt-dir.is-lend { color: var(--income); }
+.debt-nums { flex: none; font-size: .84rem; font-weight: 650; white-space: nowrap; }
+.debt-item.is-done .bar-fill { background: var(--income); }
+.debt-item.is-done .debt-left { color: var(--income); }
+.debt-item.is-overdue .debt-left { color: var(--expense); }
+.debt-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .8rem;
+}
+.debt-left { min-width: 0; overflow-wrap: anywhere; }
+.debt-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.debt-act { width: 36px; height: 36px; border-color: transparent; background: transparent; }
+.debt-act:hover { background: var(--surface-2); }
+.debt-pay-btn { margin-right: 4px; }
+@media (max-width: 640px) {
+  .debt-act { width: 44px; height: 44px; }
+  .debt-head { flex-wrap: wrap; }
+  .debt-nums { white-space: normal; text-align: right; }
+  .debt-foot { flex-wrap: wrap; }
+}
+.debt-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid #f59e0b;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, .12);
+  color: var(--text);
+  font: inherit;
+  font-size: .86rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.debt-bar:hover { border-color: #d97706; }
+.debt-bar .icon { width: 18px; height: 18px; flex: none; color: #f59e0b; }
+.debt-bar .debt-bar-arrow { color: var(--muted); margin-left: auto; }
+.debt-bar-text { min-width: 0; overflow-wrap: anywhere; }
+
 /* ============================ Свои категории ============================ */
 
 .field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

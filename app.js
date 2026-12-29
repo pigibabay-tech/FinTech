@@ -50,6 +50,14 @@
     budgetEditingId: null,
     formBudgetCategory: '',
     goalEditingId: null,
+    debtEditingId: null,
+    debtDirection: 'owe',
+    debtFlow: 'past',
+    debtFlowTouched: false,
+    debtAccountId: '',
+    debtPayId: null,
+    debtPayAccount: '',
+    renderedDay: '',
     catDialogType: 'expense',
     catDialogFrom: null,
     catManage: null,
@@ -3113,6 +3121,10 @@
     return (state.data.goals || []).find(function (g) { return g.id === id; }) || null;
   }
 
+  function findDebt(id) {
+    return (state.data.debts || []).find(function (d) { return d.id === id; }) || null;
+  }
+
   function renderBudgets() {
     const box = $('budgetList');
     clear(box);
@@ -3856,16 +3868,395 @@
     toast('Цель удалена');
   }
 
+  // ============================ Долги и кредиты (0.7.12) ============================
+
+  function formatRateBp(bp) {
+    const int = Math.floor(bp / 100);
+    const frac = bp % 100;
+    if (!frac) return String(int);
+    return String(int) + ',' + pad2(frac).replace(/0+$/, '');
+  }
+
+  function debtErrorText(code) {
+    if (code === 'title') return 'Введите название или контрагента (до ' + M.MAX_DEBT_TITLE_LEN + ' символов).';
+    if (code === 'direction') return 'Выберите направление: «Я должен» или «Мне должны».';
+    if (code === 'principal') return 'Введите сумму долга больше 0. Формат: 100000 или 100000,50.';
+    if (code === 'paid') return 'Выплачено — сумма от 0 и не больше суммы долга. При «Деньги переходят сейчас» долг новый: «Уже выплачено» — 0, а возвраты вносите после создания кнопкой «Возврат»/«Платёж».';
+    if (code === 'date') return 'Укажите корректную дату.';
+    if (code === 'account') return 'Выберите активный счёт, не в архиве.';
+    if (code === 'accountCurrency') return 'Движение денег по долгу — только через активный рублёвый счёт.';
+    if (code === 'type') return 'Проверьте данные долга и попробуйте ещё раз.';
+    if (code === 'dueDate') return 'Укажите корректный срок (не раньше даты долга) или оставьте поле пустым.';
+    if (code === 'rate') return 'Ставка — число от 0 до 1000 (до 2 знаков после запятой) или оставьте поле пустым.';
+    if (code === 'monthlyPayment') return 'Введите сумму ежемесячного платежа больше 0 или оставьте и платёж, и день пустыми.';
+    if (code === 'paymentDay') return 'Выберите день платежа (1–31), если указан ежемесячный платёж.';
+    if (code === 'note') return 'Комментарий слишком длинный (до 200 символов).';
+    if (code === 'limit') return 'Достигнут лимит долгов (' + M.MAX_DEBTS + ').';
+    return 'Не удалось сохранить долг.';
+  }
+
+  function showDebtError(msg) {
+    const el = $('debtError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function showDebtPayError(msg) {
+    const el = $('debtPayError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function debtPayErrorText(code, debtId) {
+    if (code === 'amount') return 'Введите сумму платежа больше 0. Формат: 15000 или 15000,50.';
+    if (code === 'date') return 'Укажите корректную дату платежа.';
+    if (code === 'comment') return 'Комментарий слишком длинный (до 200 символов).';
+    if (code === 'account') return 'Выберите счёт не в архиве.';
+    if (code === 'accountCurrency') return 'Платёж по долгу — только с рублёвого счёта.';
+    if (code === 'not_found') return 'Долг не найден.';
+    if (code === 'overpay') {
+      const d = debtId ? M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === debtId; }) : null;
+      const left = d ? M.formatKopecks(d.left) : '';
+      return left ? 'Сумма больше остатка — осталось ' + left + '.' : 'Сумма больше остатка долга.';
+    }
+    return 'Не удалось внести платёж.';
+  }
+
+  /** Напоминание о долгах на главной (0.7.12): ближайшие и просроченные. */
+  function renderDebtBar() {
+    const bar = $('debtBar');
+    if (!bar) return;
+    const summary = M.debtSummary(state.data, M.todayStr());
+    const list = summary.reminders || [];
+    bar.hidden = list.length === 0;
+    if (!list.length) { $('debtBarText').textContent = ''; return; }
+    const r = list[0];
+    let text;
+    if (r.kind === 'overdue') text = 'Срок истёк: ' + r.title + ' — ' + M.formatKopecks(r.amount);
+    else if (r.kind === 'due') {
+      text = (r.days === 0 ? 'Сегодня срок: ' : 'Срок через ' + r.days + ' ' + plural(r.days, ['день', 'дня', 'дней']) + ': ') +
+        r.title + ' — ' + M.formatKopecks(r.amount);
+    } else {
+      text = (r.days === 0 ? 'Сегодня платёж: ' : 'Платёж через ' + r.days + ' ' + plural(r.days, ['день', 'дня', 'дней']) + ': ') +
+        r.title + ' — ' + M.formatKopecks(r.amount);
+    }
+    if (list.length > 1) text += ' · и ещё ' + (list.length - 1);
+    $('debtBarText').textContent = text;
+  }
+
+  function renderDebts() {
+    const box = $('debtList');
+    if (!box) return;
+    clear(box);
+    const summary = M.debtSummary(state.data, M.todayStr());
+    // Активные долги — сверху, закрытые — внизу (как в аналогах).
+    const items = summary.items.slice().sort(function (a, b) {
+      return (a.done ? 1 : 0) - (b.done ? 1 : 0);
+    });
+    $('debtEmpty').hidden = items.length > 0;
+    const totals = $('debtTotals');
+    if (totals) {
+      const parts = [];
+      if (summary.owe > 0) parts.push('должен: ' + M.formatKopecks(summary.owe));
+      if (summary.lend > 0) parts.push('должны мне: ' + M.formatKopecks(summary.lend));
+      totals.textContent = parts.join(' · ');
+    }
+    items.forEach(function (d) {
+      const item = document.createElement('div');
+      item.className = 'debt-item' + (d.done ? ' is-done' : (d.overdue ? ' is-overdue' : ''));
+
+      const head = document.createElement('div');
+      head.className = 'debt-head';
+      const title = document.createElement('span');
+      title.className = 'debt-title';
+      title.textContent = d.title;
+      const dir = document.createElement('span');
+      dir.className = 'debt-dir' + (d.direction === 'lend' ? ' is-lend' : '');
+      dir.textContent = d.direction === 'owe' ? 'я должен' : 'мне должны';
+      const nums = document.createElement('span');
+      nums.className = 'debt-nums';
+      nums.textContent = 'выплачено ' + M.formatKopecks(d.paid) + ' из ' + M.formatKopecks(d.principal);
+      head.appendChild(title);
+      head.appendChild(dir);
+      head.appendChild(nums);
+
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.setAttribute('role', 'progressbar');
+      bar.setAttribute('aria-label', 'Долг: ' + d.title);
+      bar.setAttribute('aria-valuemin', '0');
+      bar.setAttribute('aria-valuemax', '100');
+      bar.setAttribute('aria-valuenow', String(Math.min(100, Math.round(d.share * 100))));
+      const fill = document.createElement('span');
+      fill.className = 'bar-fill';
+      fill.style.width = Math.min(100, Math.round(d.share * 100)) + '%';
+      bar.appendChild(fill);
+
+      const foot = document.createElement('div');
+      foot.className = 'debt-foot';
+      const left = document.createElement('span');
+      left.className = 'debt-left';
+      if (d.done) {
+        left.textContent = 'Долг закрыт' + (d.note ? ' · ' + d.note : '');
+      } else {
+        let text = 'Осталось ' + M.formatKopecks(d.left);
+        if (d.dueDate) {
+          text += ' · до ' + formatRuDate(d.dueDate);
+          if (d.overdue) text += ' (срок истёк)';
+          else if (d.daysLeft === 0) text += ' (сегодня)';
+          else if (d.daysLeft !== null) text += ' (' + d.daysLeft + ' ' + plural(d.daysLeft, ['день', 'дня', 'дней']) + ')';
+        }
+        if (d.nextPayment) {
+          text += ' · платёж ' + formatRuDate(d.nextPayment.date) + ' (' + M.formatKopecks(Math.min(d.monthlyPayment, d.left)) + ')';
+          if (d.nextPayment.days === 0) text += ' — сегодня';
+          else if (d.nextPayment.days <= 7) text += ' — через ' + d.nextPayment.days + ' ' + plural(d.nextPayment.days, ['день', 'дня', 'дней']);
+        }
+        if (d.rateBp) text += ' · ставка ' + formatRateBp(d.rateBp) + '%';
+        if (d.note) text += ' · ' + d.note;
+        left.textContent = text;
+      }
+
+      const actions = document.createElement('span');
+      actions.className = 'debt-actions';
+      if (!d.done) {
+        const pay = document.createElement('button');
+        pay.type = 'button';
+        pay.className = 'chip-btn debt-pay-btn';
+        pay.dataset.action = 'pay';
+        pay.dataset.id = d.id;
+        pay.textContent = d.direction === 'owe' ? 'Платёж' : 'Возврат';
+        pay.setAttribute('aria-label', (d.direction === 'owe' ? 'Внести платёж по долгу ' : 'Отметить возврат долга ') + d.title);
+        actions.appendChild(pay);
+      }
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'icon-btn ghost debt-act';
+      edit.dataset.action = 'edit';
+      edit.dataset.id = d.id;
+      edit.setAttribute('aria-label', 'Изменить долг ' + d.title);
+      edit.title = 'Изменить';
+      edit.appendChild(iconEl('edit'));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'icon-btn ghost debt-act';
+      del.dataset.action = 'delete';
+      del.dataset.id = d.id;
+      del.setAttribute('aria-label', 'Удалить долг ' + d.title);
+      del.title = 'Удалить';
+      del.appendChild(iconEl('trash'));
+      actions.appendChild(edit);
+      actions.appendChild(del);
+      foot.appendChild(left);
+      foot.appendChild(actions);
+
+      item.appendChild(head);
+      item.appendChild(bar);
+      item.appendChild(foot);
+      box.appendChild(item);
+    });
+  }
+
+  function renderDebtDir() {
+    const segs = document.querySelectorAll('#debtDirSeg button');
+    for (let i = 0; i < segs.length; i++) {
+      segs[i].setAttribute('aria-pressed', segs[i].dataset.dir === state.debtDirection ? 'true' : 'false');
+    }
+  }
+
+  /** Переключатель «Деньги переходят сейчас / Долг уже был» и счёт (0.7.12). */
+  function renderDebtFlow() {
+    const editing = !!state.debtEditingId;
+    const block = $('debtFlowBlock');
+    if (block) block.hidden = editing;
+    const segs = document.querySelectorAll('#debtFlowSeg button');
+    for (let i = 0; i < segs.length; i++) {
+      segs[i].setAttribute('aria-pressed', segs[i].dataset.flow === state.debtFlow ? 'true' : 'false');
+    }
+    const showAcc = !editing && state.debtFlow === 'now';
+    $('debtAccountWrap').hidden = !showAcc;
+    if (showAcc) {
+      state.debtAccountId = fillAccountSelect($('debtAccountSelect'), state.debtAccountId || lastUsedAccountId(), { rubOnly: true });
+    }
+    // 0.7.12: при «Деньги переходят сейчас» долг новый — «Уже выплачено» скрыто и равно 0.
+    const paidWrap = $('debtPaidWrap');
+    if (paidWrap) paidWrap.hidden = showAcc;
+    if (showAcc && $('debtPaidInput')) $('debtPaidInput').value = '';
+    const hint = $('debtFlowHint');
+    if (!hint) return;
+    if (editing) hint.textContent = '';
+    else if (state.debtFlow === 'past') hint.textContent = 'Долг уже был — остатки счетов не меняются; платежи по долгу будут создавать операции.';
+    else if (state.debtDirection === 'lend') hint.textContent = 'Сумма уйдёт со счёта — создастся расход «Дал в долг: …» (категория «Другое»).';
+    else hint.textContent = 'Сумма придёт на счёт — создастся доход «Занял: …» (категория «Другое»).';
+  }
+
+  function fillDebtDays() {
+    const sel = $('debtDaySelect');
+    if (!sel) return;
+    clear(sel);
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '—';
+    sel.appendChild(none);
+    for (let d = 1; d <= 31; d++) {
+      const o = document.createElement('option');
+      o.value = String(d);
+      o.textContent = d + (d === 31 ? ' (в коротких месяцах — последний день)' : '');
+      sel.appendChild(o);
+    }
+  }
+
+  function openDebtDialog(id) {
+    const d = id ? findDebt(id) : null;
+    if (id && !d) return;
+    state.debtEditingId = d ? d.id : null;
+    state.debtDirection = d ? d.direction : 'owe';
+    state.debtFlowTouched = false;
+    state.debtFlow = state.debtDirection === 'lend' ? 'now' : 'past';
+    state.debtAccountId = '';
+    if (!$('debtDaySelect').options.length) fillDebtDays();
+    $('debtDialogTitle').textContent = d ? 'Изменить долг' : 'Новый долг';
+    $('debtTitleInput').value = d ? d.title : '';
+    $('debtPrincipalInput').value = d ? formatAmountForInput(d.principal) : '';
+    $('debtPaidInput').value = d && d.paid ? formatAmountForInput(d.paid) : '';
+    $('debtDateInput').value = d ? d.date : M.todayStr();
+    $('debtDueDateInput').value = d ? (d.dueDate || '') : '';
+    $('debtRateInput').value = d && d.rateBp ? formatRateBp(d.rateBp) : '';
+    $('debtMonthlyInput').value = d && d.monthlyPayment ? formatAmountForInput(d.monthlyPayment) : '';
+    $('debtDaySelect').value = d && d.paymentDay ? String(d.paymentDay) : '';
+    $('debtNoteInput').value = d ? (d.note || '') : '';
+    renderDebtDir();
+    renderDebtFlow();
+    showDebtError('');
+    openDialog($('debtDialog'), $('debtTitleInput'));
+  }
+
+  function saveDebt(e) {
+    e.preventDefault();
+    const paidRaw = $('debtPaidInput').value.trim();
+    const dayRaw = $('debtDaySelect').value;
+    const input = {
+      title: $('debtTitleInput').value,
+      direction: state.debtDirection,
+      moneyFlow: state.debtFlow,
+      accountId: state.debtAccountId || ($('debtAccountSelect') ? $('debtAccountSelect').value : ''),
+      principal: $('debtPrincipalInput').value,
+      paid: paidRaw === '' ? '0' : paidRaw,
+      date: $('debtDateInput').value,
+      dueDate: $('debtDueDateInput').value,
+      rate: $('debtRateInput').value,
+      monthlyPayment: $('debtMonthlyInput').value,
+      paymentDay: dayRaw === '' ? '' : Number(dayRaw),
+      note: $('debtNoteInput').value
+    };
+    const now = Date.now();
+    const res = state.debtEditingId
+      ? M.editDebt(state.data, state.debtEditingId, input, { now: now, today: M.todayStr() })
+      : M.addDebt(state.data, input, { now: now, today: M.todayStr() });
+    if (!res.ok) {
+      showDebtError(debtErrorText(res.error));
+      if (res.error === 'title') $('debtTitleInput').focus();
+      else if (res.error === 'principal') $('debtPrincipalInput').focus();
+      else if (res.error === 'paid') $('debtPaidInput').focus();
+      else if (res.error === 'date') $('debtDateInput').focus();
+      else if (res.error === 'dueDate') $('debtDueDateInput').focus();
+      else if (res.error === 'rate') $('debtRateInput').focus();
+      else if (res.error === 'monthlyPayment') $('debtMonthlyInput').focus();
+      else if (res.error === 'paymentDay') $('debtDaySelect').focus();
+      else if (res.error === 'note') $('debtNoteInput').focus();
+      else if (res.error === 'account' || res.error === 'accountCurrency') $('debtAccountSelect').focus();
+      else $('debtTitleInput').focus();
+      return;
+    }
+    state.data = res.data;
+    persist();
+    closeDialog($('debtDialog'));
+    renderAll();
+    updateDataDialog();
+    let msg = state.debtEditingId ? 'Долг изменён' : 'Долг добавлен';
+    if (!state.debtEditingId && res.tx) {
+      msg += res.tx.type === 'expense'
+        ? ' — расход −' + M.formatKopecks(res.tx.amount)
+        : ' — доход +' + M.formatKopecks(res.tx.amount);
+    }
+    toast(msg);
+  }
+
+  function deleteDebt(id) {
+    const d = findDebt(id);
+    if (!d) return;
+    if (!window.confirm('Удалить долг «' + d.title + '»? Уже созданные операции останутся.')) return;
+    const res = M.removeDebt(state.data, id);
+    if (!res.ok) { toast('Не удалось удалить долг', 'error'); return; }
+    state.data = res.data;
+    persist();
+    renderAll();
+    updateDataDialog();
+    toast('Долг удалён');
+  }
+
+  function openDebtPayDialog(id) {
+    const d = findDebt(id);
+    if (!d) return;
+    const st = M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === id; });
+    if (!st) return;
+    if (st.done) { toast('Долг уже закрыт', 'error'); return; }
+    state.debtPayId = id;
+    $('debtPayTitle').textContent = d.direction === 'owe' ? 'Платёж по долгу' : 'Возврат долга';
+    $('debtPayName').textContent = 'Долг: ' + st.title + (d.direction === 'owe' ? ' · я должен' : ' · мне должны');
+    $('debtPayLeft').textContent = 'Осталось: ' + M.formatKopecks(st.left) + ' из ' + M.formatKopecks(st.principal);
+    $('debtPayAmountInput').value = formatAmountForInput(st.left);
+    $('debtPayDateInput').value = M.todayStr();
+    state.debtPayAccount = fillAccountSelect($('debtPayAccountSelect'), state.debtPayAccount || lastUsedAccountId(), { rubOnly: true });
+    $('debtPayCommentInput').value = '';
+    $('debtPayNote').textContent = d.direction === 'owe'
+      ? 'Платёж создаст обычную операцию-расход (категория «Другое»), долг уменьшится на сумму платежа.'
+      : 'Возврат создаст обычную операцию-доход (категория «Возврат»), долг уменьшится на сумму платежа.';
+    showDebtPayError('');
+    openDialog($('debtPayDialog'), $('debtPayAmountInput'));
+  }
+
+  function submitDebtPay(e) {
+    e.preventDefault();
+    const id = state.debtPayId;
+    if (!id) return;
+    const res = M.addDebtPayment(state.data, id, {
+      amount: $('debtPayAmountInput').value,
+      date: $('debtPayDateInput').value,
+      accountId: $('debtPayAccountSelect').value,
+      comment: $('debtPayCommentInput').value
+    }, { now: Date.now(), today: M.todayStr() });
+    if (!res.ok) {
+      showDebtPayError(debtPayErrorText(res.error, id));
+      if (res.error === 'amount' || res.error === 'overpay') $('debtPayAmountInput').focus();
+      else if (res.error === 'date') $('debtPayDateInput').focus();
+      else if (res.error === 'account' || res.error === 'accountCurrency') $('debtPayAccountSelect').focus();
+      else if (res.error === 'comment') $('debtPayCommentInput').focus();
+      return;
+    }
+    state.debtPayId = null;
+    state.data = res.data;
+    persist();
+    closeDialog($('debtPayDialog'));
+    renderAll();
+    updateDataDialog();
+    const closed = res.debt.paid >= res.debt.principal;
+    toast((res.tx.type === 'income' ? 'Возврат внесён: доход +' : 'Платёж внесён: расход −') + M.formatKopecks(res.tx.amount) + (closed ? ' · долг закрыт' : ''));
+  }
+
   function renderAll() {
     if (state.onStart) {
       $('welcome').hidden = true;
       $('dashboard').hidden = true;
       return;
     }
+    state.renderedDay = M.todayStr();
     const hasAny = state.data.transactions.length > 0 || (state.data.recurring || []).length > 0 ||
       (state.data.budgets || []).length > 0 || (state.data.goals || []).length > 0 ||
       (state.data.accounts || []).length > 0 || (state.data.plans || []).length > 0 ||
-      (state.data.templates || []).length > 0 || !!state.data.categories ||
+      (state.data.templates || []).length > 0 || (state.data.debts || []).length > 0 ||
+      !!state.data.categories ||
       !!state.data.subcategories || !!state.data.categoryStyles || monthStartValue() > 1;
     $('welcome').hidden = hasAny;
     $('dashboard').hidden = !hasAny;
@@ -3873,12 +4264,14 @@
     if (!hasAny) return;
     renderAccounts();
     renderRatesBar();
+    renderDebtBar();
     renderPeriodBar();
     renderKpis();
     renderAdvice();
     renderFreeLine();
     renderBudgets();
     renderGoals();
+    renderDebts();
     renderPlans();
     renderCharts();
     renderAccountFilter();
@@ -4471,19 +4864,22 @@
 
   /** Группы счетов для отображения (0.7.11): именованные первыми, «Без группы» в конце. */
   function accountGroupsOf(items, bal) {
-    const byName = Object.create(null);
+    // 0.7.12: группы без учёта регистра («Банки» и «банки» — одна группа, имя — первое встреченное).
+    const byKey = Object.create(null);
     const order = [];
     items.forEach(function (a) {
-      const g = a.group || '';
-      if (!byName[g]) { byName[g] = []; order.push(g); }
-      byName[g].push(a);
+      const name = a.group || '';
+      const key = name.toLowerCase();
+      if (!byKey[key]) { byKey[key] = { name: name, items: [] }; order.push(key); }
+      byKey[key].items.push(a);
     });
-    const named = order.filter(function (g) { return g !== ''; });
+    const named = order.filter(function (k) { return k !== ''; });
     const ordered = named.concat(order.indexOf('') !== -1 ? [''] : []);
-    return ordered.map(function (name) {
-      const ginfo = (bal.groups || []).find(function (x) { return x.name === name; }) || null;
+    return ordered.map(function (key) {
+      const g = byKey[key];
+      const ginfo = (bal.groups || []).find(function (x) { return (x.name || '').toLowerCase() === key; }) || null;
       return {
-        name: name, items: byName[name],
+        name: g.name, items: g.items,
         total: ginfo ? ginfo.total : 0,
         complete: ginfo ? ginfo.complete : true,
         missingRates: ginfo ? ginfo.missingRates : []
@@ -4698,6 +5094,10 @@
     if (code === 'not_found') return 'Счёт не найден.';
     if (code === 'archived') return 'Счёт в архиве — сначала верните его из архива.';
     if (code === 'rate') return 'Не задан курс для валюты счёта — откройте «Курсы валют» и задайте курс.';
+    if (code === 'fxAmount') return 'Разница слишком мала: в рублях это меньше копейки. Для дешёвой валюты сверка недоступна — измените остаток или проверьте курс.';
+    if (code === 'account' || code === 'accountCurrency') return 'Счёт недоступен для операции — выберите активный рублёвый счёт.';
+    if (code === 'comment') return 'Комментарий слишком длинный (до 200 символов).';
+    if (code === 'date') return 'Укажите корректную дату.';
     return 'Не удалось сверить баланс.';
   }
 
@@ -4806,6 +5206,9 @@
   function updateAccountKindUi() {
     const wrap = $('accountCreditWrap');
     if (wrap) wrap.hidden = state.accountKind !== 'credit';
+    // 0.7.12: лимит относится только к «Кредитной карте» — у другого типа очищаем,
+    // чтобы скрытое поле не мешало сохранению.
+    if (state.accountKind !== 'credit' && $('accountCreditLimitInput')) $('accountCreditLimitInput').value = '';
   }
 
   /** Подсказки существующих групп счетов в форме счёта (0.7.11). */
@@ -4924,7 +5327,10 @@
     renderAccountsList();
     if ($('txDialog').open) renderForm();
     if ($('recDialog').open) renderRecForm();
-    toast(res.account.archived ? 'Счёт в архиве: ' + res.account.name : 'Счёт возвращён: ' + res.account.name);
+    const offRec = res.disabledRecurring || 0;
+    toast(res.account.archived
+      ? 'Счёт в архиве: ' + res.account.name + (offRec > 0 ? ' · регулярных платежей выключено: ' + offRec : '')
+      : 'Счёт возвращён: ' + res.account.name);
   }
 
   function deleteAccountById(id) {
@@ -5108,6 +5514,7 @@
     const an = (state.data.accounts || []).length;
     const pn = (state.data.plans || []).length;
     const tn = (state.data.templates || []).length;
+    const dn = (state.data.debts || []).length;
     const hasSubs = !!state.data.subcategories;
     const hasStyles = !!state.data.categoryStyles;
     const ms = monthStartValue();
@@ -5121,6 +5528,7 @@
     if (tn) extras.push('шаблонов: ' + tn);
     if (bn) extras.push('бюджетов: ' + bn);
     if (gn) extras.push('целей: ' + gn);
+    if (dn) extras.push('долгов: ' + dn);
     if (catCount) extras.push('категорий: ' + catCount);
     $('dataCount').textContent = extras.length ? (n + ' (' + extras.join(', ') + ')') : String(n);
     const settingsSub = $('dataSettingsSub');
@@ -5164,7 +5572,7 @@
           : 'Не выбрана — выберите папку с CSV-выписками';
       }
     }
-    const empty = n === 0 && rn === 0 && bn === 0 && gn === 0 && !hasCats && !hasSubs && !hasStyles &&
+    const empty = n === 0 && rn === 0 && bn === 0 && gn === 0 && dn === 0 && !hasCats && !hasSubs && !hasStyles &&
       tn === 0 && an === 0 && pn === 0 && !hasSettings;
     $('exportBtn').disabled = empty;
     $('exportCsvBtn').disabled = n === 0;
@@ -5180,6 +5588,7 @@
       if (tn) parts.push('шаблонов: ' + tn);
       if (bn) parts.push('бюджетов: ' + bn);
       if (gn) parts.push('целей: ' + gn);
+      if (dn) parts.push('долгов: ' + dn);
       if (hasCats || hasSubs || hasStyles) parts.push('настройки категорий');
       if (hasSettings) parts.push('настройки периода');
       $('clearSub').textContent = 'Будет удалено — ' + parts.join(', ');
@@ -5357,11 +5766,12 @@
     const budCount = (res.data && res.data.budgets) ? res.data.budgets.length : 0;
     const goalCount = (res.data && res.data.goals) ? res.data.goals.length : 0;
     const tplCount = (res.data && res.data.templates) ? res.data.templates.length : 0;
+    const debtCount = (res.data && res.data.debts) ? res.data.debts.length : 0;
     const hasCats = !!(res.data && res.data.categories);
     const catCount = hasCats ? res.data.categories.expense.length + res.data.categories.income.length : 0;
     const hasCatExtras = !!(res.data && (res.data.subcategories || res.data.categoryStyles));
     const hasSettings = !!(res.data && res.data.settings);
-    if (res.imported === 0 && recCount === 0 && budCount === 0 && goalCount === 0 && tplCount === 0 && !hasCats && !hasCatExtras && accCount === 0 && planCount === 0 && !hasSettings) {
+    if (res.imported === 0 && recCount === 0 && budCount === 0 && goalCount === 0 && tplCount === 0 && debtCount === 0 && !hasCats && !hasCatExtras && accCount === 0 && planCount === 0 && !hasSettings) {
       toast('В файле не найдено ни одной корректной операции' + (res.skipped ? ' (битых записей: ' + res.skipped + ')' : ''), 'error');
       return;
     }
@@ -5372,16 +5782,17 @@
     const curBud = (state.data.budgets || []).length;
     const curGoal = (state.data.goals || []).length;
     const curTpl = (state.data.templates || []).length;
+    const curDebt = (state.data.debts || []).length;
     const curHasCats = !!state.data.categories;
     const curCatCount = curHasCats ? state.data.categories.expense.length + state.data.categories.income.length : 0;
     const curHasCatExtras = !!(state.data.subcategories || state.data.categoryStyles);
     const curHasSettings = monthStartValue() > 1;
-    if (cur + curRec + curBud + curGoal + curTpl + curAcc + curPlan > 0 || curHasCats || curHasCatExtras || curHasSettings) {
-      const msg = 'Заменить текущие данные (операций: ' + cur + ', счетов: ' + curAcc + ', планов: ' + curPlan + ', регулярных: ' + curRec + ', шаблонов: ' + curTpl + ', бюджетов: ' + curBud + ', целей: ' + curGoal +
+    if (cur + curRec + curBud + curGoal + curTpl + curAcc + curPlan + curDebt > 0 || curHasCats || curHasCatExtras || curHasSettings) {
+      const msg = 'Заменить текущие данные (операций: ' + cur + ', счетов: ' + curAcc + ', планов: ' + curPlan + ', регулярных: ' + curRec + ', шаблонов: ' + curTpl + ', бюджетов: ' + curBud + ', целей: ' + curGoal + ', долгов: ' + curDebt +
         (curHasCats ? ', категорий: ' + curCatCount : '') +
         (curHasCatExtras ? ', подкатегории и оформление' : '') +
         (curHasSettings ? ', настройки периода' : '') +
-        ') данными из файла (операций: ' + res.imported + ', счетов: ' + accCount + ', планов: ' + planCount + ', регулярных: ' + recCount + ', шаблонов: ' + tplCount + ', бюджетов: ' + budCount + ', целей: ' + goalCount +
+        ') данными из файла (операций: ' + res.imported + ', счетов: ' + accCount + ', планов: ' + planCount + ', регулярных: ' + recCount + ', шаблонов: ' + tplCount + ', бюджетов: ' + budCount + ', целей: ' + goalCount + ', долгов: ' + debtCount +
         (hasCats ? ', категорий: ' + catCount : '') +
         (hasCatExtras ? ', подкатегории и оформление' : '') +
         (hasSettings ? ', настройки периода' : '') + ')' +
@@ -5397,6 +5808,7 @@
       (recCount ? ', регулярных: ' + recCount : '') +
       (tplCount ? ', шаблонов: ' + tplCount : '') +
       (budCount ? ', бюджетов: ' + budCount : '') + (goalCount ? ', целей: ' + goalCount : '') +
+      (debtCount ? ', долгов: ' + debtCount : '') +
       (hasCats ? ', категорий: ' + catCount : '') +
       (hasSettings ? ', настройки периода' : '') +
       (res.skipped ? ', пропущено битых: ' + res.skipped : ''));
@@ -5410,10 +5822,11 @@
     const bn = (state.data.budgets || []).length;
     const gn = (state.data.goals || []).length;
     const tn = (state.data.templates || []).length;
+    const dn = (state.data.debts || []).length;
     const hasCats = !!state.data.categories;
     const hasCatExtras = !!(state.data.subcategories || state.data.categoryStyles);
     const hasSettings = monthStartValue() > 1;
-    if (!n && !rn && !bn && !gn && !tn && !hasCats && !hasCatExtras && !an && !pln && !hasSettings) return;
+    if (!n && !rn && !bn && !gn && !tn && !dn && !hasCats && !hasCatExtras && !an && !pln && !hasSettings) return;
     const what = [];
     if (n) what.push('операции (' + n + ')');
     if (an) what.push('счета (' + an + ')');
@@ -5422,6 +5835,7 @@
     if (tn) what.push('шаблоны операций (' + tn + ')');
     if (bn) what.push('бюджеты (' + bn + ')');
     if (gn) what.push('цели (' + gn + ')');
+    if (dn) what.push('долги и кредиты (' + dn + ')');
     if (hasCats || hasCatExtras) what.push('настройки категорий');
     if (hasSettings) what.push('настройки периода');
     const where = state.profile && state.profile.name ? ' в профиле «' + state.profile.name + '»' : ' с этого устройства';
@@ -5740,10 +6154,11 @@
     const budCount = (res.data && res.data.budgets) ? res.data.budgets.length : 0;
     const goalCount = (res.data && res.data.goals) ? res.data.goals.length : 0;
     const tplCount = (res.data && res.data.templates) ? res.data.templates.length : 0;
+    const debtCount = (res.data && res.data.debts) ? res.data.debts.length : 0;
     const hasCats = !!(res.data && res.data.categories);
     const hasCatExtras = !!(res.data && (res.data.subcategories || res.data.categoryStyles));
     const hasSettings = !!(res.data && res.data.settings);
-    if (res.imported === 0 && recCount === 0 && budCount === 0 && goalCount === 0 && tplCount === 0 && !hasCats && !hasCatExtras && accCount === 0 && planCount === 0 && !hasSettings) {
+    if (res.imported === 0 && recCount === 0 && budCount === 0 && goalCount === 0 && tplCount === 0 && debtCount === 0 && !hasCats && !hasCatExtras && accCount === 0 && planCount === 0 && !hasSettings) {
       toast('В файле не найдено ни одной корректной операции' + (res.skipped ? ' (битых записей: ' + res.skipped + ')' : ''), 'error');
       return;
     }
@@ -5762,6 +6177,7 @@
       (accCount ? ', счетов — ' + accCount : '') +
       (planCount ? ', планов — ' + planCount : '') +
       (tplCount ? ', шаблонов — ' + tplCount : '') +
+      (debtCount ? ', долгов — ' + debtCount : '') +
       (hasSettings ? ', настройки периода' : '') +
       (res.skipped ? ', пропущено битых: ' + res.skipped : ''));
   }
@@ -5773,6 +6189,11 @@
     if (dir > 0 && !M.canGoForward(state.view, today, monthStartValue())) return;
     state.view.anchor = M.shiftAnchor(state.view, dir, monthStartValue());
     renderAll();
+  }
+
+  /** 0.7.12: если с последнего рендера сменилась дата — перерисовать (дни, напоминания, «сегодня»). */
+  function refreshIfDayChanged() {
+    if (!state.onStart && !document.hidden && state.renderedDay !== M.todayStr()) renderAll();
   }
 
   function onModeClick(mode) {
@@ -5832,6 +6253,59 @@
     $('goalCloseBtn').addEventListener('click', function () { closeDialog($('goalDialog')); });
     ['goalTitleInput', 'goalTargetInput', 'goalSavedInput', 'goalDeadlineInput'].forEach(function (id) {
       $(id).addEventListener('input', function () { if (!$('goalError').hidden) showGoalError(''); });
+    });
+
+    // Долги и кредиты (0.7.12)
+    $('addDebtBtn').addEventListener('click', function () { openDebtDialog(); });
+    $('debtList').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn || !btn.dataset.id) return;
+      if (btn.dataset.action === 'edit') openDebtDialog(btn.dataset.id);
+      else if (btn.dataset.action === 'delete') deleteDebt(btn.dataset.id);
+      else if (btn.dataset.action === 'pay') openDebtPayDialog(btn.dataset.id);
+    });
+    $('debtForm').addEventListener('submit', saveDebt);
+    $('debtCancelBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
+    $('debtCloseBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
+    $('debtDirSeg').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-dir]');
+      if (!btn) return;
+      state.debtDirection = btn.dataset.dir;
+      if (!state.debtFlowTouched) state.debtFlow = state.debtDirection === 'lend' ? 'now' : 'past';
+      renderDebtDir();
+      renderDebtFlow();
+      if (!$('debtError').hidden) showDebtError('');
+    });
+    $('debtFlowSeg').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-flow]');
+      if (!btn) return;
+      state.debtFlow = btn.dataset.flow;
+      state.debtFlowTouched = true;
+      renderDebtFlow();
+      if (!$('debtError').hidden) showDebtError('');
+    });
+    $('debtAccountSelect').addEventListener('change', function (e) {
+      state.debtAccountId = e.target.value;
+      if (!$('debtError').hidden) showDebtError('');
+    });
+    ['debtTitleInput', 'debtPrincipalInput', 'debtPaidInput', 'debtDateInput', 'debtDueDateInput',
+      'debtRateInput', 'debtMonthlyInput', 'debtDaySelect', 'debtNoteInput'].forEach(function (id) {
+      $(id).addEventListener('input', function () { if (!$('debtError').hidden) showDebtError(''); });
+      $(id).addEventListener('change', function () { if (!$('debtError').hidden) showDebtError(''); });
+    });
+    $('debtPayForm').addEventListener('submit', submitDebtPay);
+    $('debtPayCancelBtn').addEventListener('click', function () { state.debtPayId = null; closeDialog($('debtPayDialog')); });
+    $('debtPayCloseBtn').addEventListener('click', function () { state.debtPayId = null; closeDialog($('debtPayDialog')); });
+    $('debtPayAccountSelect').addEventListener('change', function (e) {
+      state.debtPayAccount = e.target.value;
+      if (!$('debtPayError').hidden) showDebtPayError('');
+    });
+    ['debtPayAmountInput', 'debtPayDateInput', 'debtPayCommentInput'].forEach(function (id) {
+      $(id).addEventListener('input', function () { if (!$('debtPayError').hidden) showDebtPayError(''); });
+    });
+    $('debtBar').addEventListener('click', function () {
+      const sec = $('debtsSection');
+      if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
 
     $('prevBtn').addEventListener('click', function () { shiftPeriod(-1); });
@@ -6181,7 +6655,7 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
       if (d) d.addEventListener('click', function (e) { if (e.target === d) closeDialog(d); });
     });
@@ -6426,8 +6900,13 @@
         applyDueRecurring(false);
         maybeAutoUpdateRates();
         onAutomationResume();
+        // 0.7.12: приложение могло висеть в фоне через полночь — дни/напоминания
+        // по долгам (и остальное «сегодня») перерисовываем, если дата сменилась.
+        refreshIfDayChanged();
       }
     });
+    // Тот же пересчёт по смене дня, если окно оставалось видимым и вернули фокус.
+    window.addEventListener('focus', refreshIfDayChanged);
 
     // Горячая клавиша N (и Т в русской раскладке) — новая операция
     document.addEventListener('keydown', function (e) {
