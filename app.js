@@ -1235,6 +1235,13 @@
     return c !== M.BASE_CURRENCY ? M.formatForeign(kopecks, c) : fmt(kopecks);
   }
 
+  /** Кредитная карта: «доступно X из Y» и предупреждение при превышении лимита (0.7.15). */
+  function creditAvailText(a) {
+    const c = a.currency;
+    const tail = a.available < 0 ? ' · превышение лимита на ' + fmtAcc(-a.available, c) : '';
+    return 'доступно ' + fmtAcc(Math.max(0, a.available), c) + ' из ' + fmtAcc(a.creditLimit, c) + tail;
+  }
+
   function displayCurrencyLabel(code) {
     const c = M.normalizeDisplayCurrency(code);
     if (c === M.BASE_CURRENCY) return 'Рубли (₽)';
@@ -2583,7 +2590,7 @@
       td3.textContent = fmt(c.prevAmount);
       const td4 = document.createElement('td');
       td4.className = 'num' + (c.delta > 0 ? ' up' : (c.delta < 0 ? ' down' : ''));
-      td4.textContent = c.delta === 0 ? '0,00 ₽' : ((c.delta > 0 ? '+' : '−') + fmt(Math.abs(c.delta)));
+      td4.textContent = c.delta === 0 ? fmt(0) : ((c.delta > 0 ? '+' : '−') + fmt(Math.abs(c.delta)));
       tr.appendChild(td1);
       tr.appendChild(td2);
       tr.appendChild(td3);
@@ -4067,7 +4074,8 @@
     if (code === 'not_found') return 'Долг не найден.';
     if (code === 'overpay') {
       const d = debtId ? M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === debtId; }) : null;
-      const left = d ? fmt(d.left) : '';
+      // Поле платежа — в рублях, поэтому и остаток в подсказке об ошибке — в рублях (0.7.15).
+      const left = d ? M.formatKopecks(d.left) : '';
       return left ? 'Сумма больше остатка — осталось ' + left + '.' : 'Сумма больше остатка долга.';
     }
     return 'Не удалось внести платёж.';
@@ -4354,7 +4362,9 @@
     state.debtPayId = id;
     $('debtPayTitle').textContent = d.direction === 'owe' ? 'Платёж по долгу' : 'Возврат долга';
     $('debtPayName').textContent = 'Долг: ' + st.title + (d.direction === 'owe' ? ' · я должен' : ' · мне должны');
-    $('debtPayLeft').textContent = 'Осталось: ' + fmt(st.left) + ' из ' + fmt(st.principal);
+    // Поле «Сумма платежа, ₽» — в рублях, поэтому и остаток показываем в рублях (0.7.15),
+    // как и «Сейчас в приложении» в сверке.
+    $('debtPayLeft').textContent = 'Осталось: ' + M.formatKopecks(st.left) + ' из ' + M.formatKopecks(st.principal);
     $('debtPayAmountInput').value = formatAmountForInput(st.left);
     $('debtPayDateInput').value = M.todayStr();
     state.debtPayAccount = fillAccountSelect($('debtPayAccountSelect'), state.debtPayAccount || lastUsedAccountId(), { rubOnly: true });
@@ -4900,6 +4910,8 @@
         }
         input.rate = pr.rate;
       } else {
+        // 0.7.15: явный сброс валюты — иначе при правке валютного перевода в рублёвый модель унаследует старую валюту.
+        input.currency = '';
         input.amount = $('amountInput').value;
       }
       if (accCur !== toCur) {
@@ -4928,6 +4940,8 @@
           }
           input.rate = pr.rate;
         } else {
+          // 0.7.15: явный сброс валюты — иначе при правке валютной операции в рубли модель унаследует старую валюту.
+          input.currency = '';
           input.amount = $('amountInput').value;
         }
       }
@@ -5090,8 +5104,7 @@
       if (a.kind === 'credit' && a.creditLimit > 0) {
         const cr = document.createElement('span');
         cr.className = 'account-card-credit';
-        cr.textContent = 'долг ' + fmtAcc(a.debt, a.currency) + ' · доступно ' +
-          fmtAcc(Math.max(0, a.available), a.currency) + ' из ' + fmtAcc(a.creditLimit, a.currency);
+        cr.textContent = 'долг ' + fmtAcc(a.debt, a.currency) + ' · ' + creditAvailText(a);
         main.appendChild(cr);
       }
       card.appendChild(ic);
@@ -5166,9 +5179,7 @@
       meta.className = 'account-row-meta';
       let metaText = accountKindInfo(a.kind).label + ' · ' + fmtAcc(a.balance, a.currency);
       if (a.kind === 'credit' && a.creditLimit > 0) {
-        metaText += ' · долг ' + fmtAcc(a.debt, a.currency) +
-          ' · доступно ' + fmtAcc(Math.max(0, a.available), a.currency) +
-          ' из ' + fmtAcc(a.creditLimit, a.currency);
+        metaText += ' · долг ' + fmtAcc(a.debt, a.currency) + ' · ' + creditAvailText(a);
       }
       metaText += a.currency !== M.BASE_CURRENCY && a.balanceRub !== null
         ? ' (≈ ' + fmt(a.balanceRub) + ')'

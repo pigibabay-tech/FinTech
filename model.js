@@ -2770,7 +2770,13 @@
     const prevCurrency = prev.currency || '';
     const prevType = prev.type;
     const inherit = prevType === 'transfer';
-    const curPatch = patch.currency !== undefined ? patch.currency : (merged.type === 'transfer' && !inherit ? '' : prevCurrency);
+    // 0.7.15: валюту наследуем только при том же типе; смена «перевод → расход/доход» или
+    // наоборот валюту перевода/операции не тянет (явный patch.currency всегда главнее).
+    const curPatch = patch.currency !== undefined
+      ? patch.currency
+      : (prevType === 'transfer'
+        ? (merged.type === 'transfer' ? prevCurrency : '')
+        : (merged.type === 'transfer' ? '' : prevCurrency));
     const nextCur = normalizeCurrencyCode(curPatch);
     if (merged.type === 'transfer') {
       // 0.7.4: перевод в валюте счёта-источника и кросс-валютное зачисление.
@@ -2810,11 +2816,12 @@
       if (hasFx) {
         if (patch.fxAmountKopecks !== undefined) merged.fxAmountKopecks = patch.fxAmountKopecks;
         else merged.fxAmount = patch.fxAmount;
-      } else if (nextCur === prevCurrency && prev.fxAmount !== undefined) {
+      } else if (nextCur === prevCurrency && prevType !== 'transfer' && prev.fxAmount !== undefined) {
         merged.fxAmountKopecks = prev.fxAmount;
       }
       // При смене валюты курс прошлой валюты не подходит — нужен новый (иначе ошибка rate).
-      merged.rate = patch.rate !== undefined ? patch.rate : (nextCur === prevCurrency ? prev.rate : undefined);
+      // Из перевода (prevType === 'transfer') валюту/курс не наследуем.
+      merged.rate = patch.rate !== undefined ? patch.rate : (nextCur === prevCurrency && prevType !== 'transfer' ? prev.rate : undefined);
       // Split-операция в валюте не поддерживается: прежние части переносим,
       // чтобы buildTransaction вернул ошибку splits (снять — patch.splits = []).
       if (patch.splits !== undefined) merged.splits = patch.splits;
