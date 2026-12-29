@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.16'; // 0.7.16: версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.17'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -1444,6 +1444,9 @@
     if (!Number.isSafeInteger(raw.principal) || raw.principal <= 0 || raw.principal > MAX_AMOUNT_KOPECKS) return null;
     const paid = (raw.paid === undefined || raw.paid === null) ? 0 : raw.paid;
     if (!Number.isSafeInteger(paid) || paid < 0 || paid > raw.principal) return null;
+    // 0.7.17: прощённая часть долга (списан остаток без платежа).
+    const forgiven = (raw.forgiven === undefined || raw.forgiven === null) ? 0 : raw.forgiven;
+    if (!Number.isSafeInteger(forgiven) || forgiven < 0 || paid + forgiven > raw.principal) return null;
     if (typeof raw.date !== 'string' || !isValidDateStr(raw.date)) return null;
     const date = raw.date;
     let dueDate = typeof raw.dueDate === 'string' ? raw.dueDate.trim() : '';
@@ -1471,6 +1474,7 @@
     let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
     if (!id) id = 'debt-' + idx;
     const out = { id, title, direction, principal: raw.principal, paid, date, createdAt };
+    if (forgiven) out.forgiven = forgiven;
     if (dueDate) out.dueDate = dueDate;
     if (rateBp) out.rateBp = rateBp;
     if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
@@ -3542,6 +3546,13 @@
     const paid = parsePaidKopecks(input);
     if (paid === null) return { ok: false, error: 'paid' };
     if (paid > principal) return { ok: false, error: 'paid' };
+    // 0.7.17: прощённая часть (ставится только forgiveDebt, в форме не вводится).
+    let forgiven = 0;
+    if (input.forgivenKopecks !== undefined && input.forgivenKopecks !== null) {
+      if (!Number.isSafeInteger(input.forgivenKopecks) || input.forgivenKopecks < 0) return { ok: false, error: 'forgiven' };
+      forgiven = input.forgivenKopecks;
+    }
+    if (paid + forgiven > principal) return { ok: false, error: 'principal' };
     const now = opts.now !== undefined ? opts.now : Date.now();
     const today = opts.today !== undefined ? opts.today : todayStr(now);
     let date = today;
@@ -3597,6 +3608,7 @@
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
     const debt = { id, title, direction, principal, paid, date, createdAt };
+    if (forgiven) debt.forgiven = forgiven;
     if (dueDate) debt.dueDate = dueDate;
     if (rateBp) debt.rateBp = rateBp;
     if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
@@ -3668,6 +3680,9 @@
     if (patch.paid !== undefined) merged.paid = patch.paid;
     else if (patch.paidKopecks !== undefined) merged.paidKopecks = patch.paidKopecks;
     else merged.paidKopecks = prev.paid;
+    // 0.7.17: прощённая часть сохраняется при правке (сумма долга не может стать меньше выплаченного и прощённого).
+    if (patch.forgivenKopecks !== undefined) merged.forgivenKopecks = patch.forgivenKopecks;
+    else merged.forgivenKopecks = prev.forgiven || 0;
     if (patch.rateBp !== undefined) merged.rateBp = patch.rateBp;
     else if (patch.rate !== undefined) merged.rate = patch.rate;
     else merged.rateBp = prev.rateBp || 0;
@@ -3719,7 +3734,9 @@
       amount = parseAmountToKopecks(input.amount);
       if (amount === null) return { ok: false, error: 'amount' };
     }
-    const left = prev.principal - prev.paid;
+    // 0.7.17: остаток считается с учётом прощённой части; закрытый (в т.ч. прощённый) долг не платится.
+    const left = prev.principal - prev.paid - (prev.forgiven || 0);
+    if (left <= 0) return { ok: false, error: 'closed' };
     if (amount > left) return { ok: false, error: 'overpay' };
     const now = opts.now !== undefined ? opts.now : Date.now();
     const today = opts.today !== undefined ? opts.today : todayStr(now);
@@ -3754,9 +3771,30 @@
   }
 
   /**
-   * Статусы долгов на дату today: [{ id, title, direction, principal, paid, left,
-   * share, done, date, dueDate, daysLeft, overdue, rateBp, monthlyPayment,
-   * paymentDay, note, nextPayment: { date, days } | null }].
+   * Простить остаток долга (0.7.17, как Forgive в Wallet и «Простить» в Solvory):
+   * непогашенный остаток списывается без операции и без изменения баланса счетов,
+   * долг закрывается и остаётся в списке (внизу, как закрытый). Возвращает
+   * { ok, data, debt, forgiven } — forgiven: списанная сумма в копейках.
+   */
+  function forgiveDebt(data, id) {
+    const base = normalizeData(data);
+    const list = base.debts || [];
+    const idx = list.findIndex(function (d) { return d.id === id; });
+    if (idx === -1) return { ok: false, error: 'not_found' };
+    const prev = list[idx];
+    const prevForgiven = prev.forgiven || 0;
+    const left = prev.principal - prev.paid - prevForgiven;
+    if (left <= 0) return { ok: false, error: 'closed' };
+    const debt = Object.assign({}, prev, { forgiven: prevForgiven + left });
+    const debts = list.slice();
+    debts[idx] = debt;
+    return { ok: true, data: withExtras(base, { debts: debts }), debt: debt, forgiven: left };
+  }
+
+  /**
+   * Статусы долгов на дату today: [{ id, title, direction, principal, paid,
+   * forgiven, left, share, done, date, dueDate, daysLeft, overdue, rateBp,
+   * monthlyPayment, paymentDay, note, nextPayment: { date, days } | null }].
    */
   function debtStatus(data, today) {
     const base = normalizeData(data);
@@ -3765,9 +3803,10 @@
     const t = isValidDateStr(today) ? today : todayStr();
     const td = parseDateStr(t);
     return debts.map(function (d) {
-      const left = Math.max(0, d.principal - d.paid);
-      const share = d.principal > 0 ? Math.min(1, d.paid / d.principal) : 0;
-      const done = d.paid >= d.principal;
+      const forgiven = d.forgiven || 0;
+      const left = Math.max(0, d.principal - d.paid - forgiven);
+      const share = d.principal > 0 ? Math.min(1, (d.paid + forgiven) / d.principal) : 0;
+      const done = (d.paid + forgiven) >= d.principal;
       let daysLeft = null;
       let overdue = false;
       if (d.dueDate) {
@@ -3797,7 +3836,7 @@
       }
       return {
         id: d.id, title: d.title, direction: d.direction, principal: d.principal, paid: d.paid,
-        left: left, share: share, done: done, date: d.date, dueDate: d.dueDate || '',
+        forgiven: forgiven, left: left, share: share, done: done, date: d.date, dueDate: d.dueDate || '',
         daysLeft: daysLeft, overdue: overdue, rateBp: d.rateBp || 0,
         monthlyPayment: d.monthlyPayment || 0, paymentDay: d.paymentDay || 0,
         note: d.note || '', nextPayment: nextPayment
@@ -5905,7 +5944,7 @@
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
-    parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, debtStatus, debtSummary,
+    parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtStatus, debtSummary,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData

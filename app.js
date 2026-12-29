@@ -4250,8 +4250,10 @@
   function debtErrorText(code) {
     if (code === 'title') return 'Введите название или контрагента (до ' + M.MAX_DEBT_TITLE_LEN + ' символов).';
     if (code === 'direction') return 'Выберите направление: «Я должен» или «Мне должны».';
-    if (code === 'principal') return 'Введите сумму долга больше 0. Формат: 100000 или 100000,50.';
+    if (code === 'principal') return 'Введите сумму долга больше 0 и не меньше выплаченного и прощённого. Формат: 100000 или 100000,50.';
     if (code === 'paid') return 'Выплачено — сумма от 0 и не больше суммы долга. При «Деньги переходят сейчас» долг новый: «Уже выплачено» — 0, а возвраты вносите после создания кнопкой «Возврат»/«Платёж».';
+    if (code === 'closed') return 'Долг уже закрыт.';
+    if (code === 'forgiven') return 'Проверьте данные долга и попробуйте ещё раз.';
     if (code === 'date') return 'Укажите корректную дату.';
     if (code === 'account') return 'Выберите активный счёт, не в архиве.';
     if (code === 'accountCurrency') return 'Движение денег по долгу — только через активный рублёвый счёт.';
@@ -4286,6 +4288,7 @@
     if (code === 'account') return 'Выберите счёт не в архиве.';
     if (code === 'accountCurrency') return 'Платёж по долгу — только с рублёвого счёта.';
     if (code === 'not_found') return 'Долг не найден.';
+    if (code === 'closed') return 'Долг уже закрыт.';
     if (code === 'overpay') {
       const d = debtId ? M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === debtId; }) : null;
       // Поле платежа — в рублях, поэтому и остаток в подсказке об ошибке — в рублях (0.7.15).
@@ -4348,7 +4351,8 @@
       dir.textContent = d.direction === 'owe' ? 'я должен' : 'мне должны';
       const nums = document.createElement('span');
       nums.className = 'debt-nums';
-      nums.textContent = 'выплачено ' + fmt(d.paid) + ' из ' + fmt(d.principal);
+      nums.textContent = 'выплачено ' + fmt(d.paid) +
+        (d.forgiven ? ' · прощено ' + fmt(d.forgiven) : '') + ' из ' + fmt(d.principal);
       head.appendChild(title);
       head.appendChild(dir);
       head.appendChild(nums);
@@ -4370,7 +4374,7 @@
       const left = document.createElement('span');
       left.className = 'debt-left';
       if (d.done) {
-        left.textContent = 'Долг закрыт' + (d.note ? ' · ' + d.note : '');
+        left.textContent = (d.forgiven ? 'Долг закрыт: прощено ' + fmt(d.forgiven) : 'Долг закрыт') + (d.note ? ' · ' + d.note : '');
       } else {
         let text = 'Осталось ' + fmt(d.left);
         if (d.dueDate) {
@@ -4497,6 +4501,14 @@
     $('debtMonthlyInput').value = d && d.monthlyPayment ? formatAmountForInput(d.monthlyPayment) : '';
     $('debtDaySelect').value = d && d.paymentDay ? String(d.paymentDay) : '';
     $('debtNoteInput').value = d ? (d.note || '') : '';
+    // 0.7.17: «Простить остаток» — только при правке незакрытого долга.
+    const forgeBtn = $('debtForgiveBtn');
+    if (forgeBtn) {
+      const st = d ? M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === d.id; }) : null;
+      const canForge = !!(st && !st.done && st.left > 0);
+      forgeBtn.hidden = !canForge;
+      forgeBtn.textContent = canForge ? 'Простить остаток (' + M.formatKopecks(st.left) + ')' : 'Простить остаток';
+    }
     renderDebtDir();
     renderDebtFlow();
     showDebtError('');
@@ -4565,6 +4577,45 @@
     renderAll();
     updateDataDialog();
     toast('Долг удалён');
+  }
+
+  // Прощение остатка долга (0.7.17): подтверждение в отдельном окне, без операции и без изменения счетов.
+  let debtForgiveId = null;
+
+  function openDebtForgiveDialog() {
+    const id = state.debtEditingId;
+    if (!id) return;
+    const st = M.debtStatus(state.data, M.todayStr()).find(function (x) { return x.id === id; });
+    if (!st) return;
+    if (st.done) { toast('Долг уже закрыт', 'error'); return; }
+    debtForgiveId = id;
+    // Поля долга — в рублях, поэтому и остаток в подтверждении — в рублях (0.7.15).
+    $('debtForgiveText').textContent = 'Долг «' + st.title + '»: остаток ' + M.formatKopecks(st.left) +
+      ' будет списан, долг закроется и перейдёт в закрытые. Баланс счетов не изменится, операция не создаётся.';
+    openDialog($('debtForgiveDialog'), $('debtForgiveCancelBtn'));
+  }
+
+  function cancelDebtForgive() {
+    debtForgiveId = null;
+    closeDialog($('debtForgiveDialog'));
+  }
+
+  function confirmDebtForgive() {
+    const id = debtForgiveId;
+    if (!id) return;
+    const res = M.forgiveDebt(state.data, id);
+    debtForgiveId = null;
+    closeDialog($('debtForgiveDialog'));
+    if (!res.ok) {
+      toast(res.error === 'closed' ? 'Долг уже закрыт' : 'Не удалось простить долг', 'error');
+      return;
+    }
+    state.data = res.data;
+    persist();
+    closeDialog($('debtDialog'));
+    renderAll();
+    updateDataDialog();
+    toast('Долг прощён: списано ' + fmt(res.forgiven));
   }
 
   function openDebtPayDialog(id) {
@@ -6664,6 +6715,10 @@
     $('debtForm').addEventListener('submit', saveDebt);
     $('debtCancelBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
     $('debtCloseBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
+    $('debtForgiveBtn').addEventListener('click', openDebtForgiveDialog);
+    $('debtForgiveCancelBtn').addEventListener('click', cancelDebtForgive);
+    $('debtForgiveCloseBtn').addEventListener('click', cancelDebtForgive);
+    $('debtForgiveConfirmBtn').addEventListener('click', confirmDebtForgive);
     $('debtDirSeg').addEventListener('click', function (e) {
       const btn = e.target.closest('button[data-dir]');
       if (!btn) return;
@@ -7052,9 +7107,13 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtForgiveDialog', 'debtPayDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
-      if (d) d.addEventListener('click', function (e) { if (e.target === d) closeDialog(d); });
+      if (d) d.addEventListener('click', function (e) {
+        if (e.target !== d) return;
+        if (id === 'debtForgiveDialog') cancelDebtForgive();
+        else closeDialog(d);
+      });
     });
     $('catDialog').addEventListener('click', function (e) { if (e.target === $('catDialog')) closeCatDialog(); });
 

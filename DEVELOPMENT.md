@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 226 тестов: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 230 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -1707,6 +1707,72 @@ ANDROID_BACKUP_SUPPORTED`, у объекта `backup` поля `native`/`name`;
 - Версия 0.7.16: `CACHE_NAME = 'fintech-v0.7.16'`, `manifest.version = 0.7.16`,
   `APP_VERSION = '0.7.16'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 716`).
+
+## Версия 0.7.17 (patch; прощение остатка долга, подтверждения в Android WebView)
+
+Аналоги (проверено 30.12.2026): Wallet by BudgetBakers — в долге `Edit /
+Forgive / Close / Delete`; «Forgive» (для «мне должны») прощает долг без
+изменения баланса счетов и переносит в «Closed»; активные и закрытые
+отдельно. Solvory — кнопка «Простить» в долге, остаток пересчитывается сразу.
+Дзен-мани — прощение через операции (перевод «дал в долг» в расход
+«Благотворительность» либо возврат + списание, отражается в расходах). Взято
+как в Wallet/Solvory: прощение остатка без операции, закрытый долг — внизу
+списка.
+
+- **Модель (`model.js`):**
+  - `normalizeDebt`: необязательное поле `forgiven` (копейки, по умолчанию 0;
+    `paid + forgiven ≤ principal`; невалидное — запись отбрасывается, старые
+    данные без `forgiven` читаются как раньше); в данные пишется только если > 0.
+  - `buildDebt`: вход `forgivenKopecks` (0 по умолчанию; отрицательное/не
+    целое → `'forgiven'`; `paid + forgiven > principal` → `'principal'`);
+    `paid > principal` по-прежнему `'paid'`.
+  - `editDebt`: прощённая часть сохраняется (`prev.forgiven || 0`, можно
+    передать `forgivenKopecks`); при уменьшении суммы долга меньше
+    выплаченного и прощённого — ошибка `'principal'`; при увеличении суммы
+    незакрытая часть (`principal - paid - forgiven`) снова появляется.
+  - `forgiveDebt(data, id)` → `{ ok, data, debt, forgiven }` или
+    `{ ok:false, error:'not_found' | 'closed' }`: списывает весь остаток
+    (`forgiven += left`), операцию не создаёт, счета не меняет.
+  - `addDebtPayment`: остаток с учётом `forgiven`; закрытый/прощённый долг →
+    ошибка `'closed'` (раньше был бы `'overpay'` при остатке 0).
+  - `debtStatus`: в элементе добавлено `forgiven`, `left = principal - paid -
+    forgiven`, `share` и `done` учитывают прощённое. `debtSummary` и
+    напоминания считают такие долги закрытыми (остаток 0).
+- **Интерфейс (`app.js`, `index.html`):**
+  - В `#debtDialog` (правка долга) — кнопка `#debtForgiveBtn` «Простить
+    остаток (X ₽)» (`btn btn-danger`), видна только у незакрытого долга
+    (`!done && left > 0`), остаток в рублях (`M.formatKopecks`), как поля формы.
+  - Диалог подтверждения `#debtForgiveDialog` (`sheet sheet-sm`, поверх окна
+    долга): `#debtForgiveText` — название, остаток, «Баланс счетов не
+    изменится, операция не создаётся»; кнопки «Отмена» (`#debtForgiveCancelBtn`)
+    и «Простить» (`#debtForgiveConfirmBtn`), крестик `#debtForgiveCloseBtn`;
+    закрытие по фону — `cancelDebtForgive()` (сбрасывает id).
+  - `openDebtForgiveDialog`, `cancelDebtForgive`, `confirmDebtForgive`: после
+    `M.forgiveDebt` — `persist`, закрытие обоих диалогов, `renderAll`,
+    `updateDataDialog`, тост «Долг прощён: списано …» (через `fmt`); ошибки
+    `'closed'`/иначе — тост.
+  - Карточка долга: в `debt-nums` при прощении «выплачено X · прощено Z из Y»;
+    внизу у закрытого — «Долг закрыт: прощено Z» (+ комментарий).
+  - Тексты ошибок: `debtErrorText` — `'principal'` с «не меньше выплаченного и
+    прощённого», `'closed'`, `'forgiven'`; `debtPayErrorText` — `'closed'`.
+- **Android (`MainActivity.java`):** в `WebChromeClient` добавлены `onJsAlert`
+  и `onJsConfirm` (нативные `AlertDialog` с `JsResult.confirm()/cancel()`):
+  `window.confirm`/`alert` (удаление долга, счетов, очистка данных и др.)
+  снова работают в приложении, а не возвращают `false` молча.
+- **Документация:** README — «Простить остаток (0.7.17)»; DEVELOPMENT — этот
+  раздел.
+- **Тесты:** 230/230 (0.7.17: `forgiveDebt` — остаток, `forgiven`, `done`,
+  `left=0`, `share=1`, операций не прибавилось, повторное прощение
+  `'closed'`, `not_found`, `addDebtPayment` после прощения `'closed'`,
+  `normalizeDebt` с `forgiven` (валидный/отрицательный/дробный/больше
+  остатка), `editDebt` сохраняет прощённое, уменьшение суммы ниже
+  выплаченного+прощённого `'principal'`, увеличение суммы открывает остаток
+  заново, частичное прощённое в данных — платёж не больше остатка;
+  smoke — разметка `#debtForgiveBtn`/`#debtForgiveDialog`, функции app.js,
+  `onJsConfirm`/`onJsAlert` в `MainActivity.java`, доки, версии).
+- Версия 0.7.17: `CACHE_NAME = 'fintech-v0.7.17'`, `manifest.version = 0.7.17`,
+  `APP_VERSION = '0.7.17'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 717`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

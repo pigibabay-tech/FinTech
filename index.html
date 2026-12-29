@@ -310,7 +310,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.16 · работает офлайн</div>
+      <div>FinTech 0.7.17 · работает офлайн</div>
     </footer>
   </div>
 
@@ -716,11 +716,31 @@
       <div class="form-error" id="debtError" role="alert" hidden></div>
 
       <div class="sheet-actions">
+        <button type="button" class="btn btn-danger" id="debtForgiveBtn" hidden>Простить остаток</button>
         <span class="spacer"></span>
         <button type="button" class="btn" id="debtCancelBtn">Отмена</button>
         <button type="submit" class="btn btn-primary" id="debtSaveBtn">Сохранить</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Прощение остатка долга (0.7.17) -->
+  <dialog id="debtForgiveDialog" class="sheet sheet-sm" aria-labelledby="debtForgiveTitle">
+    <div class="sheet-inner">
+      <div class="sheet-head">
+        <h2 id="debtForgiveTitle">Простить долг?</h2>
+        <button type="button" class="icon-btn ghost" id="debtForgiveCloseBtn" aria-label="Закрыть">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <p class="note" id="debtForgiveText"></p>
+      <p class="note note-sm">Прощение не создаёт операцию и не меняет остатки счетов и отчёты. Долг закроется и останется в списке внизу — как «закрыт: прощено …».</p>
+      <div class="sheet-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="debtForgiveCancelBtn">Отмена</button>
+        <button type="button" class="btn btn-danger" id="debtForgiveConfirmBtn">Простить</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Платёж по долгу (0.7.12) -->
@@ -1315,7 +1335,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
           <span class="data-item-main">
             <span class="data-item-title">Обновление приложения</span>
-            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.16 · проверить обновления</span>
+            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.17 · проверить обновления</span>
           </span>
         </button>
         <button type="button" class="data-btn" id="dataProfilesBtn">
@@ -1399,7 +1419,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.16.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.17.</p>
     </div>
   </dialog>
 
