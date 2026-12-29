@@ -6776,8 +6776,14 @@
       else if (btn.dataset.action === 'delete') deleteDebt(btn.dataset.id);
       else if (btn.dataset.action === 'schedule') {
         // 0.7.19: строки графика строятся только у раскрытых долгов — перерисовываем список.
-        state.debtSchedules[btn.dataset.id] = !state.debtSchedules[btn.dataset.id];
+        // 0.7.20: после перерисовки возвращаем фокус на ту же кнопку «График».
+        const sid = btn.dataset.id;
+        state.debtSchedules[sid] = !state.debtSchedules[sid];
         renderDebts();
+        const sbtns = document.querySelectorAll('.debt-sched-btn');
+        for (let i = 0; i < sbtns.length; i++) {
+          if (sbtns[i].dataset.id === sid) { try { sbtns[i].focus(); } catch (e) { /* нет фокуса */ } break; }
+        }
       } else if (btn.dataset.action === 'pay') {
         // 0.7.18: из строки графика приходят сумма и дата платежа.
         const preset = btn.dataset.amount ? { amountKopecks: Number(btn.dataset.amount), date: btn.dataset.date || '' } : null;

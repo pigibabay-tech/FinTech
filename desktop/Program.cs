@@ -462,7 +462,7 @@ namespace FinTechDesktop
                         PostUpdateResult(requestId, ok, error);
                         if (ok)
                         {
-                            try { Close(); } catch (Exception) { }
+                            try { Close(); } catch (Exception) { UpdateBusy = false; }
                         }
                         else
                         {
@@ -479,6 +479,24 @@ namespace FinTechDesktop
             try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch (Exception) { }
         }
 
+        // 0.7.20: убираем старые временные каталоги обновлений (старше суток), оставшиеся после сбоев/запуска из temp.
+        static void CleanupStaleUpdateDirs()
+        {
+            try
+            {
+                DateTime cutoff = DateTime.UtcNow.AddDays(-1);
+                foreach (string dir in Directory.GetDirectories(Path.GetTempPath(), "fintech-update*"))
+                {
+                    try
+                    {
+                        if (Directory.GetLastWriteTimeUtc(dir) < cutoff) CleanupQuiet(dir);
+                    }
+                    catch (Exception) { }
+                }
+            }
+            catch (Exception) { }
+        }
+
         static void UpdateDownloadWork(string url, string sha256, long expectedSize, out string error, out bool ok)
         {
             ok = false;
@@ -492,6 +510,7 @@ namespace FinTechDesktop
                 !uri.AbsolutePath.StartsWith("/pigibabay-tech/FinTech/releases/download/", StringComparison.OrdinalIgnoreCase))
             { error = "download"; return; }
             // 0.7.19: свой каталог на каждую попытку (не мешает другим) + лимит размера и общий дедлайн.
+            CleanupStaleUpdateDirs();
             string tmp = Path.Combine(Path.GetTempPath(), "fintech-update-" + Guid.NewGuid().ToString("N"));
             string zipPath = Path.Combine(tmp, "update.zip");
             string newDir = Path.Combine(tmp, "new");
@@ -499,7 +518,8 @@ namespace FinTechDesktop
             if (maxBytes > 400L * 1024 * 1024) maxBytes = 400L * 1024 * 1024;
             try { Directory.CreateDirectory(tmp); }
             catch (Exception) { error = "download"; return; }
-            // 1. Скачиваем архив (лимит байт, общий дедлайн 120 с, конечный хост после редиректов — GitHub)
+            // 1. Скачиваем архив (лимит байт, общий дедлайн 120 с, конечный хост после редиректов — GitHub).
+            // 0.7.20: ошибки внутри using — через исключение, очистка tmp только после закрытия потоков.
             DateTime deadline = DateTime.UtcNow.AddSeconds(120);
             try
             {
@@ -513,26 +533,33 @@ namespace FinTechDesktop
                 using (Stream rs = resp.GetResponseStream())
                 using (FileStream fs = File.Create(zipPath))
                 {
-                    if (resp.StatusCode != HttpStatusCode.OK) { error = "download"; CleanupQuiet(tmp); return; }
+                    if (resp.StatusCode != HttpStatusCode.OK) throw new IOException("status");
                     Uri finalUri = resp.ResponseUri;
                     string fhost = finalUri != null ? finalUri.Host : "";
                     bool finalOk = finalUri != null && string.Equals(finalUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
                         (string.Equals(fhost, "github.com", StringComparison.OrdinalIgnoreCase) ||
                          fhost.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase));
-                    if (!finalOk) { error = "download"; CleanupQuiet(tmp); return; }
+                    if (!finalOk) throw new IOException("host");
                     byte[] buf = new byte[65536];
                     long total = 0;
                     int n;
                     while ((n = rs.Read(buf, 0, buf.Length)) > 0)
                     {
                         total += n;
-                        if (total > maxBytes || DateTime.UtcNow > deadline) { error = "download"; CleanupQuiet(tmp); return; }
+                        if (total > maxBytes || DateTime.UtcNow > deadline) throw new IOException("limit");
                         fs.Write(buf, 0, n);
                     }
-                    if (expectedSize > 0 && total != expectedSize) { error = "download"; CleanupQuiet(tmp); return; }
+                    if (expectedSize > 0 && total != expectedSize) throw new IOException("size");
                 }
             }
-            catch (WebException) { error = "network"; CleanupQuiet(tmp); return; }
+            catch (WebException wex)
+            {
+                HttpWebResponse hr = wex.Response as HttpWebResponse;
+                if (hr != null && (int)hr.StatusCode >= 400) error = "http-" + (int)hr.StatusCode;
+                else error = "network";
+                CleanupQuiet(tmp);
+                return;
+            }
             catch (Exception) { error = "download"; CleanupQuiet(tmp); return; }
             // 2. SHA-256 (обязательно)
             string actual;
@@ -579,7 +606,7 @@ namespace FinTechDesktop
                 "$dst = '" + installDir.Replace("'", "''") + "'\r\n" +
                 "$root = Split-Path -Parent $src\r\n" +
                 "if (Get-Process -Id $procId -ErrorAction SilentlyContinue) {\r\n" +
-                "  try { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop } catch { }\r\n" +
+                "  if (-not (Get-Process -Name 'FinTech' -ErrorAction SilentlyContinue)) { try { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop } catch { } }\r\n" +
                 "  Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
                 "  exit 1\r\n" +
                 "}\r\n" +
@@ -591,7 +618,7 @@ namespace FinTechDesktop
                 "  }\r\n" +
                 "}\r\n" +
                 "if ($locked) {\r\n" +
-                "  try { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop } catch { }\r\n" +
+                "  if (-not (Get-Process -Name 'FinTech' -ErrorAction SilentlyContinue)) { try { Start-Process -FilePath (Join-Path $dst 'FinTech.exe') -ErrorAction Stop } catch { } }\r\n" +
                 "  Remove-Item -Path $root -Recurse -Force -ErrorAction SilentlyContinue\r\n" +
                 "  exit 2\r\n" +
                 "}\r\n" +

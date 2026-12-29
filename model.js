@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.19'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.20'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -3808,11 +3808,17 @@
    */
   function debtPaymentPreset(st, debt, preset, today) {
     const left = (st && Number.isSafeInteger(st.left) && st.left > 0) ? st.left : 0;
-    let amountKopecks = left;
-    if (preset && Number.isSafeInteger(preset.amountKopecks) && preset.amountKopecks > 0) {
-      amountKopecks = left ? Math.min(preset.amountKopecks, left) : preset.amountKopecks;
+    // 0.7.20: у закрытого долга (остаток 0) сумма всегда 0 — preset не может превысить остаток.
+    let amountKopecks = 0;
+    if (left > 0) {
+      amountKopecks = left;
+      if (preset && Number.isSafeInteger(preset.amountKopecks) && preset.amountKopecks > 0) {
+        amountKopecks = Math.min(preset.amountKopecks, left);
+      }
     }
     let date = (typeof today === 'string' && isValidDateStr(today)) ? today : todayStr();
+    // 0.7.20: для долга с датой в будущем платёж не раньше даты долга.
+    if (debt && typeof debt.date === 'string' && isValidDateStr(debt.date) && date < debt.date) date = debt.date;
     if (preset && typeof preset.date === 'string' && isValidDateStr(preset.date) && (!debt || !debt.date || preset.date >= debt.date)) {
       date = preset.date;
     }

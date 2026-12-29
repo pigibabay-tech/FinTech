@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 234 теста: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 235 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -1902,6 +1902,47 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.19: `CACHE_NAME = 'fintech-v0.7.19'`, `manifest.version = 0.7.19`,
   `APP_VERSION = '0.7.19'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 719`).
+
+## Версия 0.7.20 (patch; доработка обновления, графика и подстановки платежа)
+
+- **Windows (`desktop/Program.cs`):**
+  - очистка временных каталогов обновления перенесена после закрытия
+    `WebResponse`/`FileStream` (ошибки внутри `using` выбрасываются как
+    `IOException` и обрабатываются общим `catch` с `CleanupQuiet(tmp)` —
+    guid-каталоги с частичным zip больше не остаются);
+  - `CleanupStaleUpdateDirs()` в начале загрузки удаляет каталоги
+    `%TEMP%\fintech-update*` старше суток (оставшиеся после сбоев или запуска
+    из temp);
+  - HTTP-ошибки сервера (`WebException` с `HttpWebResponse` 4xx/5xx) → код
+    `http-<код>` (вместо `network`); сетевые сбои — по-прежнему `network`;
+  - `UpdateBusy` сбрасывается, если `Close()` бросил исключение;
+  - скрипт замены: в ветках «процесс ещё жив» и «файлы заняты» прежняя версия
+    перезапускается только если процессов `FinTech` нет (не открывается второе
+    окно поверх работающего).
+- **Android (`MainActivity.java`):**
+  - HTTP-код ответа при скачивании APK (не 200) → `http-<код>`;
+  - перекрывающиеся `onJsAlert`/`onJsConfirm`: `closeJsDialog()` закрывает
+    прежний диалог и завершает его `JsResult` до создания нового; `onDismiss`
+    срабатывает только для своего диалога (`if (jsDialog == dlg)`), поэтому
+    закрытие старого не затирает новый `JsResult`; `onDestroy` использует
+    `closeJsDialog()`.
+- **Интерфейс (`app.js`):** после переключения «График» (перерисовка списка)
+  фокус возвращается на ту же кнопку «График» этого долга.
+- **Модель (`model.js`):** `debtPaymentPreset`: у закрытого долга (остаток 0)
+  сумма всегда 0 (preset не превышает остаток); для долга с датой в будущем
+  дата по умолчанию — дата долга (не раньше), preset раньше даты долга
+  игнорируется.
+- **Тесты:** 235/235 (0.7.20: `debtPaymentPreset` для закрытого и будущего
+  долга; smoke 0.7.19 уточнён — проверяются тела конкретных функций
+  (`confirmDebtForgive`, `openDebtPayDialog`), точные строки натива
+  (`if (expected.length() != 64) return "no-sha";`,
+  `public boolean shouldOverrideUrlLoading(WebView view, String url)`,
+  `if (UpdateBusy)`, `throw new IOException("limit")`, `http-`-коды,
+  `CleanupStaleUpdateDirs`, `closeJsDialog`), условие ленивых строк графика и
+  строка тоста о закрытии).
+- Версия 0.7.20: `CACHE_NAME = 'fintech-v0.7.20'`, `manifest.version = 0.7.20`,
+  `APP_VERSION = '0.7.20'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 720`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

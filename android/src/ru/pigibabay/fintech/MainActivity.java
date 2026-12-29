@@ -116,14 +116,15 @@ public class MainActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient() {
             // 0.7.17: системные подтверждения window.confirm/alert в WebView (удаление, «Простить долг» и др.);
-            // 0.7.19: JsResult завершается ровно один раз (в т.ч. при dismiss/уничтожении Activity).
+            // 0.7.19: JsResult завершается ровно один раз (в т.ч. при dismiss/уничтожении Activity);
+            // 0.7.20: новый диалог сначала закрывает предыдущий (его dismiss не затирает новый JsResult).
             @Override
             public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
                 try {
-                    settleJsResult(jsPendingAccept && jsPendingResult != null ? true : false);
+                    closeJsDialog();
                     jsPendingResult = result;
                     jsPendingAccept = true;
-                    jsDialog = new AlertDialog.Builder(MainActivity.this)
+                    final AlertDialog dlg = new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
                         .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface d, int which) { settleJsResult(true); }
@@ -131,10 +132,12 @@ public class MainActivity extends Activity {
                         .setOnCancelListener(new DialogInterface.OnCancelListener() {
                             @Override public void onCancel(DialogInterface d) { settleJsResult(true); }
                         })
-                        .setOnDismissListener(new DialogInterface.OnDismissListener() {
-                            @Override public void onDismiss(DialogInterface d) { jsDialog = null; settleJsResult(jsPendingAccept); }
-                        })
-                        .show();
+                        .create();
+                    dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                        @Override public void onDismiss(DialogInterface d) { if (jsDialog == dlg) { jsDialog = null; settleJsResult(jsPendingAccept); } }
+                    });
+                    jsDialog = dlg;
+                    dlg.show();
                 } catch (Exception e) { settleJsResult(true); }
                 return true;
             }
@@ -142,10 +145,10 @@ public class MainActivity extends Activity {
             @Override
             public boolean onJsConfirm(WebView view, String url, String message, final JsResult result) {
                 try {
-                    settleJsResult(jsPendingAccept && jsPendingResult != null ? true : false);
+                    closeJsDialog();
                     jsPendingResult = result;
                     jsPendingAccept = false;
-                    jsDialog = new AlertDialog.Builder(MainActivity.this)
+                    final AlertDialog dlg = new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
                         .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface d, int which) { settleJsResult(true); }
@@ -156,10 +159,12 @@ public class MainActivity extends Activity {
                         .setOnCancelListener(new DialogInterface.OnCancelListener() {
                             @Override public void onCancel(DialogInterface d) { settleJsResult(false); }
                         })
-                        .setOnDismissListener(new DialogInterface.OnDismissListener() {
-                            @Override public void onDismiss(DialogInterface d) { jsDialog = null; settleJsResult(jsPendingAccept); }
-                        })
-                        .show();
+                        .create();
+                    dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                        @Override public void onDismiss(DialogInterface d) { if (jsDialog == dlg) { jsDialog = null; settleJsResult(jsPendingAccept); } }
+                    });
+                    jsDialog = dlg;
+                    dlg.show();
                 } catch (Exception e) { settleJsResult(false); }
                 return true;
             }
@@ -332,11 +337,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        // 0.7.19: закрываем системный confirm/alert и завершаем его JsResult, чтобы JS не завис.
-        if (jsDialog != null) {
-            try { jsDialog.dismiss(); } catch (Exception ignored) { }
-            jsDialog = null;
-        }
+        // 0.7.19–0.7.20: закрываем системный confirm/alert и завершаем его JsResult, чтобы JS не завис.
+        closeJsDialog();
         super.onDestroy();
     }
 
@@ -631,6 +633,13 @@ public class MainActivity extends Activity {
         try { if (ok) r.confirm(); else r.cancel(); } catch (Exception ignored) { }
     }
 
+    private void closeJsDialog() {
+        AlertDialog d = jsDialog;
+        jsDialog = null;
+        if (d != null) { try { d.dismiss(); } catch (Exception ignored) { } }
+        settleJsResult(jsPendingAccept);
+    }
+
     private static boolean isAllowedUpdateHost(URL u) {
         if (u == null || !"https".equalsIgnoreCase(u.getProtocol())) return false;
         String h = u.getHost();
@@ -676,7 +685,7 @@ public class MainActivity extends Activity {
                     cur = next;
                     continue;
                 }
-                if (code != 200) { conn.disconnect(); conn = null; return "network"; }
+                if (code != 200) { conn.disconnect(); conn = null; return "http-" + code; }
                 break;
             }
             MessageDigest md = MessageDigest.getInstance("SHA-256");
