@@ -5144,6 +5144,7 @@
     if (code === 'currency') return 'Выберите валюту долга из списка.';
     if (code === 'fxAmount') return 'Введите сумму в валюте больше 0 (и такую, чтобы сумма в рублях была в допустимых пределах). Формат: 1000 или 1000,50.';
     if (code === 'fxRate') return 'Введите курс рубля за 1 единицу валюты больше 0 (например, 81,9726).';
+    if (code === 'schedule') return 'Проверьте своё расписание: строки «ДД.ММ.ГГГГ сумма» (например, 15.01.2027 10 000), до ' + M.MAX_DEBT_SCHEDULE_ENTRIES + ' строк; его нельзя сочетать с ежемесячным платежом и днём платежа.';
     if (code === 'monthlyPayment') return 'Введите сумму ежемесячного платежа больше 0 или оставьте и платёж, и день пустыми.';
     if (code === 'paymentDay') return 'Выберите день платежа (1–31), если указан ежемесячный платёж.';
     if (code === 'note') return 'Комментарий слишком длинный (до 200 символов).';
@@ -5497,6 +5498,15 @@
     $('debtMonthlyInput').value = d && d.monthlyPayment ? formatAmountForInput(d.monthlyPayment) : '';
     $('debtDaySelect').value = d && d.paymentDay ? String(d.paymentDay) : '';
     $('debtNoteInput').value = d ? (d.note || '') : '';
+    // 0.7.58: своё расписание платежей — по строке «ДД.ММ.ГГГГ сумма».
+    if ($('debtScheduleInput')) {
+      $('debtScheduleInput').value = (d && d.schedule && d.schedule.length)
+        ? d.schedule.map(function (e) {
+          const p = String(e.date).split('-');
+          return p[2] + '.' + p[1] + '.' + p[0] + ' ' + formatAmountForInput(e.amount);
+        }).join('\n')
+        : '';
+    }
     // 0.7.17: «Простить остаток» — только при правке незакрытого долга.
     const forgeBtn = $('debtForgiveBtn');
     if (forgeBtn) {
@@ -5531,6 +5541,7 @@
       rate: $('debtRateInput').value,
       monthlyPayment: $('debtMonthlyInput').value,
       paymentDay: dayRaw === '' ? '' : Number(dayRaw),
+      schedule: $('debtScheduleInput') ? $('debtScheduleInput').value : '',
       note: $('debtNoteInput').value
     };
     const now = Date.now();
@@ -5552,6 +5563,7 @@
       else if (res.error === 'currency') $('debtCurrencySelect').focus();
       else if (res.error === 'fxAmount') $('debtFxAmountInput').focus();
       else if (res.error === 'fxRate') $('debtFxRateInput').focus();
+      else if (res.error === 'schedule') $('debtScheduleInput').focus();
       else $('debtTitleInput').focus();
       return;
     }

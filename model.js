@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.57'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.58'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -1676,6 +1676,17 @@
         fxRate = fr;
       }
     }
+    // 0.7.58: своё расписание платежей — только валидные строки, не вместе с ежемесячным платежом.
+    let schedule = [];
+    if (Array.isArray(raw.schedule) && monthlyPayment === 0) {
+      for (let i = 0; i < raw.schedule.length && schedule.length < MAX_DEBT_SCHEDULE_ENTRIES; i++) {
+        const e = raw.schedule[i];
+        if (!e || typeof e !== 'object' || !isValidDateStr(e.date)) continue;
+        if (!Number.isSafeInteger(e.amount) || e.amount <= 0 || e.amount > MAX_AMOUNT_KOPECKS) continue;
+        schedule.push({ date: e.date, amount: e.amount });
+      }
+      schedule.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    }
     const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, MAX_COMMENT_LEN) : '';
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
     let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
@@ -1685,6 +1696,7 @@
     if (dueDate) out.dueDate = dueDate;
     if (rateBp) out.rateBp = rateBp;
     if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
+    if (schedule.length) out.schedule = schedule;
     if (currency) { out.currency = currency; out.fxAmount = fxAmount; out.rate = fxRate; }
     if (note) out.note = note;
     return out;
@@ -4034,6 +4046,43 @@
    *          paymentDay?, note? }.
    * Возвращает { ok:true, debt } или { ok:false, error }.
    */
+  const MAX_DEBT_SCHEDULE_ENTRIES = 120;
+
+  /**
+   * 0.7.58: разбор текста своего расписания платежей по долгу: строки
+   * «дата сумма» (дата ДД.ММ.ГГГГ или ГГГГ-ММ-ДД, сумма как 1 234,56).
+   * Пустой текст → { ok:true, schedule: [] }; ошибка 'schedule' — битая строка
+   * или больше MAX_DEBT_SCHEDULE_ENTRIES.
+   */
+  function parseDebtScheduleText(text) {
+    if (text === undefined || text === null) return { ok: true, schedule: [] };
+    if (typeof text !== 'string') return { ok: false, error: 'schedule' };
+    const lines = text.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return !!s; });
+    if (!lines.length) return { ok: true, schedule: [] };
+    if (lines.length > MAX_DEBT_SCHEDULE_ENTRIES) return { ok: false, error: 'schedule' };
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      let date = '';
+      let amountRaw = '';
+      const m = /^(\d{2})\.(\d{2})\.(\d{4})\s+(.+)$/.exec(lines[i]);
+      if (m) {
+        date = m[3] + '-' + m[2] + '-' + m[1];
+        amountRaw = m[4].trim();
+      } else {
+        const m2 = /^(\d{4}-\d{2}-\d{2})\s+(.+)$/.exec(lines[i]);
+        if (!m2) return { ok: false, error: 'schedule' };
+        date = m2[1];
+        amountRaw = m2[2].trim();
+      }
+      if (!isValidDateStr(date)) return { ok: false, error: 'schedule' };
+      const k = parseAmountToKopecks(amountRaw);
+      if (k === null) return { ok: false, error: 'schedule' };
+      out.push({ date: date, amount: k });
+    }
+    out.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    return { ok: true, schedule: out };
+  }
+
   function buildDebt(input, opts) {
     opts = opts || {};
     if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
@@ -4139,6 +4188,26 @@
     }
     if (monthlyPayment > 0 && paymentDay === 0) return { ok: false, error: 'paymentDay' };
     if (monthlyPayment === 0 && paymentDay > 0) return { ok: false, error: 'monthlyPayment' };
+    // 0.7.58: своё расписание платежей (строка с датами/суммами или массив { date, amount }).
+    let schedule = [];
+    if (input.schedule !== undefined && input.schedule !== null) {
+      if (typeof input.schedule === 'string') {
+        const ps = parseDebtScheduleText(input.schedule);
+        if (!ps.ok) return ps;
+        schedule = ps.schedule;
+      } else if (Array.isArray(input.schedule)) {
+        if (input.schedule.length > MAX_DEBT_SCHEDULE_ENTRIES) return { ok: false, error: 'schedule' };
+        for (let i = 0; i < input.schedule.length; i++) {
+          const e = input.schedule[i];
+          if (!e || typeof e !== 'object' || !isValidDateStr(e.date)) return { ok: false, error: 'schedule' };
+          const k = (e.amountKopecks !== undefined) ? e.amountKopecks : parseAmountToKopecks(e.amount);
+          if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'schedule' };
+          schedule.push({ date: e.date, amount: k });
+        }
+        schedule.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+      } else return { ok: false, error: 'schedule' };
+    }
+    if (schedule.length && (monthlyPayment > 0 || paymentDay > 0)) return { ok: false, error: 'schedule' };
     const note = typeof input.note === 'string' ? input.note.trim() : '';
     if (note.length > MAX_COMMENT_LEN) return { ok: false, error: 'note' };
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
@@ -4148,6 +4217,7 @@
     if (dueDate) debt.dueDate = dueDate;
     if (rateBp) debt.rateBp = rateBp;
     if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
+    if (schedule.length) debt.schedule = schedule;
     if (curCode) { debt.currency = curCode; debt.fxAmount = fxAmount; debt.rate = fxRate; }
     if (note) debt.note = note;
     return { ok: true, debt };
@@ -4241,6 +4311,9 @@
     else if (nextCur && nextCur === prevCur) merged.fxAmountKopecks = prev.fxAmount;
     if (patch.fxRate !== undefined) merged.fxRate = patch.fxRate;
     else if (nextCur && nextCur === prevCur) merged.fxRateScaled = prev.rate;
+    // 0.7.58: своё расписание платежей — правка/снятие; иначе наследуется.
+    if (patch.schedule !== undefined) merged.schedule = patch.schedule;
+    else merged.schedule = prev.schedule || [];
     const built = buildDebt(merged, {
       now: opts.now !== undefined ? opts.now : Date.now(),
       today: opts.today,
@@ -4398,7 +4471,18 @@
       // в графике с days < 0; частичный платёж строку не стирает (0.7.19).
       const schedule = [];
       let payoffDate = '';
-      if (!done && d.monthlyPayment > 0 && d.paymentDay > 0 && td && left > 0) {
+      // 0.7.58: своё расписание платежей — даты и суммы из долга, начиная с остатка.
+      if (!done && Array.isArray(d.schedule) && d.schedule.length && td && left > 0) {
+        let rest = left;
+        for (let i = 0; i < d.schedule.length && rest > 0; i++) {
+          const e = d.schedule[i];
+          const amount = Math.min(e.amount, rest);
+          const nd = parseDateStr(e.date);
+          schedule.push({ date: e.date, amount: amount, days: nd ? Math.round((nd.getTime() - td.getTime()) / 86400000) : 0 });
+          rest -= amount;
+        }
+        if (rest === 0 && schedule.length) payoffDate = schedule[schedule.length - 1].date;
+      } else if (!done && d.monthlyPayment > 0 && d.paymentDay > 0 && td && left > 0) {
         const sd = parseDateStr(d.date);
         let y = sd ? sd.getFullYear() : td.getFullYear();
         let m = sd ? (sd.getMonth() + 1) : (td.getMonth() + 1);
@@ -6326,6 +6410,8 @@
         if (d.monthlyPayment) { o.monthlyPayment = d.monthlyPayment; o.paymentDay = d.paymentDay; }
         // 0.7.56: валюта долга (сумма в валюте и курс) сохраняется в экспорте/бэкапе.
         if (d.currency) { o.currency = d.currency; o.fxAmount = d.fxAmount; o.rate = d.rate; }
+        // 0.7.58: своё расписание платежей — в бэкап/экспорт.
+        if (d.schedule && d.schedule.length) o.schedule = d.schedule.map(function (e) { return { date: e.date, amount: e.amount }; });
         if (d.note) o.note = d.note;
         return o;
       });
@@ -7259,7 +7345,7 @@
     profileKey, loadProfiles, createProfile, renameProfile, deleteProfile, setActiveProfile,
     readProfileData, writeProfileData, clearProfileData, migrateLegacyProfile,
     MAX_AMOUNT_KOPECKS, MAX_CATEGORY_LEN, MAX_CATEGORIES, MAX_COMMENT_LEN, MAX_GOAL_TITLE_LEN,
-    MAX_DEBTS, MAX_DEBT_TITLE_LEN, MAX_RATE_BP, DEBT_DIRECTIONS,
+    MAX_DEBTS, MAX_DEBT_TITLE_LEN, MAX_RATE_BP, DEBT_DIRECTIONS, MAX_DEBT_SCHEDULE_ENTRIES, parseDebtScheduleText,
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
