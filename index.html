@@ -327,7 +327,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.55 · работает офлайн</div>
+      <div>FinTech 0.7.56 · работает офлайн</div>
     </footer>
   </div>
 
@@ -701,9 +701,28 @@
 
       <div class="row-2">
         <div>
+          <label class="field-label" for="debtCurrencySelect">Валюта долга</label>
+          <select id="debtCurrencySelect" class="field"></select>
+        </div>
+        <div id="debtPrincipalWrap">
           <label class="field-label" for="debtPrincipalInput">Сумма, ₽</label>
           <input id="debtPrincipalInput" name="principal" type="text" inputmode="decimal" class="field" placeholder="0,00" maxlength="24" autocomplete="off">
         </div>
+      </div>
+      <div id="debtFxWrap" hidden>
+        <div class="row-2">
+          <div>
+            <label class="field-label" for="debtFxAmountInput" id="debtFxAmountLabel">Сумма в валюте</label>
+            <input id="debtFxAmountInput" name="fxAmount" type="text" inputmode="decimal" class="field" placeholder="0,00" maxlength="24" autocomplete="off">
+          </div>
+          <div>
+            <label class="field-label" for="debtFxRateInput">Курс, ₽ за 1 единицу</label>
+            <input id="debtFxRateInput" name="fxRate" type="text" inputmode="decimal" class="field" placeholder="Например, 81,9726" maxlength="16" autocomplete="off">
+          </div>
+        </div>
+        <p class="note note-sm">Сумма в рублях посчитается по курсу — она в итогах и остатке долга; курс сохраняется в долге.</p>
+      </div>
+      <div class="row-2">
         <div id="debtPaidWrap">
           <label class="field-label" for="debtPaidInput">Уже выплачено, ₽</label>
           <input id="debtPaidInput" name="paid" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off">
@@ -1430,7 +1449,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.55.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.56.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1632,7 +1651,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
               <span class="data-item-main">
                 <span class="data-item-title">Обновление приложения</span>
-                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.55 · проверить обновления</span>
+                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.56 · проверить обновления</span>
               </span>
             </button>
             <button type="button" class="data-btn danger" id="clearBtn">
@@ -1648,7 +1667,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.55.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.56.</p>
     </div>
   </dialog>
 

@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.55'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.56'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -1600,6 +1600,21 @@
     }
     // Ежемесячный платёж и день платежа задаются только вместе.
     if ((monthlyPayment > 0) !== (paymentDay > 0)) return null;
+    // 0.7.56: валютная тройка (currency/fxAmount/rate) — только целиком валидная, иначе опускается.
+    let currency = '';
+    let fxAmount = 0;
+    let fxRate = 0;
+    if (typeof raw.currency === 'string' && raw.currency.trim()) {
+      const c = raw.currency.trim().toUpperCase();
+      const fa = raw.fxAmount;
+      const fr = raw.rate;
+      if (c !== BASE_CURRENCY && isKnownCurrency(c) && Number.isSafeInteger(fa) && fa > 0 && fa <= MAX_AMOUNT_KOPECKS &&
+        Number.isSafeInteger(fr) && fr > 0 && fr <= MAX_RATE) {
+        currency = c;
+        fxAmount = fa;
+        fxRate = fr;
+      }
+    }
     const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, MAX_COMMENT_LEN) : '';
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
     let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
@@ -1609,6 +1624,7 @@
     if (dueDate) out.dueDate = dueDate;
     if (rateBp) out.rateBp = rateBp;
     if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
+    if (currency) { out.currency = currency; out.fxAmount = fxAmount; out.rate = fxRate; }
     if (note) out.note = note;
     return out;
   }
@@ -3964,8 +3980,37 @@
     if (!title || title.length > MAX_DEBT_TITLE_LEN) return { ok: false, error: 'title' };
     const direction = input.direction;
     if (direction !== 'owe' && direction !== 'lend') return { ok: false, error: 'direction' };
+    // 0.7.56: долг в валюте — валюта, сумма в валюте и курс к рублю; сумма долга в рублях считается по курсу.
+    let curCode = '';
+    const curRaw = (typeof input.currency === 'string') ? input.currency.trim().toUpperCase() : '';
+    if (curRaw && curRaw !== BASE_CURRENCY) {
+      if (!isKnownCurrency(curRaw)) return { ok: false, error: 'currency' };
+      curCode = curRaw;
+    }
+    let fxAmount = 0;
+    let fxRate = 0;
     let principal;
-    if (input.principalKopecks !== undefined) {
+    if (curCode) {
+      if (input.fxAmountKopecks !== undefined) {
+        const k = input.fxAmountKopecks;
+        if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'fxAmount' };
+        fxAmount = k;
+      } else {
+        fxAmount = parseAmountToKopecks(input.fxAmount);
+        if (fxAmount === null) return { ok: false, error: 'fxAmount' };
+      }
+      if (input.fxRateScaled !== undefined) {
+        const sr = input.fxRateScaled;
+        if (!Number.isSafeInteger(sr) || sr <= 0 || sr > MAX_RATE) return { ok: false, error: 'fxRate' };
+        fxRate = sr;
+      } else {
+        const rt = parseRateInput(input.fxRate);
+        if (!rt.ok) return { ok: false, error: 'fxRate' };
+        fxRate = rt.rate;
+      }
+      principal = convertFx(fxAmount, fxRate);
+      if (principal === null || principal <= 0) return { ok: false, error: 'fxAmount' };
+    } else if (input.principalKopecks !== undefined) {
       const k = input.principalKopecks;
       if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'principal' };
       principal = k;
@@ -4042,6 +4087,7 @@
     if (dueDate) debt.dueDate = dueDate;
     if (rateBp) debt.rateBp = rateBp;
     if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
+    if (curCode) { debt.currency = curCode; debt.fxAmount = fxAmount; debt.rate = fxRate; }
     if (note) debt.note = note;
     return { ok: true, debt };
   }
@@ -4122,6 +4168,18 @@
     else merged.monthlyPaymentKopecks = prev.monthlyPayment || 0;
     if (patch.paymentDay !== undefined) merged.paymentDay = patch.paymentDay;
     else merged.paymentDay = prev.paymentDay || 0;
+    // 0.7.56: валюта долга — смена/снятие валюты; при той же валюте тройка наследуется.
+    const prevCur = prev.currency || '';
+    const nextCurRaw = patch.currency !== undefined
+      ? (typeof patch.currency === 'string' ? patch.currency.trim().toUpperCase() : '')
+      : prevCur;
+    const nextCur = nextCurRaw === BASE_CURRENCY ? '' : nextCurRaw;
+    merged.currency = nextCur;
+    if (patch.fxAmount !== undefined) merged.fxAmount = patch.fxAmount;
+    else if (patch.fxAmountKopecks !== undefined) merged.fxAmountKopecks = patch.fxAmountKopecks;
+    else if (nextCur && nextCur === prevCur) merged.fxAmountKopecks = prev.fxAmount;
+    if (patch.fxRate !== undefined) merged.fxRate = patch.fxRate;
+    else if (nextCur && nextCur === prevCur) merged.fxRateScaled = prev.rate;
     const built = buildDebt(merged, {
       now: opts.now !== undefined ? opts.now : Date.now(),
       today: opts.today,
@@ -4309,11 +4367,14 @@
         if (rest === 0 && schedule.length) payoffDate = schedule[schedule.length - 1].date;
       }
       const nextPayment = schedule.length ? { date: schedule[0].date, days: schedule[0].days } : null;
+      // 0.7.56: валюта долга — сумма и остаток в валюте (пересчёт из рублей по курсу долга).
+      const leftFx = (d.currency && d.rate) ? convertRubToCurrency(left, d.rate) : null;
       return {
         id: d.id, title: d.title, direction: d.direction, principal: d.principal, paid: d.paid,
         forgiven: forgiven, left: left, share: share, done: done, date: d.date, dueDate: d.dueDate || '',
         daysLeft: daysLeft, overdue: overdue, rateBp: d.rateBp || 0,
         monthlyPayment: d.monthlyPayment || 0, paymentDay: d.paymentDay || 0,
+        currency: d.currency || '', fxAmount: d.fxAmount || 0, rate: d.rate || 0, leftFx: leftFx,
         note: d.note || '', nextPayment: nextPayment, schedule: schedule, payoffDate: payoffDate
       };
     });
@@ -6202,6 +6263,8 @@
         if (d.dueDate) o.dueDate = d.dueDate;
         if (d.rateBp) o.rateBp = d.rateBp;
         if (d.monthlyPayment) { o.monthlyPayment = d.monthlyPayment; o.paymentDay = d.paymentDay; }
+        // 0.7.56: валюта долга (сумма в валюте и курс) сохраняется в экспорте/бэкапе.
+        if (d.currency) { o.currency = d.currency; o.fxAmount = d.fxAmount; o.rate = d.rate; }
         if (d.note) o.note = d.note;
         return o;
       });

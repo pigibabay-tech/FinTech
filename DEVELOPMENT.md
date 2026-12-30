@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 311 тестов: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 313 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2949,6 +2949,41 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.55: `CACHE_NAME = 'fintech-v0.7.55'`, `manifest.version = 0.7.55`,
   `APP_VERSION = '0.7.55'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 755`).
+
+## Версия 0.7.56 (minor; долги в валюте)
+
+- **Постановка:** бэклог — «долги в валюте».
+- **Модель (`model.js`):**
+  - `buildDebt`: валютная тройка `currency` (код ЦБ, не RUB), `fxAmount` /
+    `fxAmountKopecks`, `fxRate` (курс рубля за 1 единицу, `parseRateInput`);
+    сумма долга в рублях `principal = convertFx(fxAmount, fxRate)` (введённая
+    `principal` игнорируется). Ошибки: `currency`, `fxAmount`, `fxRate`. В долге
+    хранятся `currency`, `fxAmount`, `rate` (×`RATE_SCALE`); рублёвый долг — без
+    них.
+  - `normalizeDebt`: валютная тройка — только целиком валидная (известная
+    валюта, целые fxAmount 1..MAX, rate 1..MAX_RATE), иначе опускается.
+  - `editDebt`: та же валюта — тройка наследуется (`fxAmountKopecks`/`fxRate`
+    из прежнего долга); смена валюты/суммы/курса пересчитывает `principal`;
+    `currency: 'RUB'` — переход на рубли (сумма из `principal`).
+  - `debtStatus`: у пункта `currency`, `fxAmount`, `rate` и `leftFx` (остаток в
+    валюте: `convertRubToCurrency(left, rate)`; `null` для рублёвого).
+    Экспорт/импорт сохраняют тройку.
+- **Интерфейс (`index.html`, `app.js`):** в форме долга —
+  `#debtCurrencySelect` «Валюта долга» (рубли + валюты ЦБ), поле «Сумма, ₽»
+  (`#debtPrincipalWrap`) и блок `#debtFxWrap` («Сумма в USD/…» `#debtFxAmountInput`
+  и «Курс, ₽ за 1 единицу» `#debtFxRateInput`; при пустом курсе подставляется
+  сохранённый из курсов, если есть). `fillDebtCurrencies`/`renderDebtCurrency`;
+  `saveDebt` передаёт `currency`/`fxAmount`/`fxRate`; тексты ошибок
+  `debtErrorText` для `currency`/`fxAmount`/`fxRate`. В списке долгов — сумма и
+  остаток в валюте (`M.formatForeign`) рядом с рублями.
+- **Документация:** README — «Долг можно вести и в валюте (0.7.56)» и
+  ограничения.
+- **Тесты:** 313/313 (0.7.56: модель — создание/ошибки/статус/платёж/экспорт/
+  правка/смена валюты/нормализация; smoke — разметка, функции, тексты ошибок,
+  доки).
+- Версия 0.7.56: `CACHE_NAME = 'fintech-v0.7.56'`, `manifest.version = 0.7.56`,
+  `APP_VERSION = '0.7.56'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 756`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

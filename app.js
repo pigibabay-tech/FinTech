@@ -5078,6 +5078,9 @@
     if (code === 'type') return 'Проверьте данные долга и попробуйте ещё раз.';
     if (code === 'dueDate') return 'Укажите корректный срок (не раньше даты долга) или оставьте поле пустым.';
     if (code === 'rate') return 'Ставка — число от 0 до 1000 (до 2 знаков после запятой) или оставьте поле пустым.';
+    if (code === 'currency') return 'Выберите валюту долга из списка.';
+    if (code === 'fxAmount') return 'Введите сумму в валюте больше 0 (и такую, чтобы сумма в рублях была в допустимых пределах). Формат: 1000 или 1000,50.';
+    if (code === 'fxRate') return 'Введите курс рубля за 1 единицу валюты больше 0 (например, 81,9726).';
     if (code === 'monthlyPayment') return 'Введите сумму ежемесячного платежа больше 0 или оставьте и платёж, и день пустыми.';
     if (code === 'paymentDay') return 'Выберите день платежа (1–31), если указан ежемесячный платёж.';
     if (code === 'note') return 'Комментарий слишком длинный (до 200 символов).';
@@ -5195,7 +5198,8 @@
       const nums = document.createElement('span');
       nums.className = 'debt-nums';
       nums.textContent = 'выплачено ' + fmt(d.paid) +
-        (d.forgiven ? ' · прощено ' + fmt(d.forgiven) : '') + ' из ' + fmt(d.principal);
+        (d.forgiven ? ' · прощено ' + fmt(d.forgiven) : '') + ' из ' + fmt(d.principal) +
+        (d.currency ? ' (' + M.formatForeign(d.fxAmount, d.currency) + ')' : '');
       head.appendChild(title);
       head.appendChild(dir);
       head.appendChild(nums);
@@ -5220,6 +5224,7 @@
         left.textContent = (d.forgiven ? 'Долг закрыт: прощено ' + fmt(d.forgiven) : 'Долг закрыт') + (d.note ? ' · ' + d.note : '');
       } else {
         let text = 'Осталось ' + fmt(d.left);
+        if (d.currency && d.leftFx !== null && d.leftFx !== undefined) text += ' (' + M.formatForeign(d.leftFx, d.currency) + ')';
         if (d.dueDate) {
           text += ' · до ' + formatRuDate(d.dueDate);
           if (d.overdue) text += ' (срок истёк)';
@@ -5371,6 +5376,41 @@
     }
   }
 
+  /** 0.7.56: валюты для долга — рубли и валюты ЦБ. */
+  function fillDebtCurrencies() {
+    const sel = $('debtCurrencySelect');
+    if (!sel || sel.options.length) return;
+    const rub = document.createElement('option');
+    rub.value = M.BASE_CURRENCY;
+    rub.textContent = 'Рубли (₽)';
+    sel.appendChild(rub);
+    M.CBR_CURRENCIES.forEach(function (c) {
+      if (c.code === M.BASE_CURRENCY) return;
+      const o = document.createElement('option');
+      o.value = c.code;
+      o.textContent = c.name + ' (' + c.code + ')';
+      sel.appendChild(o);
+    });
+  }
+
+  /** 0.7.56: поле суммы и курс — по выбранной валюте долга. */
+  function renderDebtCurrency() {
+    const sel = $('debtCurrencySelect');
+    const cur = sel ? sel.value : M.BASE_CURRENCY;
+    const fx = cur && cur !== M.BASE_CURRENCY;
+    if ($('debtPrincipalWrap')) $('debtPrincipalWrap').hidden = fx;
+    if ($('debtFxWrap')) $('debtFxWrap').hidden = !fx;
+    if (fx) {
+      if ($('debtFxAmountLabel')) $('debtFxAmountLabel').textContent = 'Сумма в ' + cur;
+      const rateInput = $('debtFxRateInput');
+      if (rateInput && !String(rateInput.value || '').trim()) {
+        const r = M.loadRates(getStorage());
+        const rate = r && r.rates && r.rates[cur] ? r.rates[cur] : 0;
+        if (rate) rateInput.value = M.formatRate(rate);
+      }
+    }
+  }
+
   function openDebtDialog(id) {
     const d = id ? findDebt(id) : null;
     if (id && !d) return;
@@ -5380,6 +5420,10 @@
     state.debtFlow = state.debtDirection === 'lend' ? 'now' : 'past';
     state.debtAccountId = '';
     if (!$('debtDaySelect').options.length) fillDebtDays();
+    fillDebtCurrencies();
+    if ($('debtCurrencySelect')) $('debtCurrencySelect').value = (d && d.currency) ? d.currency : M.BASE_CURRENCY;
+    if ($('debtFxAmountInput')) $('debtFxAmountInput').value = (d && d.currency && d.fxAmount) ? formatAmountForInput(d.fxAmount) : '';
+    if ($('debtFxRateInput')) $('debtFxRateInput').value = (d && d.currency && d.rate) ? M.formatRate(d.rate) : '';
     $('debtDialogTitle').textContent = d ? 'Изменить долг' : 'Новый долг';
     $('debtTitleInput').value = d ? d.title : '';
     $('debtPrincipalInput').value = d ? formatAmountForInput(d.principal) : '';
@@ -5400,6 +5444,7 @@
     }
     renderDebtDir();
     renderDebtFlow();
+    renderDebtCurrency();
     showDebtError('');
     openDialog($('debtDialog'), $('debtTitleInput'));
   }
@@ -5414,6 +5459,9 @@
       moneyFlow: state.debtFlow,
       accountId: state.debtAccountId || ($('debtAccountSelect') ? $('debtAccountSelect').value : ''),
       principal: $('debtPrincipalInput').value,
+      currency: $('debtCurrencySelect') ? $('debtCurrencySelect').value : '',
+      fxAmount: $('debtFxAmountInput') ? $('debtFxAmountInput').value : '',
+      fxRate: $('debtFxRateInput') ? $('debtFxRateInput').value : '',
       paid: paidRaw === '' ? '0' : paidRaw,
       date: $('debtDateInput').value,
       dueDate: $('debtDueDateInput').value,
@@ -5438,6 +5486,9 @@
       else if (res.error === 'paymentDay') $('debtDaySelect').focus();
       else if (res.error === 'note') $('debtNoteInput').focus();
       else if (res.error === 'account' || res.error === 'accountCurrency') $('debtAccountSelect').focus();
+      else if (res.error === 'currency') $('debtCurrencySelect').focus();
+      else if (res.error === 'fxAmount') $('debtFxAmountInput').focus();
+      else if (res.error === 'fxRate') $('debtFxRateInput').focus();
       else $('debtTitleInput').focus();
       return;
     }
@@ -7925,6 +7976,7 @@
       }
     });
     $('debtForm').addEventListener('submit', saveDebt);
+    $('debtCurrencySelect').addEventListener('change', renderDebtCurrency);
     $('debtCancelBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
     $('debtCloseBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
     $('debtForgiveBtn').addEventListener('click', openDebtForgiveDialog);
