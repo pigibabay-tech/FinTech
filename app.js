@@ -1876,6 +1876,7 @@
 
   let fxCurrencyShown = '';
   let recFxShown = ''; // 0.7.32: какая валюта показана в форме регулярного платежа
+  let recToTouched = false; // 0.7.34: пользователь сам менял сумму зачисления регулярного перевода
   let transferToTouched = false;
 
   function fillCurrencySelect() {
@@ -3502,11 +3503,14 @@
       title.textContent = (isTransfer ? 'Перевод' : r.category) + (r.comment ? ' · ' + r.comment : '');
       const sub = document.createElement('span');
       sub.className = 'rec-sub';
-      // 0.7.32: валютный платёж — сумма в валюте, в подписи — примерная сумма в рублях.
-      const fxRec = !isTransfer && !!r.currency;
+      // 0.7.32–0.7.34: валютный платёж/перевод — сумма в валюте, в подписи — примерная в рублях.
+      const fxRec = !!r.currency;
+      const toText = isTransfer && (r.toCurrency || r.toAmount)
+        ? ' → ' + (r.toCurrency ? M.formatForeign(r.toAmount, r.toCurrency) : fmt(r.toAmount || r.amount))
+        : '';
       sub.textContent = (r.day === 31 ? 'каждый месяц, в последний день' : 'каждый месяц, ' + r.day + '-го числа') +
         (isTransfer
-          ? ' · ' + accountName(r.accountId || M.DEFAULT_ACCOUNT_ID) + ' → ' + accountName(r.toAccountId)
+          ? ' · ' + accountName(r.accountId || M.DEFAULT_ACCOUNT_ID) + ' → ' + accountName(r.toAccountId) + toText
           : (r.accountId ? ' · ' + accountName(r.accountId) : '')) +
         (fxRec ? ' · ≈ ' + fmt(r.amount) : '') +
         (!isTransfer && r.tags && r.tags.length ? ' · ' + r.tags.map(function (x) { return '#' + x; }).join(' ') : '') +
@@ -3517,7 +3521,7 @@
       const amt = document.createElement('span');
       amt.className = 'rec-amount ' + r.type;
       amt.textContent = isTransfer
-        ? fmt(r.amount)
+        ? (fxRec ? M.formatForeign(r.fxAmount, r.currency) : fmt(r.amount))
         : (fxRec
           ? (r.type === 'income' ? '+' : '−') + M.formatForeign(r.fxAmount, r.currency)
           : (r.type === 'income' ? '+' : '') + fmt(r.type === 'income' ? r.amount : -r.amount));
@@ -3617,10 +3621,10 @@
     $('recNote').textContent = isTransfer
       ? 'Перевод будет добавляться автоматически каждый месяц в этот день (в коротких месяцах — в последний день). Деньги переходят между выбранными счетами; уже созданные переводы можно менять и удалять.'
       : 'Операция будет добавляться автоматически каждый месяц в этот день (в коротких месяцах — в последний день). Уже созданные операции остаются обычными — их можно менять и удалять.';
-    // 0.7.32: доход/расход можно и на валютном счёте (в его валюте), переводы — только рублёвые.
-    state.recAccount = fillAccountSelect($('recAccountSelect'), state.recAccount, isTransfer ? { rubOnly: true } : {});
+    // 0.7.32–0.7.34: доход/расход и переводы — на любых счетах (в валюте счёта).
+    state.recAccount = fillAccountSelect($('recAccountSelect'), state.recAccount, {});
     if (isTransfer) {
-      state.recToAccount = fillAccountSelect($('recToSelect'), state.recToAccount, { rubOnly: true });
+      state.recToAccount = fillAccountSelect($('recToSelect'), state.recToAccount, {});
       // Получатель не должен совпадать с источником: подставляем другой активный счёт.
       if (state.recToAccount === state.recAccount) {
         const opts = $('recToSelect').options;
@@ -3629,12 +3633,12 @@
         }
       }
     }
-    // Валютный блок: сумма в валюте счёта и курс к рублю.
-    const accCur = isTransfer ? M.BASE_CURRENCY : accountCurrencyById(state.recAccount);
+    // Валютный блок: сумма в валюте счёта (источника) и курс к рублю.
+    const accCur = accountCurrencyById(state.recAccount);
     const fx = accCur !== M.BASE_CURRENCY;
     $('recFxBlock').hidden = !fx;
-    $('recAmountLabel').textContent = fx ? 'Сумма в ' + accCur : 'Сумма';
-    $('recAmountCur').textContent = fx ? accCur : '₽';
+    $('recAmountLabel').textContent = isTransfer ? 'Сумма списания, ' + currencyUnit(accCur) : (fx ? 'Сумма в ' + accCur : 'Сумма');
+    $('recAmountCur').textContent = currencyUnit(accCur);
     if (fx) {
       $('recRateUnit').textContent = accCur;
       const rateInput = $('recRateInput');
@@ -3651,6 +3655,7 @@
       recFxShown = '';
     }
     renderRecFxHint();
+    renderRecToAmount();
     renderRecCatChips();
   }
 
@@ -3658,8 +3663,7 @@
   function renderRecFxHint() {
     const hint = $('recFxHint');
     if (!hint) return;
-    const isTransfer = state.recType === 'transfer';
-    const accCur = isTransfer ? M.BASE_CURRENCY : accountCurrencyById(state.recAccount);
+    const accCur = accountCurrencyById(state.recAccount);
     if (accCur === M.BASE_CURRENCY) { hint.textContent = ''; return; }
     const fxAmt = M.parseAmountToKopecks($('recAmountInput').value);
     const pr = M.parseRateInput($('recRateInput').value);
@@ -3668,9 +3672,56 @@
     hint.textContent = conv !== null && conv > 0 ? 'В рублях: ≈ ' + fmt(conv) : 'Проверьте сумму и курс.';
   }
 
+  /** 0.7.34: сумма зачисления кросс-валютного регулярного перевода (как в форме операции). */
+  function suggestRecToAmount(fromCur, toCur) {
+    const amt = M.parseAmountToKopecks($('recAmountInput').value);
+    if (amt === null || amt <= 0) return null;
+    let rub = amt;
+    if (fromCur !== M.BASE_CURRENCY) {
+      const pr = M.parseRateInput($('recRateInput').value);
+      if (!pr.ok) return null;
+      rub = M.convertFx(amt, pr.rate);
+      if (rub === null || rub <= 0) return null;
+      if (toCur === M.BASE_CURRENCY) return rub;
+      const r = rateOf(toCur);
+      return r ? convertRubToFx(rub, r) : null;
+    }
+    if (toCur === M.BASE_CURRENCY) return amt;
+    const r = rateOf(toCur);
+    return r ? convertRubToFx(amt, r) : null;
+  }
+
+  function renderRecToAmount() {
+    const block = $('recToAmountBlock');
+    if (!block) return;
+    const isTransfer = state.recType === 'transfer';
+    if (!isTransfer) { block.hidden = true; return; }
+    const fromCur = accountCurrencyById(state.recAccount);
+    const toCur = accountCurrencyById(state.recToAccount);
+    const cross = fromCur !== toCur;
+    block.hidden = !cross;
+    if (!cross) return;
+    $('recToAmountLabel').textContent = 'Сумма зачисления, ' + currencyUnit(toCur);
+    $('recToAmountCur').textContent = currencyUnit(toCur);
+    const inp = $('recToAmountInput');
+    const hint = $('recToAmountHint');
+    let suggested = false;
+    if (inp && !recToTouched) {
+      const s = suggestRecToAmount(fromCur, toCur);
+      if (s !== null && s > 0) { inp.value = formatAmountForInput(s); suggested = true; }
+      else inp.value = '';
+    }
+    if (hint) {
+      if (suggested) hint.textContent = 'Подставлено по сохранённому курсу — можно изменить.';
+      else if (recToTouched) hint.textContent = 'Сумма зачисления — в валюте счёта получателя.';
+      else hint.textContent = 'Сколько зачислится на счёт получателя: укажите сумму или задайте курс в «Курсы валют».';
+    }
+  }
+
   function setRecType(type) {
     if (type !== 'income' && type !== 'expense' && type !== 'transfer') return;
     state.recType = type;
+    recToTouched = false;
     if (type !== 'transfer') {
       const list = M.listCategories(state.data, type);
       const has = list.some(function (c) { return c.key === state.recCategory; });
@@ -3699,7 +3750,9 @@
     state.recToAccount = '';
     $('recAmountInput').value = '';
     $('recRateInput').value = '';
+    $('recToAmountInput').value = '';
     recFxShown = '';
+    recToTouched = false;
     $('recCommentInput').value = '';
     $('recTagsInput').value = '';
     $('recDaySelect').value = String(new Date().getDate());
@@ -3720,8 +3773,9 @@
       accountId: state.recAccount,
       toAccountId: state.recToAccount
     };
-    // 0.7.32: на валютном счёте сумма — в валюте счёта, плюс курс к рублю.
-    const accCur = isTransfer ? M.BASE_CURRENCY : accountCurrencyById(state.recAccount);
+    // 0.7.32–0.7.34: на валютном счёте сумма — в валюте счёта, плюс курс к рублю;
+    // у кросс-валютного перевода — ещё сумма зачисления (и её валюта).
+    const accCur = accountCurrencyById(state.recAccount);
     if (accCur !== M.BASE_CURRENCY) {
       input.currency = accCur;
       input.fxAmount = $('recAmountInput').value;
@@ -3735,10 +3789,19 @@
     } else {
       input.amount = $('recAmountInput').value;
     }
+    if (isTransfer) {
+      const toCur = accountCurrencyById(state.recToAccount);
+      if (accCur !== toCur) {
+        input.toAmount = $('recToAmountInput').value;
+        if (toCur !== M.BASE_CURRENCY) input.toCurrency = toCur;
+      }
+    }
     const res = M.addRecurring(state.data, input, { now: Date.now(), today: M.todayStr() });
     if (!res.ok) {
       showRecError(errorText(res.error));
-      if (res.error === 'amount') $('recAmountInput').focus();
+      if (res.error === 'amount' || res.error === 'fxAmount') $('recAmountInput').focus();
+      else if (res.error === 'rate') $('recRateInput').focus();
+      else if (res.error === 'toAmount' || res.error === 'toCurrency') $('recToAmountInput').focus();
       else if (res.error === 'tags') $('recTagsInput').focus();
       else if (res.error === 'toAccount' || res.error === 'accountCurrency') {
         (state.recType === 'transfer' ? $('recToSelect') : $('recAccountSelect')).focus();
@@ -3775,7 +3838,7 @@
     const what = r.type === 'transfer'
       ? '«Перевод» ' + accountName(r.accountId || M.DEFAULT_ACCOUNT_ID) + ' → ' + accountName(r.toAccountId)
       : '«' + r.category + '»';
-    const label = what + ' на ' + fmt(r.amount) + ' (' + r.day + '-го числа)';
+    const label = what + ' на ' + (r.currency ? M.formatForeign(r.fxAmount, r.currency) : fmt(r.amount)) + ' (' + r.day + '-го числа)';
     if (!window.confirm('Удалить регулярный платёж ' + label + '? Уже созданные операции останутся.')) return;
     const res = M.removeRecurring(state.data, id);
     if (!res.ok) { toast('Не удалось удалить регулярный платёж', 'error'); return; }
@@ -7539,20 +7602,29 @@
     $('recAccountSelect').addEventListener('change', function (e) {
       state.recAccount = e.target.value;
       if (!$('recError').hidden) showRecError('');
-      // 0.7.32: другой счёт — другая валюта/подписи и курс.
+      // 0.7.32–0.7.34: другой счёт — другая валюта/подписи, курс и сумма зачисления.
+      recToTouched = false;
       renderRecForm();
     });
     $('recToSelect').addEventListener('change', function (e) {
       state.recToAccount = e.target.value;
       if (!$('recError').hidden) showRecError('');
+      recToTouched = false;
+      renderRecToAmount();
     });
     $('recAmountInput').addEventListener('input', function () {
       if (!$('recError').hidden) showRecError('');
       renderRecFxHint();
+      renderRecToAmount();
     });
     $('recRateInput').addEventListener('input', function () {
       if (!$('recError').hidden) showRecError('');
       renderRecFxHint();
+      renderRecToAmount();
+    });
+    $('recToAmountInput').addEventListener('input', function () {
+      recToTouched = true;
+      if (!$('recError').hidden) showRecError('');
     });
     $('recCommentInput').addEventListener('input', function () {
       if (!$('recError').hidden) showRecError('');

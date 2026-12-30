@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.33'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.34'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -1382,7 +1382,9 @@
     if (!raw || typeof raw !== 'object') return null;
     const type = raw.type;
     if (type !== 'income' && type !== 'expense' && type !== 'transfer') return null;
-    if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) return null;
+    // 0.7.34: у валютного перевода/платежа сумма в рублях может считаться из тройки.
+    const hasStoredAmount = Number.isSafeInteger(raw.amount) && raw.amount > 0 && raw.amount <= MAX_AMOUNT_KOPECKS;
+    if (!hasStoredAmount && !(type !== 'transfer' || (raw.currency !== undefined && raw.currency !== null))) return null;
     const day = Number(raw.day);
     if (!Number.isInteger(day) || day < 1 || day > 31) return null;
     const comment = typeof raw.comment === 'string' ? raw.comment.trim().slice(0, MAX_COMMENT_LEN) : '';
@@ -1406,11 +1408,46 @@
       const from = accId || DEFAULT_ACCOUNT_ID;
       if (to === from) return null;
       if (to !== DEFAULT_ACCOUNT_ID && !validAccountId(to)) return null;
-      if (accountCurrencyFromList(accounts, from) !== BASE_CURRENCY) return null;
-      if (accountCurrencyFromList(accounts, to) !== BASE_CURRENCY) return null;
-      const out = { id, type, amount: raw.amount, comment, day, active, startDate, nextDate, createdAt };
+      // 0.7.34: валютный перевод — как у операции (0.7.15): валюта списания — валюта
+      // счёта-источника (тройка currency/fxAmount/rate, если она не рублёвая);
+      // при разных валютах — сумма зачисления toAmount (и toCurrency для валютного получателя).
+      const fromCur = accountCurrencyFromList(accounts, from);
+      const toCur = accountCurrencyFromList(accounts, to);
+      let fx = null;
+      if (fromCur !== BASE_CURRENCY) {
+        fx = parseStoredFx(raw);
+        if (!fx || fx.currency !== fromCur) return null;
+      }
+      const txAmount = fx ? fx.amount : raw.amount;
+      if (!Number.isSafeInteger(txAmount) || txAmount <= 0 || txAmount > MAX_AMOUNT_KOPECKS) return null;
+      let toAmount = 0;
+      let toCurrency = '';
+      if (fromCur !== toCur) {
+        if (toCur === BASE_CURRENCY) {
+          // Иностранный источник → рубли: зачисление в рублях (по умолчанию равно рублёвому эквиваленту).
+          const ta = raw.toAmount;
+          toAmount = (Number.isSafeInteger(ta) && ta > 0 && ta <= MAX_AMOUNT_KOPECKS) ? ta : txAmount;
+        } else {
+          const tc = normalizeCurrencyCode(raw.toCurrency);
+          const ta = raw.toAmount;
+          if (tc !== toCur) return null;
+          if (!Number.isSafeInteger(ta) || ta <= 0 || ta > MAX_AMOUNT_KOPECKS) return null;
+          toCurrency = toCur;
+          toAmount = ta;
+        }
+      }
+      const out = { id, type, amount: txAmount, comment, day, active, startDate, nextDate, createdAt };
       if (accId) out.accountId = accId;
       out.toAccountId = to;
+      if (fx) {
+        out.currency = fx.currency;
+        out.fxAmount = fx.fxAmount;
+        out.rate = fx.rate;
+      }
+      if (toAmount) {
+        if (toCurrency) out.toCurrency = toCurrency;
+        out.toAmount = toAmount;
+      }
       return out;
     }
     let category = typeof raw.category === 'string' ? raw.category.trim() : '';
@@ -1425,6 +1462,8 @@
       fx = parseStoredFx(raw);
       if (!fx || fx.currency !== accCur) return null;
       amount = fx.amount;
+    } else if (!hasStoredAmount) {
+      return null;
     }
     const out = { id, type, amount, category, comment, day, active, startDate, nextDate, createdAt };
     if (accId) out.accountId = accId;
@@ -3161,14 +3200,13 @@
     const type = input.type;
     if (type !== 'income' && type !== 'expense' && type !== 'transfer') return { ok: false, error: 'type' };
 
-    // 0.7.32: валюта платежа (для дохода/расхода; у перевода пока только рубли).
+    // 0.7.32–0.7.34: валюта платежа/перевода (для перевода — валюта счёта-источника).
     let currency = '';
     if (input.currency !== undefined && input.currency !== null) {
       const c = normalizeCurrencyCode(input.currency);
       if (c === null) return { ok: false, error: 'currency' };
       currency = c;
     }
-    if (type === 'transfer' && currency) return { ok: false, error: 'currency' };
 
     let amount;
     let fxAmount = 0;
@@ -3210,6 +3248,8 @@
     }
 
     let toAccountId = '';
+    let toCurrency = '';
+    let toAmount = 0;
     let category = '';
     let tags = [];
     if (type === 'transfer') {
@@ -3218,6 +3258,22 @@
       if (!to || !validAccountId(to)) return { ok: false, error: 'toAccount' };
       if (to === (accountId || DEFAULT_ACCOUNT_ID) || to === accountId) return { ok: false, error: 'toAccount' };
       toAccountId = to;
+      // 0.7.34: сумма зачисления (для кросс-валютного перевода) и её валюта.
+      if (input.toCurrency !== undefined && input.toCurrency !== null) {
+        const tc = normalizeCurrencyCode(input.toCurrency);
+        if (tc === null) return { ok: false, error: 'toCurrency' };
+        toCurrency = tc;
+      }
+      if (input.toAmountKopecks !== undefined) {
+        const k = input.toAmountKopecks;
+        if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'toAmount' };
+        toAmount = k;
+      } else if (input.toAmount !== undefined && input.toAmount !== null && input.toAmount !== '') {
+        const k = parseAmountToKopecks(input.toAmount);
+        if (k === null) return { ok: false, error: 'toAmount' };
+        toAmount = k;
+      }
+      if (toCurrency && !toAmount) return { ok: false, error: 'toAmount' };
     } else {
       category = typeof input.category === 'string' ? input.category.trim() : '';
       if (!category || category.length > MAX_CATEGORY_LEN) return { ok: false, error: 'category' };
@@ -3243,7 +3299,11 @@
       ? { id, type, amount, comment, day, active, startDate, nextDate, createdAt: now }
       : { id, type, amount, category, comment, day, active, startDate, nextDate, createdAt: now };
     if (accountId) rec.accountId = accountId;
-    if (type === 'transfer') rec.toAccountId = toAccountId;
+    if (type === 'transfer') {
+      rec.toAccountId = toAccountId;
+      if (toCurrency) rec.toCurrency = toCurrency;
+      if (toAmount) rec.toAmount = toAmount;
+    }
     if (currency) {
       rec.currency = currency;
       rec.fxAmount = fxAmount;
@@ -3271,15 +3331,27 @@
       }
       return null;
     }
-    // 0.7.4: переводы — только между рублёвыми счетами.
-    if (accountCurrencyOf(acc) !== BASE_CURRENCY) return 'accountCurrency';
-    if (rec.type === 'transfer') {
-      const toId = rec.toAccountId || '';
-      const to = list.find(function (a) { return a.id === toId; });
-      if (!to || toId === accId) return 'toAccount';
-      const prevTo = prev && prev.type === 'transfer' ? (prev.toAccountId || '') : null;
-      if (to.archived && toId !== prevTo) return 'toAccount';
-      if (accountCurrencyOf(to) !== BASE_CURRENCY) return 'accountCurrency';
+    // 0.7.34: перевод — валюта списания равна валюте счёта-источника,
+    // зачисление — по валюте счёта-получателя (toAmount/toCurrency при разных валютах).
+    const fromCur = accountCurrencyOf(acc);
+    if (fromCur === BASE_CURRENCY) {
+      if (rec.currency) return 'accountCurrency';
+    } else if (rec.currency !== fromCur) {
+      return 'accountCurrency';
+    }
+    const toId = rec.toAccountId || '';
+    const to = list.find(function (a) { return a.id === toId; });
+    if (!to || toId === accId) return 'toAccount';
+    const prevTo = prev && prev.type === 'transfer' ? (prev.toAccountId || '') : null;
+    if (to.archived && toId !== prevTo) return 'toAccount';
+    const toCur = accountCurrencyOf(to);
+    if (fromCur === toCur) {
+      if (rec.toCurrency) return 'toCurrency';
+      if (rec.toAmount) return 'toAmount';
+    } else if (toCur === BASE_CURRENCY) {
+      if (rec.toCurrency) return 'toCurrency';
+    } else if (rec.toCurrency !== toCur) {
+      return 'toCurrency';
     }
     return null;
   }
@@ -3313,6 +3385,9 @@
       active: patch.active !== undefined ? patch.active : prev.active,
       accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || ''),
       toAccountId: patch.toAccountId !== undefined ? patch.toAccountId : (prev.toAccountId || ''),
+      toCurrency: patch.toCurrency !== undefined ? patch.toCurrency : (prev.toCurrency || ''),
+      toAmount: patch.toAmount !== undefined ? patch.toAmount : prev.toAmount,
+      toAmountKopecks: patch.toAmount !== undefined ? undefined : prev.toAmount,
       tags: patch.tags !== undefined ? patch.tags : (prev.tags || []),
       // 0.7.32: валюта платежа (для дохода/расхода; '' или 'RUB' — рубли).
       currency: patch.currency !== undefined ? patch.currency : (prev.currency || ''),
@@ -3325,6 +3400,10 @@
     if (merged.currency !== undefined && merged.currency !== null) {
       const c = normalizeCurrencyCode(merged.currency);
       merged.currency = c === null ? merged.currency : c;
+    }
+    if (merged.toCurrency !== undefined && merged.toCurrency !== null) {
+      const tc = normalizeCurrencyCode(merged.toCurrency);
+      merged.toCurrency = tc === null ? merged.toCurrency : tc;
     }
     if (patch.amount !== undefined) merged.amount = patch.amount;
     else if (!merged.currency) merged.amountKopecks = prev.amount;
@@ -3393,7 +3472,12 @@
         day: tpl.day, active: tpl.active, startDate: tpl.startDate, nextDate: tpl.nextDate, createdAt: tpl.createdAt
       };
       if (tpl.accountId) updated.accountId = tpl.accountId;
-      if (tpl.type === 'transfer' && tpl.toAccountId) updated.toAccountId = tpl.toAccountId;
+      if (tpl.type === 'transfer') {
+        if (tpl.toAccountId) updated.toAccountId = tpl.toAccountId;
+        // 0.7.34: сумма и валюта зачисления кросс-валютного перевода.
+        if (tpl.toCurrency) updated.toCurrency = tpl.toCurrency;
+        if (tpl.toAmount) updated.toAmount = tpl.toAmount;
+      }
       // 0.7.32: валюта платежа переносится в шаблон и в создаваемые операции.
       if (tpl.currency) {
         updated.currency = tpl.currency;
@@ -3418,6 +3502,9 @@
                 const tx = { id, type: tpl.type, amount: tpl.amount, date, comment: tpl.comment, createdAt: now };
                 if (tpl.type === 'transfer') {
                   if (tpl.toAccountId) tx.toAccountId = tpl.toAccountId;
+                  // 0.7.34: зачисление кросс-валютного перевода.
+                  if (tpl.toCurrency) tx.toCurrency = tpl.toCurrency;
+                  if (tpl.toAmount) tx.toAmount = tpl.toAmount;
                 } else {
                   tx.category = tpl.category || '';
                 }
@@ -3489,8 +3576,11 @@
             date, templateId: tpl.id, type: tpl.type, amount: tpl.amount,
             comment: tpl.comment, accountId: tpl.accountId || DEFAULT_ACCOUNT_ID
           };
-          if (tpl.type === 'transfer') item.toAccountId = tpl.toAccountId || '';
-          else item.category = tpl.category || '';
+          if (tpl.type === 'transfer') {
+            item.toAccountId = tpl.toAccountId || '';
+            if (tpl.toCurrency) item.toCurrency = tpl.toCurrency;
+            if (tpl.toAmount) item.toAmount = tpl.toAmount;
+          } else item.category = tpl.category || '';
           if (tpl.currency) {
             item.currency = tpl.currency;
             item.fxAmount = tpl.fxAmount;
@@ -5855,6 +5945,8 @@
         const rec = { id: r.id, type: r.type, amount: r.amount, category: r.category, comment: r.comment, day: r.day, active: r.active, startDate: r.startDate, nextDate: r.nextDate, createdAt: r.createdAt };
         if (r.accountId) rec.accountId = r.accountId;
         if (r.type === 'transfer' && r.toAccountId) rec.toAccountId = r.toAccountId;
+        if (r.type === 'transfer' && r.toCurrency) rec.toCurrency = r.toCurrency;
+        if (r.type === 'transfer' && r.toAmount) rec.toAmount = r.toAmount;
         // 0.7.32: валюта регулярного платежа сохраняется в экспорте/бэкапе.
         if (r.currency) { rec.currency = r.currency; rec.fxAmount = r.fxAmount; rec.rate = r.rate; }
         if (r.type !== 'transfer' && r.tags && r.tags.length) rec.tags = r.tags.slice();
