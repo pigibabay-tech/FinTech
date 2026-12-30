@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 313 тестов: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 315 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2984,6 +2984,35 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.56: `CACHE_NAME = 'fintech-v0.7.56'`, `manifest.version = 0.7.56`,
   `APP_VERSION = '0.7.56'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 756`).
+
+## Версия 0.7.57 (minor; криптовалюты и их курсы)
+
+- **Постановка:** пользователь — «добавить криптовалюты и их курс».
+- **Модель (`model.js`):** `CRYPTO_CURRENCIES` — BTC (Bitcoin), ETH (Ethereum),
+  USDT (Tether USD), TON (Toncoin), SOL (Solana), BNB (BNB); `isCryptoCurrency`;
+  `isKnownCurrency`/`currencyName` учитывают крипту; `MAX_RATE` поднят до
+  10 000 000 ₽ за единицу (хватает для BTC; сумма в рублях — как у валют,
+  точность 0,01 монеты в рамках общей модели «копеек»). `CRYPTO_RATES_URL` —
+  CoinGecko `simple/price` (ids × vs_currencies=rub); `parseCryptoRates(input)`
+  (строка/объект → `{ ok, rates: {BTC: цена×RATE_SCALE…}, count }` | ошибка);
+  `applyCryptoRates(parsed, current, opts)` — вливает курсы крипты в текущие
+  (фиат, источник и дата сохраняются; без текущих — source `manual`); ручной
+  курс крипты работает через `setManualRate` (проверка `isKnownCurrency`).
+- **Интерфейс (`app.js`, `index.html`):** `allCurrencies()` (ЦБ + крипта) —
+  все списки валют (валюты отображения, курсов, счёта, операции, долга);
+  в окне «Курсы валют» — кнопка `#ratesCryptoBtn` «Курсы крипты»:
+  `refreshCryptoRates(manual)` — `fetch(M.CRYPTO_RATES_URL)` (20 с таймаут),
+  `M.parseCryptoRates`, `M.applyCryptoRates`, сохранение, перерисовка и тост
+  «Курсы криптовалют обновлены: N»; ошибки — в `#ratesError`. Примечание
+  диалога обновлено.
+- **Документация:** README — «Криптовалюты (0.7.57)», списки валют и
+  ограничения.
+- **Тесты:** 315/315 (0.7.57: модель — известные валюты, `parseCryptoRates`,
+  `applyCryptoRates`, ручной курс BTC, счёт BTC; smoke — кнопка, `allCurrencies`,
+  загрузка, доки).
+- Версия 0.7.57: `CACHE_NAME = 'fintech-v0.7.57'`, `manifest.version = 0.7.57`,
+  `APP_VERSION = '0.7.57'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 757`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

@@ -1514,7 +1514,7 @@
     rub.value = M.BASE_CURRENCY;
     rub.textContent = 'Рубли (₽)';
     sel.appendChild(rub);
-    M.CBR_CURRENCIES.forEach(function (c) {
+    allCurrencies().forEach(function (c) {
       if (c.code === M.BASE_CURRENCY) return;
       const o = document.createElement('option');
       o.value = c.code;
@@ -2003,10 +2003,73 @@
     });
   }
 
+  /** 0.7.57: все валюты для списков выбора — валюты ЦБ и криптовалюты. */
+  function allCurrencies() {
+    return M.CBR_CURRENCIES.concat(M.CRYPTO_CURRENCIES);
+  }
+
+  /** 0.7.57: загрузка курсов криптовалют (CoinGecko, рубли) и вливание в сохранённые курсы. */
+  function refreshCryptoRates(manual) {
+    if (typeof fetch !== 'function') {
+      if (manual) setRatesError('Не удалось загрузить курсы криптовалют: браузер не поддерживает сетевой запрос. Введите курс вручную.');
+      return;
+    }
+    if (manual) {
+      setRatesError('');
+      toast('Запрашиваю курсы криптовалют…');
+    }
+    let ctrl = null;
+    if (typeof AbortController === 'function') {
+      try { ctrl = new AbortController(); } catch (e) { ctrl = null; }
+    }
+    let done = false;
+    const fail = function () {
+      if (manual) setRatesError('Не удалось получить курсы криптовалют: ошибка сети. Введите курс вручную или повторите позже.');
+    };
+    const timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      if (ctrl) { try { ctrl.abort(); } catch (e) { /* уже завершён */ } }
+      fail();
+    }, 20000);
+    const opts = { cache: 'no-store' };
+    if (ctrl) opts.signal = ctrl.signal;
+    fetch(M.CRYPTO_RATES_URL, opts).then(function (resp) {
+      if (done) return null;
+      if (!resp || !resp.ok) throw new Error('http');
+      return resp.text();
+    }).then(function (text) {
+      if (done || text === null) return;
+      done = true;
+      clearTimeout(timer);
+      const parsed = M.parseCryptoRates(text);
+      if (!parsed.ok) {
+        if (manual) setRatesError('Ответ сервиса курсов криптовалют не распознан. Попробуйте позже.');
+        return;
+      }
+      const res = M.applyCryptoRates(parsed, getRates(), { now: Date.now() });
+      if (!res.ok || !M.saveRates(getStorage(), res.rates)) {
+        if (manual) setRatesError('Не удалось сохранить курсы криптовалют.');
+        return;
+      }
+      setRatesCache(res.rates);
+      if (manual) setRatesError('');
+      renderRatesDialog();
+      updateDataDialog();
+      refreshAfterRatesChange();
+      if (manual) toast('Курсы криптовалют обновлены: ' + parsed.count);
+    }).catch(function () {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      fail();
+    });
+  }
+
   function fillRatesCurrencySelect() {
     const sel = $('ratesCurrencySelect');
     if (!sel || sel.options.length) return;
-    M.CBR_CURRENCIES.forEach(function (c) {
+    allCurrencies().forEach(function (c) {
       if (c.code === M.BASE_CURRENCY) return;
       const o = document.createElement('option');
       o.value = c.code;
@@ -2099,7 +2162,7 @@
   function fillCurrencySelect() {
     const sel = $('currencySelect');
     if (!sel || sel.options.length) return;
-    M.CBR_CURRENCIES.forEach(function (c) {
+    allCurrencies().forEach(function (c) {
       const o = document.createElement('option');
       o.value = c.code;
       o.textContent = c.code === M.BASE_CURRENCY ? 'Рубли (RUB)' : c.code + ' — ' + c.name;
@@ -2110,7 +2173,7 @@
   function fillAccountCurrencySelect() {
     const sel = $('accountCurrencySelect');
     if (!sel || sel.options.length) return;
-    M.CBR_CURRENCIES.forEach(function (c) {
+    allCurrencies().forEach(function (c) {
       const o = document.createElement('option');
       o.value = c.code;
       o.textContent = c.code === M.BASE_CURRENCY ? 'Рубли (RUB)' : c.code + ' — ' + c.name;
@@ -5384,7 +5447,7 @@
     rub.value = M.BASE_CURRENCY;
     rub.textContent = 'Рубли (₽)';
     sel.appendChild(rub);
-    M.CBR_CURRENCIES.forEach(function (c) {
+    allCurrencies().forEach(function (c) {
       if (c.code === M.BASE_CURRENCY) return;
       const o = document.createElement('option');
       o.value = c.code;
@@ -8561,6 +8624,8 @@
     $('ratesCloseBtn').addEventListener('click', function () { closeDialog($('ratesDialog')); });
     $('ratesDoneBtn').addEventListener('click', function () { closeDialog($('ratesDialog')); });
     $('ratesUpdateBtn').addEventListener('click', function () { refreshRatesFromCbr(true); });
+    // 0.7.57: курсы криптовалют с CoinGecko
+    $('ratesCryptoBtn').addEventListener('click', function () { refreshCryptoRates(true); });
     $('ratesAutoCheck').addEventListener('change', function (e) {
       setRatesAuto(!!e.target.checked);
       if (e.target.checked) {

@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.56'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.57'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -113,7 +113,7 @@
   const RATES_KEY = 'fintech.rates.v1';
   const DISPLAY_CURRENCY_KEY = 'fintech.displayCurrency.v1'; // 0.7.14: валюта отображения (настройка устройства)
   const RATE_SCALE = 100000000; // курс × 1e8 (8 знаков после запятой)
-  const MAX_RATE = 100000 * RATE_SCALE; // до 100 000 ед. базовой валюты за 1 единицу
+  const MAX_RATE = 10000000 * RATE_SCALE; // 0.7.57: до 10 000 000 ₽ за 1 единицу (хватает и для BTC)
 
   // Валюты, по которым ЦБ РФ публикует курс (XML_daily): RUB — база;
   // XDR (СДР МВФ) — расчётная единица, а не валюта счёта, поэтому её нет.
@@ -174,8 +174,23 @@
     { code: 'MMK', name: 'Мьянманский кьят' }
   ];
 
+  // 0.7.57: криптовалюты — курсы к рублю с CoinGecko (simple/price), не из ЦБ РФ.
+  const CRYPTO_CURRENCIES = [
+    { code: 'BTC', name: 'Bitcoin', id: 'bitcoin' },
+    { code: 'ETH', name: 'Ethereum', id: 'ethereum' },
+    { code: 'USDT', name: 'Tether USD', id: 'tether' },
+    { code: 'TON', name: 'Toncoin', id: 'the-open-network' },
+    { code: 'SOL', name: 'Solana', id: 'solana' },
+    { code: 'BNB', name: 'BNB', id: 'binancecoin' }
+  ];
+  const CRYPTO_RATES_URL = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,tether,the-open-network,solana,binancecoin&vs_currencies=rub';
+
+  function isCryptoCurrency(code) {
+    return typeof code === 'string' && CRYPTO_CURRENCIES.some(function (c) { return c.code === code; });
+  }
+
   function isKnownCurrency(code) {
-    return typeof code === 'string' && CBR_CURRENCIES.some(function (c) { return c.code === code; });
+    return typeof code === 'string' && (CBR_CURRENCIES.some(function (c) { return c.code === code; }) || isCryptoCurrency(code));
   }
 
   /** Код валюты из ввода: '' — базовая (RUB), null — неизвестная валюта или не строка. */
@@ -189,7 +204,8 @@
 
   function currencyName(code) {
     const c = typeof code === 'string' ? code.trim().toUpperCase() : '';
-    const found = CBR_CURRENCIES.find(function (x) { return x.code === c; });
+    const found = CBR_CURRENCIES.find(function (x) { return x.code === c; }) ||
+      CRYPTO_CURRENCIES.find(function (x) { return x.code === c; });
     return found ? found.name : c;
   }
 
@@ -404,6 +420,51 @@
       version: 1, base: BASE_CURRENCY, source: 'cbr',
       date: typeof parsed.date === 'string' ? parsed.date : '',
       fetchedAt: now, rates: parsed.rates
+    });
+    if (!out) return { ok: false, error: 'empty' };
+    return { ok: true, rates: out };
+  }
+
+  /**
+   * 0.7.57: разбор ответа CoinGecko simple/price (рубли за монету) →
+   * { ok:true, rates: { BTC: курс×RATE_SCALE, ... }, count } | { ok:false, error:'format' }.
+   */
+  function parseCryptoRates(input) {
+    let raw = input;
+    if (typeof input === 'string') {
+      try { raw = JSON.parse(input); } catch (e) { return { ok: false, error: 'format' }; }
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'format' };
+    const rates = {};
+    let count = 0;
+    CRYPTO_CURRENCIES.forEach(function (c) {
+      const item = raw[c.id];
+      if (!item || typeof item !== 'object') return;
+      const price = item.rub;
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
+      const scaled = Math.round(price * RATE_SCALE);
+      if (!Number.isSafeInteger(scaled) || scaled <= 0 || scaled > MAX_RATE) return;
+      setOwnProp(rates, c.code, scaled);
+      count += 1;
+    });
+    if (!count) return { ok: false, error: 'format' };
+    return { ok: true, rates: rates, count: count };
+  }
+
+  /** 0.7.57: влить курсы криптовалют в текущие курсы (остальные валюты и источник сохраняются). */
+  function applyCryptoRates(parsed, current, opts) {
+    opts = opts || {};
+    if (!parsed || parsed.ok !== true || !parsed.rates || typeof parsed.rates !== 'object') return { ok: false, error: 'format' };
+    const now = opts.now !== undefined ? opts.now : Date.now();
+    const base = normalizeRates(current);
+    const rates = {};
+    if (base) Object.keys(base.rates).forEach(function (k) { setOwnProp(rates, k, base.rates[k]); });
+    Object.keys(parsed.rates).forEach(function (k) { setOwnProp(rates, k, parsed.rates[k]); });
+    const out = normalizeRates({
+      version: 1, base: BASE_CURRENCY,
+      source: base ? base.source : 'manual',
+      date: base ? base.date : todayStr(now),
+      fetchedAt: now, rates: rates
     });
     if (!out) return { ok: false, error: 'empty' };
     return { ok: true, rates: out };
@@ -7200,7 +7261,8 @@
     MAX_AMOUNT_KOPECKS, MAX_CATEGORY_LEN, MAX_CATEGORIES, MAX_COMMENT_LEN, MAX_GOAL_TITLE_LEN,
     MAX_DEBTS, MAX_DEBT_TITLE_LEN, MAX_RATE_BP, DEBT_DIRECTIONS,
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
-    BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
+    BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
+    isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
