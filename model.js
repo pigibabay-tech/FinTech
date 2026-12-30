@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.39'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.40'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2168,6 +2168,8 @@
     // только валюта счёта (и она обязательна), на рублёвом — любая/без валюты.
     const accId = built.template.accountId || DEFAULT_ACCOUNT_ID;
     const acc = listAccounts(base).find(function (a) { return a.id === accId; });
+    // 0.7.40: явно указанный, но несуществующий счёт — ошибка (а не тихая потеря счёта).
+    if (built.template.accountId && !acc) return { ok: false, error: 'account' };
     if (acc && accountCurrencyOf(acc) !== BASE_CURRENCY && built.template.currency !== accountCurrencyOf(acc)) {
       return { ok: false, error: 'accountCurrency' };
     }
@@ -2907,7 +2909,8 @@
       if (!Number.isInteger(d) || d < 1 || d > 31) return { ok: false, error: 'day' };
       day = d;
     }
-    const done = input.done === true || input.done === 'true';
+    // 0.7.40: done — только boolean true (строка 'true' и прочие значения — не отметка).
+    const done = input.done === true;
     // 0.7.39: непустой doneKey должен быть валидным 'YYYY-MM'; без doneKey —
     // старая (бессрочная) отметка, как у данных до 0.7.38.
     let doneKey = '';
@@ -2975,7 +2978,8 @@
       // 0.7.36–0.7.38: день месяца и отметка «выполнено» (patch.done: false снимает
       // отметку; doneKey — период, в котором отметка ставится; '' снимает период).
       day: patch.day !== undefined ? patch.day : (prev.day || 0),
-      done: patch.done !== undefined ? (patch.done === true || patch.done === 'true') : !!prev.done,
+      // 0.7.40: только boolean true ставит отметку (иначе — снятие/без изменений).
+      done: patch.done !== undefined ? (patch.done === true) : !!prev.done,
       doneKey: patch.doneKey !== undefined ? patch.doneKey : (prev.doneKey || '')
     };
     if (patch.amountKopecks !== undefined) merged.amountKopecks = patch.amountKopecks;
