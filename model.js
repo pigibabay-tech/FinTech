@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.58'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.59'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -1687,6 +1687,18 @@
       }
       schedule.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     }
+    // 0.7.59: аннуитет (проценты на остаток) — только целиком валидный: нужны ставка, платёж и день.
+    let annuity = raw.annuity === true;
+    let interestPaid = 0;
+    let paymentsMade = 0;
+    if (annuity) {
+      if (!(rateBp > 0 && monthlyPayment > 0 && paymentDay > 0)) {
+        annuity = false;
+      } else {
+        if (Number.isSafeInteger(raw.interestPaid) && raw.interestPaid >= 0 && raw.interestPaid <= MAX_AMOUNT_KOPECKS) interestPaid = raw.interestPaid;
+        if (Number.isInteger(raw.paymentsMade) && raw.paymentsMade >= 0 && raw.paymentsMade <= 100000) paymentsMade = raw.paymentsMade;
+      }
+    }
     const note = typeof raw.note === 'string' ? raw.note.trim().slice(0, MAX_COMMENT_LEN) : '';
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
     let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
@@ -1697,6 +1709,11 @@
     if (rateBp) out.rateBp = rateBp;
     if (monthlyPayment) { out.monthlyPayment = monthlyPayment; out.paymentDay = paymentDay; }
     if (schedule.length) out.schedule = schedule;
+    if (annuity) {
+      out.annuity = true;
+      if (interestPaid) out.interestPaid = interestPaid;
+      if (paymentsMade) out.paymentsMade = paymentsMade;
+    }
     if (currency) { out.currency = currency; out.fxAmount = fxAmount; out.rate = fxRate; }
     if (note) out.note = note;
     return out;
@@ -4208,6 +4225,26 @@
       } else return { ok: false, error: 'schedule' };
     }
     if (schedule.length && (monthlyPayment > 0 || paymentDay > 0)) return { ok: false, error: 'schedule' };
+    // 0.7.59: начисление процентов (аннуитет) — требует ставку, ежемесячный платёж и день платежа.
+    let annuity = false;
+    if (input.annuity !== undefined) {
+      if (typeof input.annuity === 'boolean') annuity = input.annuity;
+      else if (input.annuity === 1 || input.annuity === '1' || input.annuity === 'true' || input.annuity === 'on') annuity = true;
+      else if (input.annuity === 0 || input.annuity === '0' || input.annuity === 'false' || input.annuity === '' || input.annuity === null) annuity = false;
+      else return { ok: false, error: 'annuity' };
+    }
+    if (annuity && schedule.length) return { ok: false, error: 'schedule' };
+    if (annuity && (!rateBp || !monthlyPayment || !paymentDay)) return { ok: false, error: 'annuity' };
+    let interestPaid = 0;
+    if (annuity && input.interestPaidKopecks !== undefined && input.interestPaidKopecks !== null) {
+      if (!Number.isSafeInteger(input.interestPaidKopecks) || input.interestPaidKopecks < 0 || input.interestPaidKopecks > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'type' };
+      interestPaid = input.interestPaidKopecks;
+    }
+    let paymentsMade = 0;
+    if (annuity && input.paymentsMade !== undefined && input.paymentsMade !== null) {
+      if (!Number.isInteger(input.paymentsMade) || input.paymentsMade < 0 || input.paymentsMade > 100000) return { ok: false, error: 'type' };
+      paymentsMade = input.paymentsMade;
+    }
     const note = typeof input.note === 'string' ? input.note.trim() : '';
     if (note.length > MAX_COMMENT_LEN) return { ok: false, error: 'note' };
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
@@ -4218,6 +4255,11 @@
     if (rateBp) debt.rateBp = rateBp;
     if (monthlyPayment) { debt.monthlyPayment = monthlyPayment; debt.paymentDay = paymentDay; }
     if (schedule.length) debt.schedule = schedule;
+    if (annuity) {
+      debt.annuity = true;
+      if (interestPaid) debt.interestPaid = interestPaid;
+      if (paymentsMade) debt.paymentsMade = paymentsMade;
+    }
     if (curCode) { debt.currency = curCode; debt.fxAmount = fxAmount; debt.rate = fxRate; }
     if (note) debt.note = note;
     return { ok: true, debt };
@@ -4314,6 +4356,13 @@
     // 0.7.58: своё расписание платежей — правка/снятие; иначе наследуется.
     if (patch.schedule !== undefined) merged.schedule = patch.schedule;
     else merged.schedule = prev.schedule || [];
+    // 0.7.59: аннуитет — флаг и его счётчики наследуются при правке, если не заданы.
+    if (patch.annuity !== undefined) merged.annuity = patch.annuity;
+    else merged.annuity = prev.annuity || false;
+    if (patch.interestPaidKopecks !== undefined) merged.interestPaidKopecks = patch.interestPaidKopecks;
+    else merged.interestPaidKopecks = prev.interestPaid || 0;
+    if (patch.paymentsMade !== undefined) merged.paymentsMade = patch.paymentsMade;
+    else merged.paymentsMade = prev.paymentsMade || 0;
     const built = buildDebt(merged, {
       now: opts.now !== undefined ? opts.now : Date.now(),
       today: opts.today,
@@ -4360,7 +4409,21 @@
     // 0.7.17: остаток считается с учётом прощённой части; закрытый (в т.ч. прощённый) долг не платится.
     const left = prev.principal - prev.paid - (prev.forgiven || 0);
     if (left <= 0) return { ok: false, error: 'closed' };
-    if (amount > left) return { ok: false, error: 'overpay' };
+    // 0.7.59: у аннуитета платёж сначала покрывает проценты за месяц, остальное — основной долг.
+    const isAnnuity = !!(prev.annuity && prev.rateBp > 0 && prev.monthlyPayment > 0);
+    let interest = 0;
+    if (isAnnuity) {
+      const monthInterest = Math.round(left * prev.rateBp / 120000);
+      if (input.interestKopecks !== undefined && input.interestKopecks !== null) {
+        const ik = input.interestKopecks;
+        if (!Number.isSafeInteger(ik) || ik < 0 || ik > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'interest' };
+        interest = ik;
+      } else {
+        interest = monthInterest;
+      }
+      if (amount <= interest) return { ok: false, error: 'interest' };
+      if (amount > left + interest) return { ok: false, error: 'overpay' };
+    } else if (amount > left) return { ok: false, error: 'overpay' };
     const now = opts.now !== undefined ? opts.now : Date.now();
     const today = opts.today !== undefined ? opts.today : todayStr(now);
     let date = today;
@@ -4387,10 +4450,17 @@
     }
     const addRes = addTransaction(base, txInput, { now: now });
     if (!addRes.ok) return addRes;
-    const debt = Object.assign({}, prev, { paid: prev.paid + amount });
+    let debt;
+    if (isAnnuity) {
+      const principalPart = Math.min(left, amount - interest);
+      const next = { paid: prev.paid + principalPart, interestPaid: (prev.interestPaid || 0) + interest, paymentsMade: (prev.paymentsMade || 0) + 1 };
+      debt = Object.assign({}, prev, next);
+    } else {
+      debt = Object.assign({}, prev, { paid: prev.paid + amount });
+    }
     const debts = list.slice();
     debts[idx] = debt;
-    return { ok: true, data: withExtras(addRes.data, { debts: debts }), debt: debt, tx: addRes.tx };
+    return { ok: true, data: withExtras(addRes.data, { debts: debts }), debt: debt, tx: addRes.tx, interest: interest };
   }
 
   /**
@@ -4421,12 +4491,19 @@
    */
   function debtPaymentPreset(st, debt, preset, today) {
     const left = (st && Number.isSafeInteger(st.left) && st.left > 0) ? st.left : 0;
+    const isAnnuity = !!(st && st.annuity);
+    // 0.7.59: у аннуитета платёж включает проценты за месяц от текущего остатка.
+    const monthInterest = (isAnnuity && left > 0) ? Math.round(left * (st.rateBp || 0) / 120000) : 0;
+    let interestKopecks = monthInterest;
     // 0.7.20: у закрытого долга (остаток 0) сумма всегда 0 — preset не может превысить остаток.
     let amountKopecks = 0;
     if (left > 0) {
-      amountKopecks = left;
+      amountKopecks = left + (isAnnuity ? monthInterest : 0);
       if (preset && Number.isSafeInteger(preset.amountKopecks) && preset.amountKopecks > 0) {
-        amountKopecks = Math.min(preset.amountKopecks, left);
+        amountKopecks = Math.min(preset.amountKopecks, left + (isAnnuity ? monthInterest : 0));
+      }
+      if (isAnnuity && preset && Number.isSafeInteger(preset.interestKopecks) && preset.interestKopecks >= 0) {
+        interestKopecks = Math.min(preset.interestKopecks, left + monthInterest);
       }
     }
     let date = (typeof today === 'string' && isValidDateStr(today)) ? today : todayStr();
@@ -4435,6 +4512,7 @@
     if (preset && typeof preset.date === 'string' && isValidDateStr(preset.date) && (!debt || !debt.date || preset.date >= debt.date)) {
       date = preset.date;
     }
+    if (isAnnuity) return { amountKopecks: amountKopecks, interestKopecks: interestKopecks, date: date };
     return { amountKopecks: amountKopecks, date: date };
   }
 
@@ -4471,8 +4549,45 @@
       // в графике с days < 0; частичный платёж строку не стирает (0.7.19).
       const schedule = [];
       let payoffDate = '';
-      // 0.7.58: своё расписание платежей — даты и суммы из долга, начиная с остатка.
-      if (!done && Array.isArray(d.schedule) && d.schedule.length && td && left > 0) {
+      // 0.7.59: аннуитет — проценты на остаток (ставка/12), платёж сначала покрывает
+      // проценты, остаток идёт в основной долг; число сделанных платежей сдвигает график.
+      let interestTotal = 0;
+      let annuityInsufficient = false;
+      if (!done && d.annuity && d.rateBp > 0 && d.monthlyPayment > 0 && d.paymentDay > 0 && td && left > 0) {
+        const sd = parseDateStr(d.date);
+        let y = sd ? sd.getFullYear() : td.getFullYear();
+        let m = sd ? (sd.getMonth() + 1) : (td.getMonth() + 1);
+        let firstY = y;
+        let firstM = m;
+        for (let guard = 0; guard < 4; guard++) {
+          const ds0 = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
+          if (ds0 >= d.date) { firstY = y; firstM = m; break; }
+          m += 1;
+          if (m > 12) { m = 1; y += 1; }
+        }
+        const made = d.paymentsMade || 0;
+        const totalM = (firstM - 1) + made;
+        y = firstY + Math.floor(totalM / 12);
+        m = (totalM % 12) + 1;
+        const i = d.rateBp / 120000;
+        let balance = left;
+        for (let k = 0; k < MAX_DEBT_SCHEDULE && balance > 0; k++) {
+          if (y > 9999) break;
+          const ds = y + '-' + pad2(m) + '-' + pad2(Math.min(d.paymentDay, daysInMonth(y, m)));
+          const interest = Math.round(balance * i);
+          let principalPart = d.monthlyPayment - interest;
+          if (principalPart <= 0) { annuityInsufficient = true; interestTotal = 0; schedule.length = 0; break; }
+          if (principalPart > balance) principalPart = balance;
+          const amount = principalPart + interest;
+          const nd = parseDateStr(ds);
+          schedule.push({ date: ds, amount: amount, interest: interest, principal: principalPart, days: nd ? Math.round((nd.getTime() - td.getTime()) / 86400000) : 0 });
+          interestTotal += interest;
+          balance -= principalPart;
+          m += 1;
+          if (m > 12) { m = 1; y += 1; }
+        }
+        if (!annuityInsufficient && balance === 0 && schedule.length) payoffDate = schedule[schedule.length - 1].date;
+      } else if (!done && Array.isArray(d.schedule) && d.schedule.length && td && left > 0) {
         let rest = left;
         for (let i = 0; i < d.schedule.length && rest > 0; i++) {
           const e = d.schedule[i];
@@ -4520,6 +4635,8 @@
         daysLeft: daysLeft, overdue: overdue, rateBp: d.rateBp || 0,
         monthlyPayment: d.monthlyPayment || 0, paymentDay: d.paymentDay || 0,
         currency: d.currency || '', fxAmount: d.fxAmount || 0, rate: d.rate || 0, leftFx: leftFx,
+        annuity: !!d.annuity, interestPaid: d.interestPaid || 0, paymentsMade: d.paymentsMade || 0,
+        interestTotal: interestTotal, annuityInsufficient: annuityInsufficient,
         note: d.note || '', nextPayment: nextPayment, schedule: schedule, payoffDate: payoffDate
       };
     });
@@ -6412,6 +6529,12 @@
         if (d.currency) { o.currency = d.currency; o.fxAmount = d.fxAmount; o.rate = d.rate; }
         // 0.7.58: своё расписание платежей — в бэкап/экспорт.
         if (d.schedule && d.schedule.length) o.schedule = d.schedule.map(function (e) { return { date: e.date, amount: e.amount }; });
+        // 0.7.59: аннуитет и его счётчики — в бэкап/экспорт.
+        if (d.annuity) {
+          o.annuity = true;
+          if (d.interestPaid) o.interestPaid = d.interestPaid;
+          if (d.paymentsMade) o.paymentsMade = d.paymentsMade;
+        }
         if (d.note) o.note = d.note;
         return o;
       });

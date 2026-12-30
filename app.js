@@ -5145,6 +5145,7 @@
     if (code === 'fxAmount') return 'Введите сумму в валюте больше 0 (и такую, чтобы сумма в рублях была в допустимых пределах). Формат: 1000 или 1000,50.';
     if (code === 'fxRate') return 'Введите курс рубля за 1 единицу валюты больше 0 (например, 81,9726).';
     if (code === 'schedule') return 'Проверьте своё расписание: строки «ДД.ММ.ГГГГ сумма» (например, 15.01.2027 10 000), до ' + M.MAX_DEBT_SCHEDULE_ENTRIES + ' строк; его нельзя сочетать с ежемесячным платежом и днём платежа.';
+    if (code === 'annuity') return 'Для начисления процентов (аннуитет) укажите ставку, ежемесячный платёж и день платежа.';
     if (code === 'monthlyPayment') return 'Введите сумму ежемесячного платежа больше 0 или оставьте и платёж, и день пустыми.';
     if (code === 'paymentDay') return 'Выберите день платежа (1–31), если указан ежемесячный платёж.';
     if (code === 'note') return 'Комментарий слишком длинный (до 200 символов).';
@@ -5180,6 +5181,7 @@
       const left = d ? M.formatKopecks(d.left) : '';
       return left ? 'Сумма больше остатка — осталось ' + left + '.' : 'Сумма больше остатка долга.';
     }
+    if (code === 'interest') return 'Платёж должен быть больше начисленных процентов — иначе долг не уменьшится.';
     return 'Не удалось внести платёж.';
   }
 
@@ -5263,6 +5265,7 @@
       nums.className = 'debt-nums';
       nums.textContent = 'выплачено ' + fmt(d.paid) +
         (d.forgiven ? ' · прощено ' + fmt(d.forgiven) : '') + ' из ' + fmt(d.principal) +
+        (d.interestPaid ? ' · проценты ' + fmt(d.interestPaid) : '') +
         (d.currency ? ' (' + M.formatForeign(d.fxAmount, d.currency) + ')' : '');
       head.appendChild(title);
       head.appendChild(dir);
@@ -5303,6 +5306,11 @@
         }
         if (d.payoffDate && d.schedule && d.schedule.length > 1) text += ' · закроется ' + formatRuDate(d.payoffDate);
         if (d.rateBp) text += ' · ставка ' + formatRateBp(d.rateBp) + '%';
+        if (d.annuity) {
+          text += ' · аннуитет';
+          if (d.interestTotal > 0) text += ', проценты по графику ' + fmt(d.interestTotal);
+          if (d.annuityInsufficient) text += ' · платежа не хватает на проценты';
+        }
         if (d.note) text += ' · ' + d.note;
         left.textContent = text;
       }
@@ -5370,13 +5378,14 @@
           dt.textContent = formatRuDate(p.date);
           const amt = document.createElement('span');
           amt.className = 'debt-sched-amt';
-          amt.textContent = fmt(p.amount);
+          amt.textContent = fmt(p.amount) + (p.interest !== undefined ? ' (проценты ' + fmt(p.interest) + ')' : '');
           const pay = document.createElement('button');
           pay.type = 'button';
           pay.className = 'chip-btn debt-sched-pay';
           pay.dataset.action = 'pay';
           pay.dataset.id = d.id;
           pay.dataset.amount = String(p.amount);
+          if (p.interest !== undefined) pay.dataset.interest = String(p.interest);
           pay.dataset.date = p.date;
           pay.textContent = d.direction === 'owe' ? 'Оплатить' : 'Получить';
           pay.setAttribute('aria-label', (d.direction === 'owe' ? 'Внести платёж по долгу ' : 'Отметить возврат долга ') + d.title + ' — ' + formatRuDate(p.date));
@@ -5507,6 +5516,8 @@
         }).join('\n')
         : '';
     }
+    // 0.7.59: начисление процентов (аннуитет).
+    if ($('debtAnnuityCheck')) $('debtAnnuityCheck').checked = !!(d && d.annuity);
     // 0.7.17: «Простить остаток» — только при правке незакрытого долга.
     const forgeBtn = $('debtForgiveBtn');
     if (forgeBtn) {
@@ -5542,6 +5553,7 @@
       monthlyPayment: $('debtMonthlyInput').value,
       paymentDay: dayRaw === '' ? '' : Number(dayRaw),
       schedule: $('debtScheduleInput') ? $('debtScheduleInput').value : '',
+      annuity: $('debtAnnuityCheck') ? $('debtAnnuityCheck').checked : false,
       note: $('debtNoteInput').value
     };
     const now = Date.now();
@@ -5564,6 +5576,11 @@
       else if (res.error === 'fxAmount') $('debtFxAmountInput').focus();
       else if (res.error === 'fxRate') $('debtFxRateInput').focus();
       else if (res.error === 'schedule') $('debtScheduleInput').focus();
+      else if (res.error === 'annuity') {
+        if (!$('debtRateInput').value.trim()) $('debtRateInput').focus();
+        else if (!$('debtMonthlyInput').value.trim()) $('debtMonthlyInput').focus();
+        else $('debtDaySelect').focus();
+      }
       else $('debtTitleInput').focus();
       return;
     }
@@ -5651,26 +5668,46 @@
     $('debtPayDateInput').value = pr.date;
     state.debtPayAccount = fillAccountSelect($('debtPayAccountSelect'), state.debtPayAccount || lastUsedAccountId(), { rubOnly: true });
     $('debtPayCommentInput').value = '';
+    // 0.7.59: у аннуитета часть платежа — проценты, остальное уменьшает долг.
+    state.debtPayInterest = st.annuity ? (pr.interestKopecks || 0) : 0;
+    state.debtPayAnnuity = !!st.annuity;
     $('debtPayNote').textContent = d.direction === 'owe'
       ? 'Платёж создаст обычную операцию-расход (категория «Другое»), долг уменьшится на сумму платежа.'
       : 'Возврат создаст обычную операцию-доход (категория «Возврат»), долг уменьшится на сумму платежа.';
+    updateDebtPayInterestNote();
     showDebtPayError('');
     openDialog($('debtPayDialog'), $('debtPayAmountInput'));
+  }
+
+  /** 0.7.59: пояснение в окне платежа по аннуитету — проценты и основной долг. */
+  function updateDebtPayInterestNote() {
+    const el = $('debtPayInterest');
+    if (!el) return;
+    if (!state.debtPayAnnuity) { el.hidden = true; el.textContent = ''; return; }
+    const amount = M.parseAmountToKopecks($('debtPayAmountInput').value);
+    const intr = state.debtPayInterest || 0;
+    let text = 'Проценты за месяц: ' + fmt(intr) + '.';
+    if (amount !== null && amount > intr) text += ' В счёт долга: ' + fmt(amount - intr) + '.';
+    else if (amount !== null) text += ' Платёж должен быть больше процентов.';
+    el.textContent = text;
+    el.hidden = false;
   }
 
   function submitDebtPay(e) {
     e.preventDefault();
     const id = state.debtPayId;
     if (!id) return;
-    const res = M.addDebtPayment(state.data, id, {
+    const payInput = {
       amount: $('debtPayAmountInput').value,
       date: $('debtPayDateInput').value,
       accountId: $('debtPayAccountSelect').value,
       comment: $('debtPayCommentInput').value
-    }, { now: Date.now(), today: M.todayStr() });
+    };
+    if (state.debtPayAnnuity) payInput.interestKopecks = state.debtPayInterest || 0;
+    const res = M.addDebtPayment(state.data, id, payInput, { now: Date.now(), today: M.todayStr() });
     if (!res.ok) {
       showDebtPayError(debtPayErrorText(res.error, id));
-      if (res.error === 'amount' || res.error === 'overpay') $('debtPayAmountInput').focus();
+      if (res.error === 'amount' || res.error === 'overpay' || res.error === 'interest') $('debtPayAmountInput').focus();
       else if (res.error === 'date') $('debtPayDateInput').focus();
       else if (res.error === 'account' || res.error === 'accountCurrency') $('debtPayAccountSelect').focus();
       else if (res.error === 'comment') $('debtPayCommentInput').focus();
@@ -8045,8 +8082,12 @@
           if (sbtns[i].dataset.id === sid) { try { sbtns[i].focus(); } catch (e) { /* нет фокуса */ } break; }
         }
       } else if (btn.dataset.action === 'pay') {
-        // 0.7.18: из строки графика приходят сумма и дата платежа.
-        const preset = btn.dataset.amount ? { amountKopecks: Number(btn.dataset.amount), date: btn.dataset.date || '' } : null;
+        // 0.7.18: из строки графика приходят сумма и дата платежа; 0.7.59 — ещё и проценты строки.
+        const preset = btn.dataset.amount ? {
+          amountKopecks: Number(btn.dataset.amount),
+          date: btn.dataset.date || '',
+          interestKopecks: btn.dataset.interest !== undefined && btn.dataset.interest !== '' ? Number(btn.dataset.interest) : undefined
+        } : null;
         openDebtPayDialog(btn.dataset.id, preset);
       }
     });
@@ -8119,6 +8160,9 @@
       $(id).addEventListener('input', function () { if (!$('debtError').hidden) showDebtError(''); });
       $(id).addEventListener('change', function () { if (!$('debtError').hidden) showDebtError(''); });
     });
+    if ($('debtAnnuityCheck')) {
+      $('debtAnnuityCheck').addEventListener('change', function () { if (!$('debtError').hidden) showDebtError(''); });
+    }
     $('debtPayForm').addEventListener('submit', submitDebtPay);
     $('debtPayCancelBtn').addEventListener('click', function () { state.debtPayId = null; closeDialog($('debtPayDialog')); });
     $('debtPayCloseBtn').addEventListener('click', function () { state.debtPayId = null; closeDialog($('debtPayDialog')); });
@@ -8129,6 +8173,7 @@
     ['debtPayAmountInput', 'debtPayDateInput', 'debtPayCommentInput'].forEach(function (id) {
       $(id).addEventListener('input', function () { if (!$('debtPayError').hidden) showDebtPayError(''); });
     });
+    $('debtPayAmountInput').addEventListener('input', updateDebtPayInterestNote);
     $('debtBar').addEventListener('click', function () {
       const sec = $('debtsSection');
       if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });

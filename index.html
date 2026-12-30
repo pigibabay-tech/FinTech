@@ -327,7 +327,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.58 · работает офлайн</div>
+      <div>FinTech 0.7.59 · работает офлайн</div>
     </footer>
   </div>
 
@@ -743,7 +743,7 @@
       <div>
         <label class="field-label" for="debtRateInput">Ставка, % годовых (необязательно)</label>
         <input id="debtRateInput" name="rate" type="text" inputmode="decimal" class="field" placeholder="Например, 12,5" maxlength="8" autocomplete="off">
-        <p class="note note-sm">Справочно: проценты банка приложение не начисляет — сумма долга меняется только платежами.</p>
+        <p class="note note-sm">Ставка используется в плане погашения и для начисления процентов (флажок «аннуитет» ниже); без него — справочно.</p>
       </div>
 
       <div class="row-2">
@@ -757,6 +757,14 @@
         </div>
       </div>
       <p class="note note-sm">Если указать ежемесячный платёж и день, приложение напомнит о платеже за 7 дней и в день платежа.</p>
+
+      <div id="debtAnnuityWrap">
+        <label class="check-row" for="debtAnnuityCheck">
+          <input type="checkbox" id="debtAnnuityCheck">
+          <span>Начислять проценты (аннуитет)</span>
+        </label>
+        <p class="note note-sm">Платёж сначала покрывает проценты на остаток (ставка ÷ 12), остальное идёт в основной долг. Нужны ставка, ежемесячный платёж и день платежа; график, срок закрытия и переплата посчитаются с процентами.</p>
+      </div>
 
       <div>
         <label class="field-label" for="debtScheduleInput">Своё расписание платежей (необязательно)</label>
@@ -949,6 +957,7 @@
         <input id="debtPayCommentInput" name="comment" type="text" class="field" maxlength="200" placeholder="По умолчанию: Платёж по долгу: …" autocomplete="off">
       </div>
       <p class="note note-sm" id="debtPayNote">Платёж создаст обычную операцию (категория «Другое»), долг уменьшится на сумму платежа.</p>
+      <p class="note note-sm" id="debtPayInterest" hidden></p>
       <div class="form-error" id="debtPayError" role="alert" hidden></div>
       <div class="sheet-actions">
         <button type="button" class="btn" id="debtPayCancelBtn">Отмена</button>
@@ -1459,7 +1468,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.58.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.59.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1661,7 +1670,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
               <span class="data-item-main">
                 <span class="data-item-title">Обновление приложения</span>
-                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.58 · проверить обновления</span>
+                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.59 · проверить обновления</span>
               </span>
             </button>
             <button type="button" class="data-btn danger" id="clearBtn">
@@ -1677,7 +1686,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.58.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.59.</p>
     </div>
   </dialog>
 
