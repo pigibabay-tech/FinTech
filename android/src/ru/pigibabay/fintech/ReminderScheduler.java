@@ -171,12 +171,16 @@ public final class ReminderScheduler {
         }
     }
 
-    /** Запомнить, что уведомление с этим ключом показано (дата — для чистки старых записей). */
+    /**
+     * Запомнить, что уведомление с этим ключом показано (дата — для чистки старых записей).
+     * 0.7.27: пустая дата (старый будильник без EXTRA_DATE) — считаем сегодняшней.
+     */
     static void markShown(Context ctx, String key, String date) {
         if (ctx == null || key == null || key.length() == 0) return;
         try {
+            String d = (date == null || date.length() == 0) ? todayStr() : date;
             ctx.getSharedPreferences(PREFS_SHOWN, Context.MODE_PRIVATE).edit()
-                    .putString(key, date == null ? "" : date).apply();
+                    .putString(key, d).apply();
         } catch (Exception ignored) { }
     }
 

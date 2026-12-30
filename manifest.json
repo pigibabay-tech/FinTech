@@ -11,7 +11,7 @@
   "orientation": "any",
   "background_color": "#0b1020",
   "theme_color": "#0b1020",
-  "version": "0.7.26",
+  "version": "0.7.27",
   "icons": [
     {
       "src": "icons/icon-192.png",

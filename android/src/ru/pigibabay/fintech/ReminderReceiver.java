@@ -32,6 +32,8 @@ public class ReminderReceiver extends BroadcastReceiver {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
         try {
+            // 0.7.27: без разрешения система молча отбросит уведомление — не помечаем событие показанным.
+            if (!ReminderScheduler.isPermitted(context)) return;
             if (Build.VERSION.SDK_INT >= 26) {
                 NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Напоминания FinTech", NotificationManager.IMPORTANCE_DEFAULT);
                 ch.setDescription("Платежи и сроки по долгам, регулярные платежи");

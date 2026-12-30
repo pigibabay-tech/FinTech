@@ -5078,9 +5078,10 @@
     const sn = res.strategy === 'snowball' ? res : alt;
     // 0.7.26: если альтернативная стратегия не укладывается в 50 лет — пишем это,
     // а не прячем сравнение целиком.
+    const horizonYears = Math.round(M.DEBT_PAYOFF_MAX_MONTHS / 12);
     const cmpPart = function (name, r) {
       if (r && r.ok) return name + ': ' + r.months + ' мес., проценты ' + calcRub(r.totalInterest);
-      return name + ': при этом бюджете не закрывается за 50 лет';
+      return name + ': при этом бюджете не закрывается за ' + horizonYears + ' лет';
     };
     if (av && sn) {
       let cmp = cmpPart('Лавина', av) + ' · ' + cmpPart('Снежный ком', sn);

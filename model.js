@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.26'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.27'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -311,13 +311,7 @@
   // 0.7.25: CORS-JSON с курсами ЦБ РФ (для браузера; Windows/Android берут XML с cbr.ru).
   const CBR_DAILY_JSON_URL = 'https://www.cbr-xml-daily.ru/daily_json.js';
 
-  /**
-   * Разбор JSON-курсов ЦБ РФ (cbr-xml-daily.ru, CORS): { Date: ISO, Valute: {
-   * CODE: { CharCode, Nominal, Value } } }. Результат как у parseCbrRates:
-   * { ok:true, date:'YYYY-MM-DD'|'', rates:{CODE: курс × RATE_SCALE}, count }
-   * или { ok:false, error:'empty'|'format' }. Курс — за 1 единицу (Nominal
-   * учитывается), RUB и битые записи пропускаются, дубль кода — первый.
-   */
+  /** Число из JSON-курса (0.7.26): конечное number или строка по формату, иначе NaN. */
   function cbrStrictNumber(v, allowFraction) {
     if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
     if (typeof v === 'string') {
@@ -327,6 +321,13 @@
     return NaN;
   }
 
+  /**
+   * Разбор JSON-курсов ЦБ РФ (cbr-xml-daily.ru, CORS): { Date: ISO, Valute: {
+   * CODE: { CharCode, Nominal, Value } } }. Результат как у parseCbrRates:
+   * { ok:true, date:'YYYY-MM-DD'|'', rates:{CODE: курс × RATE_SCALE}, count }
+   * или { ok:false, error:'empty'|'format' }. Курс — за 1 единицу (Nominal
+   * учитывается), RUB и битые записи пропускаются, дубль кода — первый.
+   */
   function parseCbrDailyJson(text) {
     if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty' };
     let obj;
