@@ -1991,6 +1991,34 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 /* 0.7.48: очистка сохранённых уведомлений */
 .bank-notes-clear-row { display: flex; justify-content: flex-start; }
 .bank-notes-clear-row .link-btn { font-size: .78rem; }
+/* 0.7.54: свои банковские приложения */
+.bank-pkgs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.bank-pkgs .note { margin: 0; }
+.bank-pkg-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.bank-pkg-list:empty { display: none; }
+.bank-pkg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+.bank-pkg-chip button { border: none; background: none; color: var(--muted); padding: 0 4px; line-height: 1; font-size: 1rem; cursor: pointer; }
+.bank-pkg-add { display: flex; gap: 8px; align-items: stretch; }
+.bank-pkg-add .field { flex: 1; min-width: 0; }
+.bank-pkg-add .btn { flex: none; }
 .csv-help-body { display: flex; flex-direction: column; gap: 8px; font-size: .88rem; line-height: 1.45; }
 .csv-help-body p { margin: 0; }
 @media (max-width: 640px) {

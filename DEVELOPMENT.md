@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 307 тестов: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 309 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2900,6 +2900,37 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.53: `CACHE_NAME = 'fintech-v0.7.53'`, `manifest.version = 0.7.53`,
   `APP_VERSION = '0.7.53'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 753`).
+
+## Версия 0.7.54 (minor; свои банковские приложения для уведомлений)
+
+- **Постановка:** бэклог — «настройка списка банковских приложений вручную».
+- **Модель (`model.js`):** `validBankPackage(pkg)` (имя пакета вида
+  `ru.myapp.lk`: `[a-z][a-z0-9_]*(\.[a-z0-9_]+)+`, длина ≤ 100);
+  `normalizeBankPackages(list)` (валидные, нижний регистр, без дублей, ≤ 50).
+  `isBankNotificationSource(raw, extraPkgs)` — пакеты из списка принимаются
+  раньше всех фильтров (даже мессенджер, если добавлен явно);
+  `collectBankCandidates` берёт `opts.extraPkgs`; `bankNoteProblem(raw, opts)` и
+  `bankUnparsedList(..., opts)` учитывают `opts.extraPkgs`.
+- **Android (`BankNotificationService.java`, `MainActivity.java`):**
+  `KEY_EXTRA_PKGS = "extraPkgs"` в `fintech_bank_notes` (пакеты через запятую),
+  `sanitizeExtraPkgs` (тот же формат, ≤ 50), `setExtraPkgs` (`commit`),
+  `getExtraPkgs`; `handle()` читает список: при попадании пакета фильтр
+  мессенджеров/платёжных пропускается и уведомление считается банковским;
+  мост `setBankPackages(csv)` / `getBankPackages()`.
+- **Интерфейс (`index.html`, `app.js`, `styles.css`):** в диалоге «Уведомления
+  банка» (Android) блок `#bankPkgsBlock` «Свои банковские приложения»: чипы
+  `#bankPkgList` с «×», поле `#bankPkgInput` + `#bankPkgAddBtn` «Добавить»
+  (Enter тоже), ошибка `#bankPkgError`. Список в `localStorage`
+  `fintech.banknotes.pkgs.v1` (`normalizeBankPackages`), синхронизируется с
+  Android (`setBankPackages(pkgs.join(','))` при загрузке и изменении).
+  Добавление/удаление сразу перезабирает уведомления (`pullBankNotifications`).
+- **Документация:** README — «Свои банковские приложения (0.7.54)».
+- **Тесты:** 309/309 (0.7.54: модель — валидация/нормализация/фильтр с
+  `extraPkgs`; smoke — разметка, вызовы с `extraPkgs`, синхронизация, Java,
+  стили, доки).
+- Версия 0.7.54: `CACHE_NAME = 'fintech-v0.7.54'`, `manifest.version = 0.7.54`,
+  `APP_VERSION = '0.7.54'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 754`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

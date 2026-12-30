@@ -460,6 +460,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean setBankPackages(String csv) {
+            return BankNotificationService.setExtraPkgs(MainActivity.this, csv);
+        }
+
+        @JavascriptInterface
+        public String getBankPackages() {
+            return BankNotificationService.getExtraPkgs(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void chooseAutoBackupFile() {
             runOnUiThread(new Runnable() {
                 @Override

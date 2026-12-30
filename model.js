@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.53'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.54'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -6826,10 +6826,13 @@
    * «доход» — не банковская операция. Уведомления без pkg (текст «Поделиться»,
    * строковая форма) не фильтруются.
    */
-  function isBankNotificationSource(raw) {
+  function isBankNotificationSource(raw, extraPkgs) {
     if (!raw || typeof raw !== 'object') return true;
     const pkg = typeof raw.pkg === 'string' ? raw.pkg.trim() : '';
     if (!pkg) return true;
+    // 0.7.54: свои банковские приложения (список из настроек) — раньше всех фильтров.
+    const pkgLow = pkg.toLowerCase();
+    if (Array.isArray(extraPkgs) && extraPkgs.some(function (x) { return String(x || '').trim().toLowerCase() === pkgLow; })) return true;
     if (BANK_SRC_BAD_PKG_RE.test(pkg)) return false;
     if (BANK_SRC_PKG_RE.test(pkg)) return true;
     if (detectBank(raw)) return true;
@@ -6850,12 +6853,38 @@
     const baseOpts = opts || {};
     const now = baseOpts.now !== undefined ? baseOpts.now : Date.now();
     for (let i = 0; i < list.length; i++) {
-      if (!isBankNotificationSource(list[i])) continue;
+      if (!isBankNotificationSource(list[i], baseOpts.extraPkgs)) continue;
       const parsed = parseBankNotification(list[i], Object.assign({}, baseOpts, { now: now }));
       if (!parsed.ok || seen[parsed.item.id]) continue;
       seen[parsed.item.id] = true;
       out.push(parsed.item);
     }
+    return out;
+  }
+
+  /**
+   * 0.7.54: имя пакета приложения для «своих банковских приложений»:
+   * вид com.example.bank (латиница/цифры/_ через точку, минимум два сегмента).
+   */
+  const BANK_PKG_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$/;
+
+  function validBankPackage(pkg) {
+    if (typeof pkg !== 'string') return false;
+    const p = pkg.trim().toLowerCase();
+    return p.length > 0 && p.length <= 100 && BANK_PKG_RE.test(p);
+  }
+
+  /** 0.7.54: список пакетов из настроек: только валидные, без дублей, ≤ 50. */
+  function normalizeBankPackages(list) {
+    const out = [];
+    const seen = Object.create(null);
+    (Array.isArray(list) ? list : []).forEach(function (p) {
+      if (!validBankPackage(p)) return;
+      const k = p.trim().toLowerCase();
+      if (seen[k]) return;
+      seen[k] = true;
+      if (out.length < 50) out.push(k);
+    });
     return out;
   }
 
@@ -7028,7 +7057,7 @@
    */
   function bankNoteProblem(raw, opts) {
     if (!raw || typeof raw !== 'object') return 'empty';
-    if (!isBankNotificationSource(raw)) return 'not_bank';
+    if (!isBankNotificationSource(raw, opts && opts.extraPkgs)) return 'not_bank';
     const parsed = parseBankNotification(raw, opts);
     return parsed.ok ? '' : (parsed.error || 'error');
   }
@@ -7081,7 +7110,7 @@
       const raw = list[i];
       if (!raw || typeof raw !== 'object') continue;
       if (raw.id && seen[String(raw.id)]) continue;
-      const reason = bankNoteProblem(raw, { now: o.now });
+      const reason = bankNoteProblem(raw, { now: o.now, extraPkgs: o.extraPkgs });
       if (!reason) continue;
       const title = String(raw.title || '').trim();
       const text = String(raw.text || '').trim();
@@ -7123,7 +7152,7 @@
     BANK_TEMPLATES, detectBank,
     MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, isBankNotificationSource, parseBankNotification, collectBankCandidates, mergeBankProcessed, autoAddBankCandidates,
     normalizeDataGroups, dataGroupHasVisible, planCalendarLayout, planCalendarSelected, bankClearAvailability, bankClearConfirmText, bankNoteProblem,
-    planPrefillFromDate, bankClearDecision, bankUnparsedList,
+    planPrefillFromDate, bankClearDecision, bankUnparsedList, validBankPackage, normalizeBankPackages,
     addTransaction, editTransaction, removeTransaction,
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,

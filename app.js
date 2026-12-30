@@ -604,6 +604,7 @@
   const IMPORT_FOLDER_KEY = 'fintech.importfolder.v1';
   const IMPORT_SEEN_KEY = 'fintech.importseen.v1';
   const BANK_AUTO_KEY = 'fintech.banknotes.auto.v1'; // 0.7.13: { enabled, accountId }
+  const BANK_PKGS_KEY = 'fintech.banknotes.pkgs.v1'; // 0.7.54: свои банковские приложения (пакеты)
 
   let desktopCallSeq = 0;
   const desktopCalls = Object.create(null);
@@ -613,6 +614,7 @@
   let bankProcessed = [];
   let bankCandidates = [];
   let bankAuto = { enabled: false, accountId: '' }; // 0.7.13: авто-добавление уведомлений банка
+  let bankPackages = []; // 0.7.54: свои банковские приложения (пакеты)
   let displayCurrency = 'RUB'; // 0.7.14: валюта отображения (данные и ввод — в рублях)
   const PLAN_VIEW_KEY = 'fintech.planview.v1';
   let planView = 'list'; // 0.7.47: вид секции «План на месяц» — список или календарь
@@ -660,6 +662,14 @@
       accountId: (ba && typeof ba === 'object' && typeof ba.accountId === 'string') ? ba.accountId : ''
     };
     if (bankAuto.enabled && bankAuto.accountId && !validAccountIdForAuto(bankAuto.accountId)) bankAuto.accountId = '';
+    bankPackages = M.normalizeBankPackages(safeGetJson(BANK_PKGS_KEY, []));
+    syncBankPackagesToNative();
+  }
+
+  /** 0.7.54: передать свои банковские приложения нативной службе (Android). */
+  function syncBankPackagesToNative() {
+    if (!ANDROID_BRIDGE || !window.FinTechAndroid || typeof window.FinTechAndroid.setBankPackages !== 'function') return;
+    try { window.FinTechAndroid.setBankPackages(bankPackages.join(',')); } catch (e) { /* не критично */ }
   }
 
   function validAccountIdForAuto(id) {
@@ -777,7 +787,7 @@
     opts = opts || {};
     if (!ANDROID_BRIDGE || state.onStart) return 0;
     const notes = androidBankNotes();
-    const found = M.collectBankCandidates(notes, bankProcessed, { now: Date.now() });
+    const found = M.collectBankCandidates(notes, bankProcessed, { now: Date.now(), extraPkgs: bankPackages });
     // 0.7.13: при включённом авто уже найденные (но ещё не подтверждённые) кандидаты тоже идут в авто-добавление.
     if (bankAuto.enabled && bankCandidates.length) {
       const ids = Object.create(null);
@@ -834,6 +844,81 @@
     }
   }
 
+  /** 0.7.54: свои банковские приложения (пакеты) — список, добавление, удаление. */
+  function showBankPkgError(msg) {
+    const el = $('bankPkgError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function renderBankPackages() {
+    const block = $('bankPkgsBlock');
+    if (!block) return;
+    block.hidden = !ANDROID_BRIDGE;
+    if (!ANDROID_BRIDGE) return;
+    const list = $('bankPkgList');
+    if (!list) return;
+    clear(list);
+    bankPackages.forEach(function (pkg) {
+      const chip = document.createElement('span');
+      chip.className = 'bank-pkg-chip';
+      const nm = document.createElement('span');
+      nm.textContent = pkg;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'bank-pkg-remove';
+      rm.dataset.pkg = pkg;
+      rm.title = 'Убрать приложение';
+      rm.setAttribute('aria-label', 'Убрать приложение ' + pkg);
+      rm.textContent = '×';
+      chip.appendChild(nm);
+      chip.appendChild(rm);
+      list.appendChild(chip);
+    });
+  }
+
+  function saveBankPackages() {
+    safeSetJson(BANK_PKGS_KEY, bankPackages);
+    syncBankPackagesToNative();
+  }
+
+  function addBankPackage() {
+    const inp = $('bankPkgInput');
+    if (!inp) return;
+    const raw = String(inp.value || '').trim().toLowerCase();
+    if (!M.validBankPackage(raw)) {
+      showBankPkgError('Имя пакета — как com.example.bank: латиница, цифры, «_» и точки, минимум два сегмента.');
+      return;
+    }
+    if (bankPackages.indexOf(raw) !== -1) {
+      showBankPkgError('Это приложение уже в списке.');
+      return;
+    }
+    if (bankPackages.length >= 50) {
+      showBankPkgError('Слишком много приложений (не больше 50).');
+      return;
+    }
+    bankPackages.push(raw);
+    bankPackages = M.normalizeBankPackages(bankPackages);
+    saveBankPackages();
+    inp.value = '';
+    showBankPkgError('');
+    renderBankPackages();
+    pullBankNotifications({ announce: false, refresh: true });
+    updateDataDialog();
+  }
+
+  function removeBankPackage(pkg) {
+    const k = String(pkg || '').trim().toLowerCase();
+    bankPackages = bankPackages.filter(function (x) { return x !== k; });
+    saveBankPackages();
+    showBankPkgError('');
+    renderBankPackages();
+    pullBankNotifications({ announce: false, refresh: true });
+    updateDataDialog();
+  }
+
   function showBankNotesError(msg) {
     const el = $('bankNotesError');
     if (!el) return;
@@ -879,6 +964,7 @@
         : 'Доступ к уведомлениям не включён. Нажмите «Открыть настройки доступа» и включите FinTech в списке. Если переключатель серый и не включается (Android 13 и новее): откройте «Настройки приложения» → ⋮ → «Разрешить ограниченные настройки» (на Xiaomi — «Разрешить запрещённые настройки»), затем вернитесь и включите доступ.';
     }
     renderBankAutoSettings();
+    renderBankPackages();
     // 0.7.48: кнопка очистки сохранённых уведомлений — когда есть что чистить
     const clearBtn = $('bankNotesClearBtn');
     if (clearBtn) {
@@ -965,7 +1051,7 @@
     notes.forEach(function (raw) {
       if (!raw || typeof raw !== 'object') return;
       if (raw.id && bankProcessed.indexOf(String(raw.id)) !== -1) { done += 1; return; }
-      if (!M.isBankNotificationSource(raw)) { skipped += 1; return; }
+      if (!M.isBankNotificationSource(raw, bankPackages)) { skipped += 1; return; }
       const parsed = M.parseBankNotification(raw, { now: Date.now() });
       if (parsed.ok) pending += 1;
       else unparsed += 1;
@@ -1001,7 +1087,7 @@
   /** 0.7.44–0.7.52: сохранённые службой уведомления, которые не стали операцией: { total, items }. */
   function bankUnparsedNotes() {
     if (!ANDROID_BRIDGE) return { total: 0, items: [] };
-    const res = M.bankUnparsedList(androidBankNotes(), bankProcessed, { now: Date.now(), limit: 10 });
+    const res = M.bankUnparsedList(androidBankNotes(), bankProcessed, { now: Date.now(), limit: 10, extraPkgs: bankPackages });
     return {
       total: res.total,
       items: res.items.map(function (x) {
@@ -8360,6 +8446,15 @@
     $('bankNotesCloseBtn').addEventListener('click', function () { closeDialog($('bankNotesDialog')); });
     $('bankNotesSkipBtn').addEventListener('click', skipBankNotes);
     $('bankNotesClearBtn').addEventListener('click', clearBankNotes);
+    // 0.7.54: свои банковские приложения вручную
+    $('bankPkgAddBtn').addEventListener('click', addBankPackage);
+    $('bankPkgInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addBankPackage(); }
+    });
+    $('bankPkgList').addEventListener('click', function (e) {
+      const b = e.target.closest('.bank-pkg-remove');
+      if (b && b.dataset.pkg) removeBankPackage(b.dataset.pkg);
+    });
     $('bankNotesSettingsBtn').addEventListener('click', function () {
       if (ANDROID_BRIDGE && window.FinTechAndroid && typeof window.FinTechAndroid.openNotificationSettings === 'function') {
         try { window.FinTechAndroid.openNotificationSettings(); } catch (e) { /* не критично */ }

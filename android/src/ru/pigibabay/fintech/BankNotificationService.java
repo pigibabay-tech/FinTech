@@ -31,6 +31,8 @@ public class BankNotificationService extends NotificationListenerService {
     public static final String KEY_SEEN = "seen";
     public static final String KEY_MATCHED = "matched";
     public static final String KEY_SAVED = "saved";
+    /** 0.7.54: свои банковские приложения — имена пакетов через запятую. */
+    public static final String KEY_EXTRA_PKGS = "extraPkgs";
     static final int MAX_NOTES = 100;
 
     private static final Pattern OP_RE = Pattern.compile(
@@ -53,6 +55,46 @@ public class BankNotificationService extends NotificationListenerService {
     private static final Pattern BANK_TEXT_RE = Pattern.compile(
             "(сбербанк|сбер|тинькофф|т-банк|тбанк|альфа-банк|втб|газпромбанк|райффайзен|райфайзен|совкомбанк|хоум ?кредит|росбанк|открытие|почта ?банк|уралсиб|ак ?барс|мтс банк|псб|промсвязьбанк|озон банк|юникредит|ситибанк)"
     );
+
+    /** 0.7.54: допустимое имя пакета (как в JS validBankPackage), без дублей, не больше 50, через запятую. */
+    public static String sanitizeExtraPkgs(String csv) {
+        if (csv == null) return "";
+        java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<String>();
+        String[] parts = csv.split(",");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length && seen.size() < 50; i++) {
+            String p = parts[i].trim().toLowerCase(Locale.ROOT);
+            if (p.length() == 0 || p.length() > 100) continue;
+            if (!p.matches("[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+")) continue;
+            if (!seen.add(p)) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    /** 0.7.54: сохранить список своих банковских приложений. */
+    public static boolean setExtraPkgs(Context ctx, String csv) {
+        if (ctx == null) return false;
+        synchronized (BankNotificationService.class) {
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                return sp.edit().putString(KEY_EXTRA_PKGS, sanitizeExtraPkgs(csv)).commit();
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    public static String getExtraPkgs(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            return sp.getString(KEY_EXTRA_PKGS, "");
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
 
     /** 0.7.48–0.7.52: очистить сохранённые уведомления; true — только если запись на диск прошла (commit). */
     public static boolean clearNotes(Context ctx) {
@@ -115,7 +157,19 @@ public class BankNotificationService extends NotificationListenerService {
         String pkg = sbn.getPackageName();
         if (pkg == null || pkg.length() == 0 || pkg.equals(getPackageName())) return;
         String pkgLow = pkg.toLowerCase(Locale.ROOT);
-        if (NON_BANK_PKG_RE.matcher(pkgLow).find()) return;
+        // 0.7.54: свои банковские приложения из настроек — раньше фильтра мессенджеров/платёжных.
+        boolean extra = false;
+        try {
+            String extraCsv = getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_EXTRA_PKGS, "");
+            if (extraCsv != null && extraCsv.length() > 0) {
+                String[] parts = extraCsv.split(",");
+                for (int i = 0; i < parts.length; i++) {
+                    if (parts[i].trim().equals(pkgLow)) { extra = true; break; }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (!extra && NON_BANK_PKG_RE.matcher(pkgLow).find()) return;
         Bundle extras = sbn.getNotification().extras;
         if (extras == null) return;
         String title = clean(extras.getCharSequence(Notification.EXTRA_TITLE));
@@ -125,7 +179,8 @@ public class BankNotificationService extends NotificationListenerService {
         String combined = (title + " " + text).toLowerCase(Locale.ROOT);
         boolean op = OP_RE.matcher(combined).find();
         boolean cur = CUR_RE.matcher(combined).find();
-        boolean bank = BANK_PKG_RE.matcher(pkgLow).find()
+        boolean bank = extra
+                || BANK_PKG_RE.matcher(pkgLow).find()
                 || BANK_TITLE_RE.matcher(titleLow).find()
                 || BANK_TEXT_RE.matcher(combined).find();
 
