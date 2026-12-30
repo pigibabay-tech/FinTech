@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.37'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.38'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2830,10 +2830,16 @@
     if (typeof raw.accountId === 'string' && raw.accountId.trim() && validAccountId(raw.accountId.trim())) {
       out.accountId = raw.accountId.trim();
     }
-    // 0.7.36: необязательный день месяца (1–31) и ручная отметка «выполнено».
-    const dayNum = Number(raw.day);
+    // 0.7.36–0.7.38: необязательный день месяца (1–31, строго число или «5»),
+    // ручная отметка «выполнено» (только true) и период отметки doneKey ('YYYY-MM').
+    let dayNum = NaN;
+    if (Number.isInteger(raw.day)) dayNum = raw.day;
+    else if (typeof raw.day === 'string' && /^\d{1,2}$/.test(raw.day)) dayNum = Number(raw.day);
     if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 31) out.day = dayNum;
-    if (raw.done === true) out.done = true;
+    if (raw.done === true) {
+      out.done = true;
+      if (typeof raw.doneKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.doneKey)) out.doneKey = raw.doneKey;
+    }
     return out;
   }
 
@@ -2884,21 +2890,28 @@
       if (acc && !validAccountId(acc)) return { ok: false, error: 'account' };
       accountId = acc;
     }
-    // 0.7.36: необязательный день месяца платежа (1–31; 0/''/пусто — без дня).
+    // 0.7.36–0.7.38: необязательный день месяца платежа (1–31; 0/''/пусто — без дня);
+    // принимаем только целое число или строку из цифр («5»).
     let day = 0;
     if (input.day !== undefined && input.day !== null && input.day !== '' && input.day !== 0 && input.day !== '0') {
-      const d = Number(input.day);
+      let d = NaN;
+      if (Number.isInteger(input.day)) d = input.day;
+      else if (typeof input.day === 'string' && /^\d{1,2}$/.test(input.day)) d = Number(input.day);
       if (!Number.isInteger(d) || d < 1 || d > 31) return { ok: false, error: 'day' };
       day = d;
     }
-    const done = input.done === true || input.done === 'true' || input.done === 1;
+    const done = input.done === true || input.done === 'true';
+    const doneKey = (done && typeof input.doneKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.doneKey)) ? input.doneKey : '';
     const now = opts.now !== undefined ? opts.now : Date.now();
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
     const plan = { id, type, amount, category, comment, monthly, month, createdAt };
     if (accountId) plan.accountId = accountId;
     if (day) plan.day = day;
-    if (done) plan.done = true;
+    if (done) {
+      plan.done = true;
+      if (doneKey) plan.doneKey = doneKey;
+    }
     return { ok: true, plan: plan };
   }
 
@@ -2945,9 +2958,11 @@
       monthly: patch.monthly !== undefined ? !!patch.monthly : prev.monthly,
       month: patch.month !== undefined ? patch.month : prev.month,
       accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || ''),
-      // 0.7.36: день месяца и отметка «выполнено» (patch.done: false снимает отметку).
+      // 0.7.36–0.7.38: день месяца и отметка «выполнено» (patch.done: false снимает
+      // отметку; doneKey — период, в котором отметка ставится; '' снимает период).
       day: patch.day !== undefined ? patch.day : (prev.day || 0),
-      done: patch.done !== undefined ? !!patch.done : !!prev.done
+      done: patch.done !== undefined ? (patch.done === true || patch.done === 'true') : !!prev.done,
+      doneKey: patch.doneKey !== undefined ? patch.doneKey : (prev.doneKey || '')
     };
     if (patch.amountKopecks !== undefined) merged.amountKopecks = patch.amountKopecks;
     else if (patch.amount !== undefined) merged.amount = patch.amount;
@@ -4436,10 +4451,13 @@
    * События для системных напоминаний Android (0.7.24) на горизонт [today;
    * today + days] (days 1..365, по умолчанию 60; limit 1..100, по умолчанию 60):
    * все платежи из графика и срок dueDate активных долгов и все платежи
-   * активных регулярных шаблонов в пределах горизонта (0.7.26). Возвращает
-   * отсортированный массив:
-   * [{ key, kind: 'payment'|'due'|'recurring', date, amount, debtId? | templateId?,
-   * title? | direction?, rtype?, category?, comment? }].
+   * активных регулярных шаблонов в пределах горизонта (0.7.26), а также
+   * пункты плана с днём месяца (0.7.37–0.7.38, с учётом monthStart; кроме
+   * отмеченных выполненными в этом периоде). Возвращает отсортированный массив:
+   * [{ key, kind: 'payment'|'due'|'recurring'|'plan', date, amount,
+   * debtId? | templateId? | planId?, title? | direction?, rtype? (регулярные) /
+   * ptype? (план: 'income'|'expense'), category? (для плана — категория пункта),
+   * comment? }].
    */
   function reminderEvents(data, today, opts) {
     opts = opts || {};
@@ -4468,32 +4486,37 @@
     rec.items.forEach(function (it) {
       events.push({ key: 'rec-' + it.templateId + '-' + it.date, kind: 'recurring', date: it.date, amount: it.amount, templateId: it.templateId, rtype: it.type, category: it.category || '', comment: it.comment || '' });
     });
-    // 0.7.37: напоминания о пунктах плана с днём месяца (кроме отмеченных выполненными):
-    // ежемесячные — каждый месяц горизонта, пункт конкретного месяца — только в свой месяц.
+    // 0.7.37–0.7.38: напоминания о пунктах плана с днём месяца (кроме отмеченных
+    // выполненными в этом периоде): ежемесячные — каждый период горизонта, пункт
+    // конкретного месяца — только в свой период; дата считается с учётом начала месяца.
     const planItems = base.plans || [];
     if (planItems.length) {
-      const fromKey = t.slice(0, 7);
-      const toKey = to.slice(0, 7);
+      const pms = monthStartOf(base);
+      const keyOfDate = function (ds) {
+        const per = getPeriod({ mode: 'month', anchor: ds }, pms);
+        return per ? per.start.slice(0, 7) : ds.slice(0, 7);
+      };
+      const fromKey = keyOfDate(t);
+      const toKey = keyOfDate(to);
       const keys = [];
-      let py = Number(t.slice(0, 4));
-      let pm = Number(t.slice(5, 7));
-      for (let guard = 0; guard < 14; guard++) {
+      let py = Number(fromKey.slice(0, 4));
+      let pm = Number(fromKey.slice(5, 7));
+      for (let guard = 0; guard < 16; guard++) {
         const key = py + '-' + pad2(pm);
         if (key > toKey) break;
-        if (key >= fromKey) keys.push(key);
+        keys.push(key);
         pm += 1;
         if (pm > 12) { pm = 1; py += 1; }
       }
       for (let i = 0; i < planItems.length; i++) {
         const pl = planItems[i];
-        if (!pl.day || pl.done) continue;
+        if (!pl.day) continue;
         for (let j = 0; j < keys.length; j++) {
           const key = keys[j];
           if (!pl.monthly && pl.month !== key) continue;
-          const yy = Number(key.slice(0, 4));
-          const mm = Number(key.slice(5, 7));
-          const date = key + '-' + pad2(Math.min(pl.day, daysInMonth(yy, mm)));
-          if (date < t || date > to) continue;
+          if (pl.done && (!pl.doneKey || pl.doneKey === key)) continue;
+          const date = planDateInMonth(key, pl.day, pms);
+          if (!date || date < t || date > to) continue;
           events.push({
             key: 'plan-' + pl.id + '-' + date, kind: 'plan', date: date, amount: pl.amount,
             planId: pl.id, category: pl.category, ptype: pl.type
@@ -4936,6 +4959,26 @@
   // ============================ Планирование и отчёты (0.6.0) ============================
 
   /**
+   * 0.7.38: дата «день day периода с ключом monthKey» с учётом начала месяца
+   * (monthStart 1–28): при monthStart > day день относится к следующему
+   * календарному месяцу периода; день обрезается по числу дней месяца.
+   * Возвращает 'YYYY-MM-DD' или '' при невалидном ключе.
+   */
+  function planDateInMonth(monthKey, day, monthStart) {
+    if (typeof monthKey !== 'string' || !validPlanMonth(monthKey)) return '';
+    const ms = (Number.isInteger(monthStart) && monthStart >= 1 && monthStart <= 28) ? monthStart : 1;
+    let d = Number(day);
+    if (!Number.isInteger(d) || d < 1 || d > 31) d = 1;
+    let y = Number(monthKey.slice(0, 4));
+    let m = Number(monthKey.slice(5, 7));
+    if (ms > 1 && d < ms) {
+      m += 1;
+      if (m > 12) { m = 1; y += 1; }
+    }
+    return y + '-' + pad2(m) + '-' + pad2(Math.min(d, daysInMonth(y, m)));
+  }
+
+  /**
    * План доходов/расходов на месяц выбранного периода (с учётом monthStart)
    * и факт по операциям за этот месяц. Возвращает { key, period, items,
    * plannedIncome, plannedExpense, plannedBalance, actualIncome, actualExpense,
@@ -4970,6 +5013,9 @@
       }
       return sum;
     };
+    // 0.7.38: отметка «выполнено» действует на период doneKey (ежемесячный пункт
+    // снова активен в следующем месяце); без doneKey — действует всегда.
+    const activeDoneOf = function (pl, k) { return !!pl.done && (!pl.doneKey || pl.doneKey === k); };
     let plannedIncome = 0;
     let plannedExpense = 0;
     const items = activeItems.map(function (pl) {
@@ -4978,7 +5024,7 @@
       const actual = actualForPlan(pl, monthTxs);
       const out = Object.assign({}, pl, {
         actual: actual, share: pl.amount > 0 ? actual / pl.amount : 0,
-        day: pl.day || 0, done: !!pl.done
+        day: pl.day || 0, done: activeDoneOf(pl, key), doneKey: pl.doneKey || ''
       });
       return out;
     });
@@ -5085,8 +5131,8 @@
         const pl = plans[i];
         if (!pl.monthly && pl.month !== key) continue;
         if (pl.accountId && !countableOf(pl.accountId)) continue;
-        // 0.7.36: пункт, отмеченный выполненным вручную, деньги не резервирует.
-        if (pl.done) continue;
+        // 0.7.36–0.7.38: пункт, отмеченный выполненным вручную в этом периоде, деньги не резервирует.
+        if (pl.done && (!pl.doneKey || pl.doneKey === key)) continue;
         const cat = String(pl.category || '').toLowerCase();
         const gk = pl.type + '|' + (pl.accountId || '') + '|' + cat;
         if (!groups[gk]) groups[gk] = { type: pl.type, accountId: pl.accountId || '', cat: cat, amount: 0 };
@@ -6056,9 +6102,9 @@
         const pl = { id: p.id, type: p.type, amount: p.amount, category: p.category, comment: p.comment, monthly: p.monthly, month: p.month, createdAt: p.createdAt };
         // 0.7.31: привязка к счёту не должна теряться в бэкапе/экспорте.
         if (p.accountId) pl.accountId = p.accountId;
-        // 0.7.36: день месяца и отметка «выполнено» тоже сохраняются в экспорте.
+        // 0.7.36–0.7.38: день месяца, отметка «выполнено» и её период сохраняются в экспорте.
         if (p.day) pl.day = p.day;
-        if (p.done) pl.done = true;
+        if (p.done) { pl.done = true; if (p.doneKey) pl.doneKey = p.doneKey; }
         return pl;
       });
     }
@@ -6809,7 +6855,7 @@
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
     validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
     parseSignedAmountToKopecks, reconcileAccount,
-    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, planStatus, freeMoney, periodReport,
+    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, planStatus, planDateInMonth, freeMoney, periodReport,
     setMonthStart, monthStartOf,
     CATEGORY_SETS, MONTHS_NOM, MONTHS_GEN, MONTHS_SHORT, WEEKDAY_SHORT, PERIOD_MODES,
     listCategories, addCategory, removeCategory, resetCategories,

@@ -2894,7 +2894,17 @@
     $('planMonthlyCheck').checked = pl ? pl.monthly : true;
     fillPlanDays();
     if ($('planDaySelect')) $('planDaySelect').value = (pl && pl.day) ? String(pl.day) : '';
-    if ($('planDoneCheck')) $('planDoneCheck').checked = !!(pl && pl.done);
+    // 0.7.38: отметка в форме — по просматриваемому периоду (doneKey): у ежемесячного
+    // пункта, отмеченного в прошлом месяце, в новом периоде флажок снят.
+    if ($('planDoneCheck')) {
+      let doneShown = !!(pl && pl.done);
+      if (pl) {
+        const stView = M.planStatus(state.data, state.view);
+        const it = stView.items.find(function (x) { return x.id === pl.id; });
+        if (it) doneShown = !!it.done;
+      }
+      $('planDoneCheck').checked = doneShown;
+    }
     // 0.7.28: счёт плана — «Все счета» или один из активных (архивный — при правке).
     const accSel = $('planAccountSelect');
     if (accSel) {
@@ -2928,8 +2938,11 @@
       if (acc && rub(acc.currency)) { state.formAccount = pl.accountId; accSet = true; }
     }
     // Сумма — остаток плана по факту (если план уже выполнен — полная сумма).
+    // 0.7.38: якорь — внутри периода пункта (с учётом начала месяца: день = начало периода).
     const today = M.todayStr();
-    const anchor = pl.monthly ? today : pl.month + '-15';
+    const ms = monthStartValue();
+    const curKey = (M.planStatus(state.data, { mode: 'month', anchor: today }) || {}).key || today.slice(0, 7);
+    const anchor = pl.monthly ? today : (M.planDateInMonth(pl.month, ms, ms) || today);
     let amount = pl.amount;
     try {
       const st = M.planStatus(state.data, { mode: 'month', anchor: anchor });
@@ -2943,20 +2956,15 @@
     if (!pl.accountId || accSet || accountCurrencyById(state.formAccount) === M.BASE_CURRENCY) {
       $('amountInput').value = formatAmountForInput(amount);
     }
-    // Дата: 0.7.36 — день плана (если задан) в нужном месяце, иначе сегодня/день
-    // внутри месяца плана (для пункта конкретного месяца).
+    // Дата: 0.7.36–0.7.38 — день плана (если задан) в нужном периоде с учётом
+    // начала месяца; иначе сегодня / день внутри периода пункта конкретного месяца.
     let date = today;
-    if (!pl.monthly && pl.month && pl.month !== today.slice(0, 7)) {
-      const y = Number(pl.month.slice(0, 4));
-      const m = Number(pl.month.slice(5, 7));
-      const dim = new Date(y, m, 0).getDate();
-      const day = Math.min(pl.day || (Number(today.slice(8, 10)) || 1), dim);
-      date = pl.month + '-' + String(day).padStart(2, '0');
-    } else if (pl.day) {
-      const y = Number(today.slice(0, 4));
-      const m = Number(today.slice(5, 7));
-      const dim = new Date(y, m, 0).getDate();
-      date = today.slice(0, 7) + '-' + String(Math.min(pl.day, dim)).padStart(2, '0');
+    if (pl.day) {
+      const key = pl.monthly ? curKey : pl.month;
+      date = M.planDateInMonth(key, pl.day, ms) || today;
+    } else if (!pl.monthly && pl.month && pl.month !== curKey) {
+      const todayDay = Number(today.slice(8, 10)) || 1;
+      date = M.planDateInMonth(pl.month, todayDay, ms) || today;
     }
     $('dateInput').value = date;
     renderForm();
@@ -2965,6 +2973,13 @@
   function savePlan(e) {
     e.preventDefault();
     const monthly = $('planMonthlyCheck').checked;
+    // 0.7.38: отметка «выполнено» ставится на период просмотра (doneKey); у старой
+    // отметки без периода (done без doneKey) период не добавляем.
+    const doneChecked = $('planDoneCheck') ? $('planDoneCheck').checked : false;
+    const prevPlan = state.planEditingId ? findPlan(state.planEditingId) : null;
+    const doneKey = doneChecked
+      ? ((prevPlan && prevPlan.done && !prevPlan.doneKey) ? '' : (M.planStatus(state.data, state.view).key || ''))
+      : '';
     const input = {
       type: state.planType,
       amount: $('planAmountInput').value,
@@ -2974,7 +2989,8 @@
       month: monthly ? '' : state.planMonth,
       accountId: $('planAccountSelect') ? $('planAccountSelect').value : '',
       day: $('planDaySelect') ? $('planDaySelect').value : '',
-      done: $('planDoneCheck') ? $('planDoneCheck').checked : false
+      done: doneChecked,
+      doneKey: doneKey
     };
     const now = Date.now();
     const res = state.planEditingId
@@ -2998,7 +3014,10 @@
   function togglePlanDone(id) {
     const pl = findPlan(id);
     if (!pl) return;
-    const res = M.editPlan(state.data, id, { done: !pl.done }, { now: Date.now() });
+    // 0.7.38: отметка действует на текущий период (doneKey), у ежемесячного пункта
+    // в следующем месяце он снова активен.
+    const periodKey = M.planStatus(state.data, { mode: 'month', anchor: M.todayStr() }).key;
+    const res = M.editPlan(state.data, id, { done: !pl.done, doneKey: pl.done ? '' : periodKey }, { now: Date.now() });
     if (!res.ok) { toast('Не удалось изменить план', 'error'); return; }
     state.data = res.data;
     persist();

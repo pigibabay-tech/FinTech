@@ -2,7 +2,7 @@
  * Навигация — network-first с откатом на index.html из кэша;
  * статика — cache-first. Кэш сбрасывается при смене CACHE_NAME (версии). */
 
-const CACHE_NAME = 'fintech-v0.7.37';
+const CACHE_NAME = 'fintech-v0.7.38';
 
 const APP_SHELL = [
   './',
