@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.59'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.60'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2804,28 +2804,77 @@
     };
   }
 
-  function removeAccount(data, id) {
+  /**
+   * 0.7.60: что привязано к счёту — операции, переводы, регулярные, шаблоны, планы.
+   * Возвращает { transactions, transfers, recurring, templates, plans, total, inUse }.
+   */
+  function accountUsage(data, id) {
+    const base = normalizeData(data);
+    let transactions = 0;
+    let transfers = 0;
+    base.transactions.forEach(function (t) {
+      const from = (t.accountId || DEFAULT_ACCOUNT_ID) === id;
+      const to = t.type === 'transfer' && t.toAccountId === id;
+      if (t.type === 'transfer') {
+        if (from || to) transfers += 1;
+      } else if (from) {
+        transactions += 1;
+      }
+    });
+    const recurring = base.recurring.filter(function (r) {
+      return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
+    }).length;
+    const templates = (base.templates || []).filter(function (t) {
+      return (t.accountId || DEFAULT_ACCOUNT_ID) === id;
+    }).length;
+    const plans = (base.plans || []).filter(function (p) { return p.accountId === id; }).length;
+    const total = transactions + transfers + recurring + templates + plans;
+    return { transactions: transactions, transfers: transfers, recurring: recurring, templates: templates, plans: plans, total: total, inUse: total > 0 };
+  }
+
+  /**
+   * Удаляет счёт (0.7.60: opts.force — вместе с его операциями, переводами,
+   * регулярными, шаблонами и пунктами плана). Без force счёт с привязками
+   * не удаляется — ошибка 'in_use'.
+   */
+  function removeAccount(data, id, opts) {
     const base = normalizeData(data);
     const list = listAccounts(base);
     const acc = list.find(function (a) { return a.id === id; });
     if (!acc) return { ok: false, error: 'not_found' };
     if (id === DEFAULT_ACCOUNT_ID) return { ok: false, error: 'default' };
+    const force = !!(opts && opts.force);
     // 0.7.12: счёт, на который ссылается шаблон, тоже «используется» (как в accountInUse).
-    const used = base.transactions.some(function (t) {
-      return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
-    }) || base.recurring.some(function (r) {
-      return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
-    }) || (base.plans || []).some(function (p) { return p.accountId === id; }) ||
-      (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
-    if (used) return { ok: false, error: 'in_use' };
+    const usage = accountUsage(base, id);
+    if (usage.inUse && !force) return { ok: false, error: 'in_use' };
     if (!acc.archived && !list.some(function (a) { return a.id !== id && !a.archived; })) {
       return { ok: false, error: 'last' };
     }
     const accounts = (base.accounts || []).filter(function (a) { return a.id !== id; });
+    let transactions = base.transactions;
+    let recurring = base.recurring;
+    let plans = base.plans || [];
+    let more = extrasOf(base);
+    const removed = { transactions: 0, transfers: 0, recurring: 0, templates: 0, plans: 0, total: 0 };
+    if (force && usage.inUse) {
+      const hitTx = function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id); };
+      transactions = base.transactions.filter(function (t) { return !hitTx(t); });
+      const hitRec = function (r) { return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id); };
+      recurring = base.recurring.filter(function (r) { return !hitRec(r); });
+      plans = (base.plans || []).filter(function (p) { return p.accountId !== id; });
+      more.templates = (base.templates || []).filter(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) !== id; });
+      removed.transactions = usage.transactions;
+      removed.transfers = usage.transfers;
+      removed.recurring = usage.recurring;
+      removed.templates = usage.templates;
+      removed.plans = usage.plans;
+      removed.total = usage.total;
+    }
     return {
       ok: true,
-      data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, accounts, base.plans, base.settings, extrasOf(base)),
-      account: acc
+      data: composeData(transactions, recurring, base.budgets, base.goals, base.categories, accounts, plans, base.settings, more),
+      account: acc,
+      removed: removed
     };
   }
 
@@ -2842,7 +2891,8 @@
     const list = listAccounts(base);
     const acc = list.find(function (a) { return a.id === id; });
     if (!acc) return { ok: false, error: 'not_found' };
-    if (acc.archived) return { ok: false, error: 'archived' };
+    // 0.7.60: сверка и обнуление доступны и у архивного счёта (корректирующая операция
+    // добавляется служебно, с allowArchived).
     let actualKop;
     if (opts.actualKopecks !== undefined) {
       const k = opts.actualKopecks;
@@ -2879,7 +2929,7 @@
       input.fxAmountKopecks = Math.abs(delta);
       input.rate = rate;
     }
-    const res = addTransaction(base, input, { now: opts.now });
+    const res = addTransaction(base, input, { now: opts.now, allowArchived: true });
     if (!res.ok) return res;
     return { ok: true, data: res.data, tx: res.tx, delta: delta, balance: actualKop, accountId: id };
   }
@@ -3233,7 +3283,8 @@
     const built = buildTransaction(input, opts);
     if (!built.ok) return built;
     const base = normalizeData(data);
-    const accErr = validateTxAccounts(base, built.tx, null);
+    // 0.7.60: opts.allowArchived — служебная операция (сверка) для архивного счёта.
+    const accErr = validateTxAccounts(base, built.tx, null, { allowArchived: !!(opts && opts.allowArchived) });
     if (accErr) return { ok: false, error: accErr };
     const transactions = base.transactions.concat([built.tx]);
     return {
@@ -7476,7 +7527,7 @@
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
-    validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
+    validAccountId, listAccounts, accountBalances, accountInUse, accountUsage, buildAccount, addAccount, editAccount, removeAccount,
     parseSignedAmountToKopecks, reconcileAccount,
     MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, togglePlanDone, planDonePatch, planStatus, planDateInMonth, planDoneInPeriod, freeMoney, periodReport,
     setMonthStart, monthStartOf,

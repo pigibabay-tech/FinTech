@@ -327,7 +327,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.59 · работает офлайн</div>
+      <div>FinTech 0.7.60 · работает офлайн</div>
     </footer>
   </div>
 
@@ -1212,7 +1212,8 @@
       <div>
         <label class="field-label" for="accountInitialInput" id="accountInitialLabel">Начальный остаток, ₽</label>
         <input id="accountInitialInput" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off">
-        <p class="note note-sm">Сколько сейчас на этом счёте — чтобы «Всего на счетах» совпадало с реальностью. Можно оставить 0.</p>
+        <p class="note note-sm">Сколько было на счёте при старте — чтобы «Всего на счетах» совпадало с реальностью. Можно оставить 0. Текущий остаток меняют операции, а не это поле.</p>
+        <p class="note note-sm" id="accountBalanceNote" hidden></p>
       </div>
       <label class="check-row" for="accountIncludedCheck">
         <input type="checkbox" id="accountIncludedCheck" checked>
@@ -1241,10 +1242,11 @@
       <div>
         <label class="field-label" for="reconcileAmountInput" id="reconcileAmountLabel">Фактический остаток, ₽</label>
         <input id="reconcileAmountInput" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off" aria-describedby="reconcileError">
-        <p class="note note-sm">Введите, сколько на счёте на самом деле; можно с минусом — долг по кредитной карте. Разница добавится одной операцией «Сверка баланса»: доходом или расходом.</p>
+        <p class="note note-sm">Введите, сколько на счёте на самом деле; можно с минусом — долг по кредитной карте. Разница добавится одной операцией «Сверка баланса»: доходом или расходом. «В ноль» подставит 0 — счёт обнулится после «Сверить».</p>
       </div>
       <div class="form-error" id="reconcileError" role="alert" hidden></div>
       <div class="sheet-actions">
+        <button type="button" class="btn" id="reconcileZeroBtn">В ноль</button>
         <button type="button" class="btn" id="reconcileCancelBtn">Отмена</button>
         <span class="spacer"></span>
         <button type="submit" class="btn btn-primary" id="reconcileSaveBtn">Сверить</button>
@@ -1468,7 +1470,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.59.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.60.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1670,7 +1672,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
               <span class="data-item-main">
                 <span class="data-item-title">Обновление приложения</span>
-                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.59 · проверить обновления</span>
+                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.60 · проверить обновления</span>
               </span>
             </button>
             <button type="button" class="data-btn danger" id="clearBtn">
@@ -1686,7 +1688,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.59.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.60.</p>
     </div>
   </dialog>
 

@@ -6761,7 +6761,6 @@
       reconcile.title = 'Сверить баланс';
       reconcile.setAttribute('aria-label', 'Сверить баланс счёта ' + a.name);
       reconcile.appendChild(iconEl('check'));
-      if (a.archived) reconcile.hidden = true;
 
       const edit = document.createElement('button');
       edit.type = 'button';
@@ -6829,13 +6828,14 @@
   function openReconcileDialog(id) {
     const acc = accountsNow().find(function (a) { return a.id === id; });
     if (!acc) return;
-    if (acc.archived) { toast('Счёт в архиве — сначала верните его из архива', 'error'); return; }
     const bal = M.accountBalances(state.data, getRates());
     const item = bal.items.find(function (a) { return a.id === id; });
     if (!item) return;
     state.reconcileAccountId = id;
+    // 0.7.60: сверка доступна и у архивного счёта — например, чтобы обнулить остаток.
     $('reconcileAccountName').textContent = 'Счёт: ' + item.name +
       (item.currency !== M.BASE_CURRENCY ? ' · ' + item.currency : '') +
+      (item.archived ? ' · в архиве' : '') +
       (item.kind === 'credit' && item.creditLimit > 0
         ? ' · лимит ' + M.formatForeign(item.creditLimit, item.currency)
         : '');
@@ -6988,6 +6988,19 @@
     const inUse = acc ? M.accountInUse(state.data, acc.id) : false;
     $('accountDialogTitle').textContent = acc ? 'Изменить счёт' : 'Новый счёт';
     $('accountNameInput').value = acc ? acc.name : '';
+    // 0.7.60: у существующего счёта показываем текущий остаток — поле «Начальный остаток» его не меняет.
+    const balNote = $('accountBalanceNote');
+    if (balNote) {
+      const balItem = acc ? M.accountBalances(state.data, getRates()).items.find(function (x) { return x.id === acc.id; }) : null;
+      if (balItem) {
+        balNote.textContent = 'Сейчас на счёте: ' + M.formatForeign(balItem.balance, balItem.currency) +
+          '. Чтобы изменить текущий остаток, закройте форму и нажмите галочку «Сверить баланс» в списке счетов (там есть «В ноль»).';
+        balNote.hidden = false;
+      } else {
+        balNote.textContent = '';
+        balNote.hidden = true;
+      }
+    }
     $('accountGroupInput').value = acc && acc.group ? acc.group : '';
     $('accountCreditLimitInput').value = acc && acc.creditLimit ? formatAmountForInput(acc.creditLimit) : '';
     $('accountInitialInput').value = acc && acc.initial ? formatAmountForInput(acc.initial) : '';
@@ -7061,8 +7074,22 @@
   function deleteAccountById(id) {
     const acc = accountsNow().find(function (a) { return a.id === id; });
     if (!acc) return;
-    if (!window.confirm('Удалить счёт «' + acc.name + '»? Счёт без операций — это безопасно; если операции есть, его можно архивировать.')) return;
-    const res = M.removeAccount(state.data, id);
+    // 0.7.60: счёт с операциями удаляется вместе с ними — с явным подтверждением и списком.
+    const usage = M.accountUsage(state.data, id);
+    let force = false;
+    let msg = 'Удалить счёт «' + acc.name + '»?';
+    if (usage.inUse) {
+      const parts = [];
+      if (usage.transactions) parts.push('операции — ' + usage.transactions);
+      if (usage.transfers) parts.push('переводы — ' + usage.transfers);
+      if (usage.recurring) parts.push('регулярные платежи — ' + usage.recurring);
+      if (usage.templates) parts.push('шаблоны — ' + usage.templates);
+      if (usage.plans) parts.push('пункты плана — ' + usage.plans);
+      msg += ' Вместе со счётом будут удалены: ' + parts.join(', ') + '. Это действие нельзя отменить.';
+      force = true;
+    }
+    if (!window.confirm(msg)) return;
+    const res = M.removeAccount(state.data, id, { force: force });
     if (!res.ok) {
       toast(accountErrorText(res.error), 'error');
       return;
@@ -7075,7 +7102,7 @@
     renderAccountsList();
     if ($('txDialog').open) renderForm();
     if ($('recDialog').open) renderRecForm();
-    toast('Счёт удалён: ' + acc.name);
+    toast('Счёт удалён: ' + acc.name + (force ? ' · удалено записей: ' + usage.total : ''));
   }
 
   function renderCsvAccountSelect() {
@@ -8314,6 +8341,12 @@
       else if (btn.dataset.action === 'delete') deleteAccountById(btn.dataset.id);
     });
     $('reconcileForm').addEventListener('submit', submitReconcileDialog);
+    $('reconcileZeroBtn').addEventListener('click', function () {
+      $('reconcileAmountInput').value = '0';
+      if (!$('reconcileError').hidden) showReconcileError('');
+      $('reconcileSaveBtn').focus();
+      toast('В поле «Фактический остаток» подставлен 0 — нажмите «Сверить»');
+    });
     $('reconcileCancelBtn').addEventListener('click', function () {
       state.reconcileAccountId = null;
       closeDialog($('reconcileDialog'));
