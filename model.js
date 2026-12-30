@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.36'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.37'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -4468,6 +4468,39 @@
     rec.items.forEach(function (it) {
       events.push({ key: 'rec-' + it.templateId + '-' + it.date, kind: 'recurring', date: it.date, amount: it.amount, templateId: it.templateId, rtype: it.type, category: it.category || '', comment: it.comment || '' });
     });
+    // 0.7.37: напоминания о пунктах плана с днём месяца (кроме отмеченных выполненными):
+    // ежемесячные — каждый месяц горизонта, пункт конкретного месяца — только в свой месяц.
+    const planItems = base.plans || [];
+    if (planItems.length) {
+      const fromKey = t.slice(0, 7);
+      const toKey = to.slice(0, 7);
+      const keys = [];
+      let py = Number(t.slice(0, 4));
+      let pm = Number(t.slice(5, 7));
+      for (let guard = 0; guard < 14; guard++) {
+        const key = py + '-' + pad2(pm);
+        if (key > toKey) break;
+        if (key >= fromKey) keys.push(key);
+        pm += 1;
+        if (pm > 12) { pm = 1; py += 1; }
+      }
+      for (let i = 0; i < planItems.length; i++) {
+        const pl = planItems[i];
+        if (!pl.day || pl.done) continue;
+        for (let j = 0; j < keys.length; j++) {
+          const key = keys[j];
+          if (!pl.monthly && pl.month !== key) continue;
+          const yy = Number(key.slice(0, 4));
+          const mm = Number(key.slice(5, 7));
+          const date = key + '-' + pad2(Math.min(pl.day, daysInMonth(yy, mm)));
+          if (date < t || date > to) continue;
+          events.push({
+            key: 'plan-' + pl.id + '-' + date, kind: 'plan', date: date, amount: pl.amount,
+            planId: pl.id, category: pl.category, ptype: pl.type
+          });
+        }
+      }
+    }
     events.sort(function (a, b) {
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
       if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;

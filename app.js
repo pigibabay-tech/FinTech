@@ -2296,6 +2296,13 @@
       if (ev.direction === 'owe') return { title: 'Срок погашения долга', text: 'Сегодня срок погашения долга «' + ev.title + '» — осталось ' + rub + '.' };
       return { title: 'Срок возврата долга', text: 'Сегодня срок, когда вам должны вернуть долг «' + ev.title + '» — ' + rub + '.' };
     }
+    // 0.7.37: напоминание о пункте плана с днём месяца.
+    if (ev.kind === 'plan') {
+      return {
+        title: ev.ptype === 'income' ? 'План дохода' : 'План расхода',
+        text: 'Сегодня по плану: ' + (ev.category || 'пункт плана') + ' — ' + rub + '.'
+      };
+    }
     const what = ev.comment || ev.category || (ev.rtype === 'income' ? 'доход' : ev.rtype === 'transfer' ? 'перевод' : 'платёж');
     const label = ev.rtype === 'income' ? 'Регулярный доход' : ev.rtype === 'transfer' ? 'Регулярный перевод' : 'Регулярный платёж';
     return { title: label, text: 'Сегодня: ' + what + ' — ' + rub + '.' };
@@ -2343,7 +2350,7 @@
     setDebtRemindersEnabled(true);
     syncRemindersNow();
     updateDataDialog();
-    toast('Напоминания включены: в день платежа или срока');
+    toast('Напоминания включены: в день платежа, плана или срока');
   }
 
   window.__finTechRemindersPermission = function (ok) {
@@ -2352,7 +2359,7 @@
     if (ok) {
       setDebtRemindersEnabled(true);
       syncRemindersNow();
-      toast('Напоминания включены: в день платежа или срока');
+      toast('Напоминания включены: в день платежа, плана или срока');
     } else {
       toast('Нет разрешения на уведомления — включите их в настройках приложения', 'error');
     }
@@ -6748,7 +6755,7 @@
       remindersBtn.hidden = !REMINDERS_SUPPORTED;
       const remSub = $('dataDebtRemindersSub');
       if (remSub && REMINDERS_SUPPORTED) {
-        if (!debtRemindersEnabled()) remSub.textContent = 'Выключены — включить системные уведомления о платежах и сроках';
+        if (!debtRemindersEnabled()) remSub.textContent = 'Выключены — включить системные уведомления о платежах, планах и сроках';
         else if (!remindersPermitted()) remSub.textContent = 'Нужно разрешение на уведомления — нажмите, чтобы выдать';
         else {
           let cnt = 0;
