@@ -1560,7 +1560,7 @@
     const r = getRates();
     clear(chips);
     if (!r) {
-      sub.textContent = nativeRatesKind()
+      sub.textContent = ratesSourceKind()
         ? 'Не заданы — нажмите, чтобы обновить из ЦБ РФ или ввести вручную'
         : 'Не заданы — нажмите, чтобы ввести курс вручную';
       btn.setAttribute('aria-label', 'Курсы валют не заданы — открыть');
@@ -1629,6 +1629,13 @@
     return '';
   }
 
+  /** 0.7.25: откуда берём курсы ЦБ РФ — нативный мост (cbr.ru) или браузер (CORS-JSON cbr-xml-daily.ru). */
+  function ratesSourceKind() {
+    const native = nativeRatesKind();
+    if (native) return native;
+    return typeof window.fetch === 'function' ? 'browser' : '';
+  }
+
   function syncRatesUpdateButton() {
     const btn = $('ratesUpdateBtn');
     if (btn) btn.disabled = !!ratesPending;
@@ -1644,7 +1651,7 @@
   }
 
   function requestCbrRates(cb) {
-    const kind = nativeRatesKind();
+    const kind = ratesSourceKind();
     if (!kind) { cb(false, 'unavailable'); return; }
     // Один активный запрос: новый отменяет прежний, прежний callback получает
     // 'superseded' (кнопка «Обновить» разблокируется по завершении любого запроса).
@@ -1652,19 +1659,41 @@
       const prev = ratesPending;
       ratesPending = null;
       try { clearTimeout(prev.timer); } catch (e) { /* не критично */ }
+      if (prev.abort) { try { prev.abort(); } catch (e) { /* не критично */ } }
       try { prev.cb(false, 'superseded'); } catch (e) { /* не критично */ }
     }
     ratesReqSeq += 1;
     const id = 'r' + ratesReqSeq;
     const timer = setTimeout(function () {
       if (ratesPending && ratesPending.id === id) {
+        const p = ratesPending;
         ratesPending = null;
         syncRatesUpdateButton();
+        if (p.abort) { try { p.abort(); } catch (e) { /* не критично */ } }
         cb(false, 'timeout');
       }
     }, 20000);
-    ratesPending = { id: id, timer: timer, cb: cb };
+    let ctrl = null;
+    if (kind === 'browser' && typeof AbortController === 'function') {
+      try { ctrl = new AbortController(); } catch (e) { ctrl = null; }
+    }
+    const abort = ctrl ? function () { ctrl.abort(); } : null;
+    ratesPending = { id: id, timer: timer, cb: cb, abort: abort, ctrl: ctrl };
     syncRatesUpdateButton();
+    if (kind === 'browser') {
+      // 0.7.25: в браузере — CORS-JSON ЦБ РФ (cbr-xml-daily.ru); только по кнопке.
+      const opts = { cache: 'no-store' };
+      if (ctrl) opts.signal = ctrl.signal;
+      fetch(M.CBR_DAILY_JSON_URL, opts).then(function (resp) {
+        if (!resp || !resp.ok) throw new Error('http');
+        return resp.text();
+      }).then(function (text) {
+        onRatesResult(id, true, text);
+      }).catch(function () {
+        onRatesResult(id, false, 'network');
+      });
+      return;
+    }
     try {
       if (kind === 'android') window.FinTechAndroid.fetchRates(id);
       else window.chrome.webview.postMessage({ type: 'fetchRates', requestId: id });
@@ -1685,6 +1714,17 @@
     return { ok: true, rates: res.rates };
   }
 
+  /** 0.7.25: применить JSON-курсы ЦБ РФ (cbr-xml-daily.ru) — тот же результат, что applyCbrXml. */
+  function applyCbrJson(text, opts) {
+    const parsed = M.parseCbrDailyJson(text);
+    if (!parsed.ok) return { ok: false, error: 'format' };
+    const res = M.applyCbrRates(parsed, opts || {});
+    if (!res.ok) return res;
+    if (!M.saveRates(getStorage(), res.rates)) return { ok: false, error: 'storage' };
+    setRatesCache(res.rates);
+    return { ok: true, rates: res.rates };
+  }
+
   function setRatesError(msg) {
     const el = $('ratesError');
     if (!el) return;
@@ -1693,9 +1733,10 @@
   }
 
   function refreshRatesFromCbr(manual) {
-    if (!nativeRatesKind()) {
+    const kind = ratesSourceKind();
+    if (!kind) {
       if (manual) {
-        setRatesError('Обновление из ЦБ РФ доступно в приложении для Windows и Android (там запрос идёт напрямую к cbr.ru). Здесь введите курс вручную.');
+        setRatesError('Не удалось загрузить курсы ЦБ РФ: браузер не поддерживает сетевой запрос. Введите курс вручную.');
       }
       return;
     }
@@ -1713,7 +1754,7 @@
         }
         return;
       }
-      const res = applyCbrXml(data, { now: Date.now() });
+      const res = kind === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() });
       if (!res.ok) {
         if (manual) setRatesError('Ответ ЦБ РФ не распознан. Попробуйте позже или введите курс вручную.');
         return;
@@ -1722,7 +1763,7 @@
       renderRatesDialog();
       updateDataDialog();
       refreshAfterRatesChange();
-      if (manual) toast('Курсы ЦБ РФ обновлены');
+      if (manual) toast('Курсы ЦБ РФ обновлены' + (res.rates.date ? ' на ' + dateLabelRu(res.rates.date) : ''));
     });
   }
 
@@ -1806,7 +1847,11 @@
       $('ratesEmpty').hidden = codes.length > 0;
     }
     const btn = $('ratesUpdateBtn');
-    if (btn) btn.title = nativeRatesKind() ? 'Запросить курсы с cbr.ru' : 'Доступно в приложении для Windows и Android';
+    if (btn) {
+      const kind = ratesSourceKind();
+      btn.title = kind === 'browser' ? 'Загрузить курсы ЦБ РФ из интернета (cbr-xml-daily.ru)'
+        : kind ? 'Запросить курсы с cbr.ru' : 'Нет доступа к загрузке курсов';
+    }
     fillRateInputFromSaved();
   }
 
@@ -1819,7 +1864,7 @@
 
   function saveRatesSubText() {
     const r = getRates();
-    if (!r) return 'Ручной ввод или загрузка из ЦБ РФ (в приложении)';
+    if (!r) return ratesSourceKind() ? 'Ручной ввод или загрузка из ЦБ РФ' : 'Ручной ввод курсов';
     return (r.source === 'cbr' ? 'ЦБ РФ' : 'вручную') + (r.date ? ' на ' + dateLabelRu(r.date) : '') +
       (r.fetchedAt ? ' · обновлено ' + formatUpdatedAt(r.fetchedAt) : '');
   }

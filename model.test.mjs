@@ -629,7 +629,7 @@ test('статика: manifest, service worker, иконки и index.html со�
   assert.equal(manifest.start_url, './');
   assert.equal(manifest.scope, './');
   assert.equal(manifest.display, 'standalone');
-  assert.equal(manifest.version, '0.7.24');
+  assert.equal(manifest.version, '0.7.25');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
   for (const icon of manifest.icons) {
     const buf = readFileSync(new URL(icon.src, base));
@@ -640,7 +640,7 @@ test('статика: manifest, service worker, иконки и index.html со�
   }
 
   const sw = read('sw.js');
-  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.25';/);
   const shellBlock = /const APP_SHELL = \[([\s\S]*?)\];/.exec(sw);
   assert.ok(shellBlock, 'в sw.js нет APP_SHELL');
   const shell = [...shellBlock[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
@@ -656,8 +656,8 @@ test('статика: manifest, service worker, иконки и index.html со�
     const ref = m[1];
     assert.ok(existsSync(new URL(ref, base)), 'index.html ссылается на несуществующий файл: ' + ref);
   }
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере');
-  assert.ok(read('README.md').includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере');
+  assert.ok(read('README.md').includes('Версия: 0.7.25'), 'версия в README');
 
   // Никаких небезопасных вставок HTML и eval в интерфейсе
   const app = read('app.js');
@@ -2932,8 +2932,8 @@ test('smoke 0.5.0: счета, переводы, фильтр, «Повтори�
     assert.ok(html.includes('id="' + sym + '"'), 'нет иконки #' + sym);
   }
   assert.ok(html.includes('Сбер') && html.includes('Т-Банк') && html.includes('Озон') && html.includes('Халва'), 'пресеты счетов');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных');
   const app = read('app.js');
   for (const needle of [
     'M.listAccounts', 'M.accountBalances', 'M.addAccount', 'M.editAccount', 'M.removeAccount',
@@ -2959,8 +2959,8 @@ test('smoke 0.6.0: план, отчёт, свободные деньги, нас
   ]) {
     assert.ok(html.includes('id="' + id + '"'), 'нет элемента #' + id);
   }
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных');
   const app = read('app.js');
   for (const needle of [
     'M.addPlan', 'M.editPlan', 'M.removePlan', 'M.planStatus', 'M.freeMoney', 'M.periodReport',
@@ -2970,9 +2970,9 @@ test('smoke 0.6.0: план, отчёт, свободные деньги, нас
     assert.ok(app.includes(needle), 'в app.js нет ' + needle);
   }
   const sw = read('sw.js');
-  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.match(sw, /const CACHE_NAME = 'fintech-v0\.7\.25';/);
   const mf = JSON.parse(read('manifest.json'));
-  assert.equal(mf.version, '0.7.24');
+  assert.equal(mf.version, '0.7.25');
 });
 
 // ============================ 0.7.0: детализация трат ============================
@@ -4281,11 +4281,11 @@ test('smoke 0.7.0: элементы UI, иконки CATEGORY_ICONS и обра�
     assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
   }
   // Версия 0.7.0 во всех подписях и в PWA-оболочке
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных');
-  assert.ok(read('README.md').includes('Версия: 0.7.24'), 'версия в README');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных');
+  assert.ok(read('README.md').includes('Версия: 0.7.25'), 'версия в README');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
 });
 
 // ============================ 0.7.0: регрессии и исправления ============================
@@ -5683,11 +5683,11 @@ test('smoke 0.7.2: split, теги регулярных, фильтр тегов
     assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
   }
   // версии оболочки
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(read('README.md').includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.25'), 'версия в README');
   // шрифты и внешние ссылки не появлялись
   assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
   assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
@@ -5753,11 +5753,11 @@ test('smoke 0.7.1: валюты и курсы — разметка, обрабо
     assert.ok(css.includes(cls), 'в styles.css нет ' + cls);
   }
   // версия 0.7.1
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных');
-  assert.ok(read('README.md').includes('Версия: 0.7.24'), 'версия в README');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных');
+  assert.ok(read('README.md').includes('Версия: 0.7.25'), 'версия в README');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
 });
 
 // ============================ 0.7.3: smoke автополучения операций ============================
@@ -5857,9 +5857,9 @@ test('smoke 0.7.3: шаринг, уведомления банка, автоим
   const dev = read('DEVELOPMENT.md');
   assert.ok(dev.includes('## Версия 0.7.3 (patch; автополучение операций)'), 'DEVELOPMENT: раздел 0.7.3');
   assert.ok(dev.includes('195/195'), 'DEVELOPMENT: счётчик тестов');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.3');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.3');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
 });
 
 // ============================ 0.7.4: валютные счета ============================
@@ -6473,11 +6473,11 @@ test('smoke 0.7.4: валютные счета — разметка, обраб�
   const dev = read('DEVELOPMENT.md');
   assert.ok(dev.includes('## Версия 0.7.4 (patch; валютные счета)'), 'DEVELOPMENT: раздел 0.7.4');
   assert.ok(dev.includes('195/195'), 'DEVELOPMENT: счётчик тестов');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.4');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.4');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(read('README.md').includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.4');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.4');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.25'), 'версия в README');
 });
 
 // ============================ 0.7.5: уведомления банка и авто-курс ============================
@@ -6533,11 +6533,11 @@ test('smoke 0.7.5: уведомления банка — активные уве
   assert.ok(dev.includes('## Версия 0.7.5 (patch; уведомления банка и авто-курс)'), 'DEVELOPMENT: раздел 0.7.5');
   assert.ok(dev.includes('197/197'), 'DEVELOPMENT: счётчик тестов 0.7.5');
   assert.ok(dev.includes("отсутствие ключа\n  означает «включено»") || dev.includes('отсутствие ключа'), 'DEVELOPMENT: дефолт авто-курса');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.5');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.5');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(read('README.md').includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.5');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.5');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(read('README.md').includes('Версия: 0.7.25'), 'версия в README');
   assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
   assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
 });
@@ -6598,11 +6598,11 @@ test('smoke 0.7.6: фильтр банковских уведомлений — 
   const dev = read('DEVELOPMENT.md');
   assert.ok(dev.includes('## Версия 0.7.6 (patch; фильтр банковских уведомлений)'), 'DEVELOPMENT: раздел 0.7.6');
   assert.ok(dev.includes('199/199'), 'DEVELOPMENT: счётчик тестов 0.7.6');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.6');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.6');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.6');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.6');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
   assert.ok(!/\binnerHTML\b/.test(app), 'innerHTML в app.js');
   assert.ok(!/(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(html), 'внешние ресурсы в index.html');
 });
@@ -6626,11 +6626,11 @@ test('smoke 0.7.7: авто-бэкап в файл скрыт на Android (FSA 
   assert.ok(readme.includes('В мобильных браузерах этой кнопки'), 'README: в мобильных браузерах кнопки нет');
   assert.ok(dev.includes('## Версия 0.7.7 (patch; авто-бэкап в файл — только на ПК)'), 'DEVELOPMENT: раздел 0.7.7');
   assert.ok(dev.includes('200/200'), 'DEVELOPMENT: счётчик тестов 0.7.7');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.7');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.7');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.7');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.7');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 // ============================ 0.7.8: платёжные приложения не считаются банковскими ============================
@@ -6669,11 +6669,11 @@ test('smoke 0.7.8: платёжные приложения (Mir Pay, СБПэй)
   assert.ok(readme.includes('СБПэй'), 'README: СБПэй');
   assert.ok(dev.includes('## Версия 0.7.8 (patch; платёжные приложения не считаются банковскими уведомлениями)'), 'DEVELOPMENT: раздел 0.7.8');
   assert.ok(dev.includes('202/202'), 'DEVELOPMENT: счётчик тестов 0.7.8');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.8');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.8');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.8');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.8');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 // ============================ 0.7.9: виджет Android и авто-бэкап на телефоне ============================
@@ -6726,11 +6726,11 @@ test('smoke 0.7.9: виджет Android «+/-», авто-бэкап на Androi
   assert.ok(readme.includes('Авто-бэкап в файл (ПК и Android, 0.7.9)'), 'README: авто-бэкап на Android');
   assert.ok(dev.includes('## Версия 0.7.9 (minor; виджет Android «+ / −» и авто-бэкап на телефоне)'), 'DEVELOPMENT: раздел 0.7.9');
   assert.ok(dev.includes('204/204'), 'DEVELOPMENT: счётчик тестов 0.7.9');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.9');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.9');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.9');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.9');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 test('0.7.9: новая операция по типу (виджет/ярлык) — форма дохода и расхода', () => {
@@ -6786,11 +6786,11 @@ test('smoke 0.7.10: плитка курсов на главной, ссылка 
   // доки и версии
   assert.ok(readme.includes('Курсы валют на главной'), 'README: плитка курсов');
   assert.ok(dev.includes('## Версия 0.7.10'), 'DEVELOPMENT: раздел 0.7.10');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.10');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.10');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.10');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.10');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 
@@ -7037,11 +7037,11 @@ test('smoke 0.7.11: сверка, группы и лимит счёта, пер�
     assert.ok(readme.includes(phrase), 'README: ' + phrase);
   }
   assert.ok(dev.includes('## Версия 0.7.11'), 'DEVELOPMENT: раздел 0.7.11');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.11');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.11');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.11');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.11');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 
@@ -7399,11 +7399,11 @@ test('smoke 0.7.12: раздел долгов, диалоги, напомина�
   }
   assert.ok(dev.includes('## Версия 0.7.12'), 'DEVELOPMENT: раздел 0.7.12');
   assert.ok(!dev.includes('Долги и кредиты (0.7.x/0.8.0'), 'DEVELOPMENT: бэклог без долгов');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.12');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.12');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.12');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.12');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 
@@ -7863,11 +7863,11 @@ test('smoke 0.7.13: авто-добавление банка, шаблоны б�
     assert.ok(readme.toLowerCase().includes(phrase.toLowerCase()), 'README: ' + phrase);
   }
   assert.ok(dev.includes('## Версия 0.7.13'), 'DEVELOPMENT: раздел 0.7.13');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.13');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.13');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.13');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.13');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 
@@ -7948,18 +7948,18 @@ test('smoke 0.7.14: валюта отображения — переключат
     assert.ok(app.includes(needle), 'app.js: ' + needle);
   }
   // Прямые рубли (M.formatKopecks) — только рядом с рублёвыми полями долгов (0.7.15, 0.7.17)
-  // и в тексте системных напоминаний (0.7.24):
+  // и в тексте системных напоминаний (0.7.25):
   // подсказки диалога платежа (3) + кнопка «Простить остаток (… ₽)» и текст подтверждения прощения (2) + напоминания (1).
   assert.equal((app.match(/M\.formatKopecks\(/g) || []).length, 7, 'прямые рубли — только в диалогах долгов и напоминаниях');
   for (const phrase of ['Валюта отображения', 'пересчитыв']) {
     assert.ok(readme.toLowerCase().includes(phrase.toLowerCase()), 'README: ' + phrase);
   }
   assert.ok(dev.includes('## Версия 0.7.14'), 'DEVELOPMENT: раздел 0.7.14');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.14');
-  assert.ok(html.includes('Версия 0.7.24'), 'версия в диалоге данных 0.7.14');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
-  assert.ok(readme.includes('Версия: 0.7.24'), 'версия в README');
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.14');
+  assert.ok(html.includes('Версия 0.7.25'), 'версия в диалоге данных 0.7.14');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
+  assert.ok(readme.includes('Версия: 0.7.25'), 'версия в README');
 });
 
 
@@ -8132,9 +8132,9 @@ test('smoke 0.7.16: окно обновления, нативные мосты W
   assert.ok(mf.includes('REQUEST_INSTALL_PACKAGES') && mf.includes('.UpdateFileProvider') && mf.includes('ru.pigibabay.fintech.updates'));
   for (const phrase of ['Обновление приложения', 'GitHub', 'автоматическ']) assert.ok(readme.toLowerCase().includes(phrase.toLowerCase()), 'README: ' + phrase);
   assert.ok(dev.includes('## Версия 0.7.16'), 'DEVELOPMENT: раздел 0.7.16');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.24');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.25');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
 });
 
 
@@ -8243,9 +8243,9 @@ test('smoke 0.7.17: прощение долга — разметка, обраб
   }
   assert.ok(readme.includes('Простить остаток'), 'README: Простить остаток');
   assert.ok(dev.includes('## Версия 0.7.17'), 'DEVELOPMENT: раздел 0.7.17');
-  assert.ok(html.includes('FinTech 0.7.24'), 'версия в футере 0.7.24');
-  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.24');
-  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.24';/);
+  assert.ok(html.includes('FinTech 0.7.25'), 'версия в футере 0.7.25');
+  assert.equal(JSON.parse(read('manifest.json')).version, '0.7.25');
+  assert.match(read('sw.js'), /const CACHE_NAME = 'fintech-v0\.7\.25';/);
 });
 
 
@@ -8415,7 +8415,7 @@ test('smoke 0.7.19: нативные проверки, бэкап, график 
   const base = new URL('./', import.meta.url);
   const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
   const app = read('app.js'), model = read('model.js'), html = read('index.html'), dev = read('DEVELOPMENT.md'), readme = read('README.md');
-  assert.ok(html.includes('<p class="note" id="updateCurrent">Установлена версия 0.7.24.</p>'), 'плейсхолдер версии в диалоге обновления');
+  assert.ok(html.includes('<p class="note" id="updateCurrent">Установлена версия 0.7.25.</p>'), 'плейсхолдер версии в диалоге обновления');
   // 0.7.20: проверяем тело конкретной функции (до следующей функции), а не весь файл
   const fnBody = (src, name) => {
     const start = src.indexOf('function ' + name + '(');
@@ -8535,7 +8535,7 @@ test('0.7.21: кредитный калькулятор — аннуитет, д
   assert.equal(F.calcCredit({ amount: '1000', rate: '12', months: 12, earlyAmount: 'abc' }).error, 'earlyAmount');
   assert.equal(F.calcCredit({ amount: '1000', rate: '12', months: 12, earlyAmount: '100', earlyMonth: 13 }).error, 'earlyMonth');
   assert.equal(F.calcCredit({ amount: '1000', rate: '12', months: 12, earlyAmount: '100', earlyMode: 'bad' }).error, 'earlyMode');
-  // 0.7.24: «0» / «0,00» в досрочном погашении = без досрочного; месяц досрочного учитывается (7-й из 24)
+  // 0.7.25: «0» / «0,00» в досрочном погашении = без досрочного; месяц досрочного учитывается (7-й из 24)
   const zEarly = F.calcCredit({ amountKopecks: 100000000, rateBp: 1200, months: 12, type: 'annuity', earlyAmount: '0', earlyMonth: 1, earlyMode: 'term' });
   assert.equal(zEarly.ok, true);
   assert.equal(zEarly.saved, 0);
@@ -8587,7 +8587,7 @@ test('smoke 0.7.21: кредитный калькулятор — разметк
 });
 
 
-// ============================ 0.7.24: итоги долгов на главной ============================
+// ============================ 0.7.25: итоги долгов на главной ============================
 
 test('0.7.22: итоги активных долгов, повторное прощение, границы графика', () => {
   const day = '2026-12-01';
@@ -8650,7 +8650,7 @@ test('smoke 0.7.22: строка «Должны мне / Я должен» на 
   assert.ok(dev.includes('## Версия 0.7.22'), 'DEVELOPMENT: раздел 0.7.22');
 });
 
-// ============================ 0.7.24: план погашения долгов ============================
+// ============================ 0.7.25: план погашения долгов ============================
 
 function payoffData() {
   const day = '2026-12-30';
@@ -8816,7 +8816,7 @@ test('smoke 0.7.23: план погашения долгов — разметк�
   assert.ok(dev.includes('## Версия 0.7.23'), 'DEVELOPMENT: раздел 0.7.23');
 });
 
-// ============================ 0.7.24: системные напоминания Android ============================
+// ============================ 0.7.25: системные напоминания Android ============================
 
 test('0.7.24: события напоминаний — платежи и сроки долгов, регулярные платежи', () => {
   const day = '2026-12-30';
@@ -8914,6 +8914,93 @@ test('smoke 0.7.24: напоминания Android — разметка, фун�
   assert.ok(manifest.includes('android.permission.POST_NOTIFICATIONS') && manifest.includes('android:name=".ReminderReceiver"'), 'манифест Android');
   assert.ok(readme.includes('Напоминания (Android, 0.7.24)') && readme.includes('системное уведомление'), 'README: напоминания');
   assert.ok(dev.includes('## Версия 0.7.24'), 'DEVELOPMENT: раздел 0.7.24');
+});
+
+// ============================ 0.7.25: загрузка курсов ЦБ РФ в браузере ============================
+
+test('0.7.25: parseCbrDailyJson — курсы ЦБ РФ из CORS-JSON (cbr-xml-daily.ru)', () => {
+  assert.equal(F.CBR_DAILY_JSON_URL, 'https://www.cbr-xml-daily.ru/daily_json.js');
+  const sample = JSON.stringify({
+    Date: '2026-12-30T11:30:00+03:00', PreviousDate: '2026-12-29T11:30:00+03:00',
+    Valute: {
+      AUD: { ID: 'R01010', CharCode: 'AUD', Nominal: 1, Name: 'Австралийский доллар', Value: 53.4379 },
+      USD: { ID: 'R01235', CharCode: 'USD', Nominal: 1, Name: 'Доллар США', Value: 81.9726 },
+      EUR: { ID: 'R01239', CharCode: 'EUR', Nominal: 1, Name: 'Евро', Value: 96.1234 },
+      KZT: { ID: 'R01335', CharCode: 'KZT', Nominal: 100, Name: 'Тенге', Value: 17.9477 },
+      XDR: { ID: 'R01535', CharCode: 'XDR', Nominal: 1, Name: 'СДР', Value: 108.9154 },
+      RUB: { CharCode: 'RUB', Nominal: 1, Value: 1 },
+      DUP: { CharCode: 'USD', Nominal: 1, Value: 999 },
+      ZERO: { CharCode: 'BAD', Nominal: 0, Value: 10 },
+      NEG: { CharCode: 'GBP', Nominal: 1, Value: -5 },
+      BADV: { CharCode: 'CHF', Nominal: 1, Value: 'abc' }
+    }
+  });
+  const r = F.parseCbrDailyJson(sample);
+  assert.equal(r.ok, true);
+  assert.equal(r.date, '2026-12-30');
+  assert.equal(r.count, 5);
+  assert.equal(r.rates.USD, 8197260000);
+  assert.equal(r.rates.EUR, 9612340000);
+  assert.equal(r.rates.AUD, 5343790000);
+  assert.equal(r.rates.KZT, 17947700);
+  assert.equal(r.rates.XDR, 10891540000);
+  assert.equal(r.rates.USD, Math.round(81.9726 * F.RATE_SCALE));
+  assert.equal(r.rates.RUB, undefined);
+  assert.equal(r.rates.BAD, undefined);
+  // применяется тем же applyCbrRates → нормализованный объект (XDR отбрасывается)
+  const applied = F.applyCbrRates(r, { now: 2000 });
+  assert.equal(applied.ok, true);
+  assert.equal(applied.rates.source, 'cbr');
+  assert.equal(applied.rates.date, '2026-12-30');
+  assert.equal(applied.rates.fetchedAt, 2000);
+  assert.equal(applied.rates.rates.USD, 8197260000);
+  assert.equal(applied.rates.rates.XDR, undefined);
+  // пустое/битое
+  for (const bad of ['', '   ', null, undefined, 42, 'not json', '[]', '{"Valute":[]}', '{"Date":"2026-12-30"}', '{"Valute":{}}']) {
+    const e = F.parseCbrDailyJson(bad);
+    assert.equal(e.ok, false, 'должно быть ошибкой: ' + String(bad));
+    assert.ok(e.error === 'empty' || e.error === 'format');
+  }
+  // без даты / плохая дата → date ''; Value строкой-числом допускается
+  const noDate = F.parseCbrDailyJson('{"Date":"2026-13-40","Valute":{"USD":{"CharCode":"USD","Nominal":1,"Value":"81.5"}}}');
+  assert.equal(noDate.ok, true);
+  assert.equal(noDate.date, '');
+  assert.equal(noDate.rates.USD, 8150000000);
+  // только RUB и битые → format
+  assert.equal(F.parseCbrDailyJson('{"Valute":{"RUB":{"CharCode":"RUB","Nominal":1,"Value":1}}}').error, 'format');
+});
+
+test('smoke 0.7.25: загрузка курсов ЦБ РФ в браузере — модель, функции, тексты, доки, версии', () => {
+  const base = new URL('./', import.meta.url);
+  const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
+  const app = read('app.js'), model = read('model.js'), html = read('index.html'), readme = read('README.md'), dev = read('DEVELOPMENT.md');
+  const fnBody = (src, name) => {
+    const start = src.indexOf('function ' + name + '(');
+    if (start === -1) return '';
+    let end = src.length;
+    const n1 = src.indexOf('\n  function ', start + 10);
+    const n2 = src.indexOf('\n  async function ', start + 10);
+    if (n1 !== -1) end = Math.min(end, n1);
+    if (n2 !== -1) end = Math.min(end, n2);
+    return src.slice(start, end);
+  };
+  assert.ok(model.includes('function parseCbrDailyJson(') && model.includes("const CBR_DAILY_JSON_URL = 'https://www.cbr-xml-daily.ru/daily_json.js'"), 'модель: JSON-курсы');
+  assert.ok(model.includes('parseCbrDailyJson, CBR_DAILY_JSON_URL'), 'экспорт parseCbrDailyJson');
+  assert.ok(app.includes('function ratesSourceKind()') && app.includes('function applyCbrJson('), 'app: источник курсов и применение JSON');
+  const reqBody = fnBody(app, 'requestCbrRates');
+  for (const needle of ['ratesSourceKind()', "kind === 'browser'", 'fetch(M.CBR_DAILY_JSON_URL, opts)', "'no-store'", 'AbortController', 'onRatesResult(id, true, text)', "onRatesResult(id, false, 'network')", 'window.FinTechAndroid.fetchRates(id)', "else window.chrome.webview.postMessage({ type: 'fetchRates', requestId: id })"]) {
+    assert.ok(reqBody.includes(needle), 'requestCbrRates: ' + needle);
+  }
+  const refBody = fnBody(app, 'refreshRatesFromCbr');
+  assert.ok(refBody.includes("kind === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() })"), 'refreshRatesFromCbr выбирает парсер');
+  assert.ok(refBody.includes('Курсы ЦБ РФ обновлены'), 'тост об обновлении');
+  assert.ok(fnBody(app, 'applyCbrJson').includes('M.parseCbrDailyJson(text)'), 'applyCbrJson → M.parseCbrDailyJson');
+  assert.ok(fnBody(app, 'renderRatesDialog').includes("kind === 'browser' ? 'Загрузить курсы ЦБ РФ из интернета (cbr-xml-daily.ru)'"), 'подсказка кнопки в браузере');
+  assert.ok(fnBody(app, 'renderRatesBar').includes('ratesSourceKind()'), 'плитка курсов учитывает браузер');
+  assert.ok(fnBody(app, 'saveRatesSubText').includes('Ручной ввод или загрузка из ЦБ РФ'), 'подпись в «Данных»');
+  assert.ok(html.includes('cbr-xml-daily.ru') && html.includes('нажмите «Обновить из ЦБ РФ»'), 'тексты диалога курсов');
+  assert.ok(readme.includes('cbr-xml-daily.ru') && readme.includes('только по нажатию «Обновить из ЦБ РФ»'), 'README: источник в браузере');
+  assert.ok(dev.includes('## Версия 0.7.25'), 'DEVELOPMENT: раздел 0.7.25');
 });
 
 function indexText(html) {

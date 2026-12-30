@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.24'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.25'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -306,6 +306,54 @@
     }
     if (!count) return { ok: false, error: 'format' };
     return { ok: true, date: isValidDateStr(date) ? date : '', rates: rates, count: count };
+  }
+
+  // 0.7.25: CORS-JSON с курсами ЦБ РФ (для браузера; Windows/Android берут XML с cbr.ru).
+  const CBR_DAILY_JSON_URL = 'https://www.cbr-xml-daily.ru/daily_json.js';
+
+  /**
+   * Разбор JSON-курсов ЦБ РФ (cbr-xml-daily.ru, CORS): { Date: ISO, Valute: {
+   * CODE: { CharCode, Nominal, Value } } }. Результат как у parseCbrRates:
+   * { ok:true, date:'YYYY-MM-DD'|'', rates:{CODE: курс × RATE_SCALE}, count }
+   * или { ok:false, error:'empty'|'format' }. Курс — за 1 единицу (Nominal
+   * учитывается), RUB и битые записи пропускаются, дубль кода — первый.
+   */
+  function parseCbrDailyJson(text) {
+    if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty' };
+    let obj;
+    try { obj = JSON.parse(text); } catch (e) { return { ok: false, error: 'format' }; }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { ok: false, error: 'format' };
+    const val = obj.Valute;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return { ok: false, error: 'format' };
+    let date = '';
+    if (typeof obj.Date === 'string') {
+      const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(obj.Date);
+      if (dm) {
+        const ds = dm[1] + '-' + dm[2] + '-' + dm[3];
+        if (isValidDateStr(ds)) date = ds;
+      }
+    }
+    const rates = {};
+    let count = 0;
+    Object.keys(val).forEach(function (k) {
+      const item = val[k];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+      const code = (typeof item.CharCode === 'string' ? item.CharCode : k).trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code) || code === BASE_CURRENCY) return;
+      const nominal = item.Nominal === undefined ? 1 : item.Nominal;
+      if (!Number.isSafeInteger(nominal) || nominal <= 0) return;
+      const value = typeof item.Value === 'number' ? item.Value : Number(item.Value);
+      if (!Number.isFinite(value) || value <= 0) return;
+      const perUnit = value / nominal;
+      if (!Number.isFinite(perUnit) || perUnit <= 0) return;
+      const rate = Math.round(perUnit * RATE_SCALE);
+      if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return;
+      if (hasOwnProp(rates, code)) return;
+      setOwnProp(rates, code, rate);
+      count += 1;
+    });
+    if (!count) return { ok: false, error: 'format' };
+    return { ok: true, date: date, rates: rates, count: count };
   }
 
   /** Нормализует объект курсов (хранилище/импорт); пустой/битый → null. */
@@ -6297,7 +6345,7 @@
     MAX_DEBTS, MAX_DEBT_TITLE_LEN, MAX_RATE_BP, DEBT_DIRECTIONS,
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, currencyName, isKnownCurrency,
-    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, normalizeRates, applyCbrRates,
+    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
