@@ -54,14 +54,13 @@ public class BankNotificationService extends NotificationListenerService {
             "(сбербанк|сбер|тинькофф|т-банк|тбанк|альфа-банк|втб|газпромбанк|райффайзен|райфайзен|совкомбанк|хоум ?кредит|росбанк|открытие|почта ?банк|уралсиб|ак ?барс|мтс банк|псб|промсвязьбанк|озон банк|юникредит|ситибанк)"
     );
 
-    /** 0.7.48–0.7.49: очистить сохранённые уведомления; true — если запись прошла. */
+    /** 0.7.48–0.7.52: очистить сохранённые уведомления; true — только если запись на диск прошла (commit). */
     public static boolean clearNotes(Context ctx) {
         if (ctx == null) return false;
         synchronized (BankNotificationService.class) {
             try {
                 SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-                sp.edit().putString(KEY, "[]").apply();
-                return true;
+                return sp.edit().putString(KEY, "[]").commit();
             } catch (Exception ignored) {
                 return false;
             }

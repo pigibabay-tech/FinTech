@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.51'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.52'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -7033,6 +7033,67 @@
     return parsed.ok ? '' : (parsed.error || 'error');
   }
 
+  /**
+   * 0.7.52: предзаполнение формы плана из календаря: день месяца берётся из
+   * выбранной даты 'YYYY-MM-DD', месяц — ключ периода 'YYYY-MM' (если валиден).
+   * Возвращает { day, month } (day 0 — если дата невалидна).
+   */
+  function planPrefillFromDate(dateStr, monthKey) {
+    const day = isValidDateStr(dateStr) ? Number(dateStr.slice(8, 10)) : 0;
+    const key = (typeof monthKey === 'string' && validPlanMonth(monthKey)) ? monthKey : '';
+    return {
+      day: (Number.isInteger(day) && day >= 1 && day <= 31) ? day : 0,
+      month: key
+    };
+  }
+
+  /**
+   * 0.7.52: решение очистки сохранённых уведомлений банка:
+   * 'skip' — нет Android-моста; 'unavailable' — нет нативного метода;
+   * 'cancelled' — пользователь отказался; 'failed' — метод вернул false или
+   * бросил исключение; 'cleared' — можно сбрасывать кандидатов и журнал.
+   */
+  function bankClearDecision(opts) {
+    opts = opts || {};
+    if (!opts.android) return 'skip';
+    if (!opts.native) return 'unavailable';
+    if (!opts.confirmed) return 'cancelled';
+    if (opts.threw || opts.result === false) return 'failed';
+    return 'cleared';
+  }
+
+  /**
+   * 0.7.52: сохранённые уведомления, не ставшие операцией: обработанные
+   * пропускаются, берутся 'not_bank' и ошибки разбора. Возвращает
+   * { total, items }, где items — последние limit (по умолчанию 10) в
+   * обратном порядке: [{ id, label, reason }].
+   */
+  function bankUnparsedList(notes, processed, opts) {
+    const o = opts || {};
+    const limit = (Number.isInteger(o.limit) && o.limit > 0) ? o.limit : 10;
+    const seen = Object.create(null);
+    (Array.isArray(processed) ? processed : []).forEach(function (id) {
+      if (typeof id === 'string' && id) seen[id] = true;
+    });
+    const all = [];
+    const list = Array.isArray(notes) ? notes : [];
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      if (!raw || typeof raw !== 'object') continue;
+      if (raw.id && seen[String(raw.id)]) continue;
+      const reason = bankNoteProblem(raw, { now: o.now });
+      if (!reason) continue;
+      const title = String(raw.title || '').trim();
+      const text = String(raw.text || '').trim();
+      all.push({
+        id: raw.id ? String(raw.id) : '',
+        label: (title ? title + ': ' : '') + text,
+        reason: reason
+      });
+    }
+    return { total: all.length, items: all.slice(-limit).reverse() };
+  }
+
   return {
     DATA_VERSION, APP_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
     UPDATE_API_URL, UPDATE_RELEASES_URL, compareVersions, sha256FromReleaseNotes, parseReleaseInfo,
@@ -7062,6 +7123,7 @@
     BANK_TEMPLATES, detectBank,
     MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, isBankNotificationSource, parseBankNotification, collectBankCandidates, mergeBankProcessed, autoAddBankCandidates,
     normalizeDataGroups, dataGroupHasVisible, planCalendarLayout, planCalendarSelected, bankClearAvailability, bankClearConfirmText, bankNoteProblem,
+    planPrefillFromDate, bankClearDecision, bankUnparsedList,
     addTransaction, editTransaction, removeTransaction,
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,

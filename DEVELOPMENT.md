@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 302 теста: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 306 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2851,6 +2851,37 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.51: `CACHE_NAME = 'fintech-v0.7.51'`, `manifest.version = 0.7.51`,
   `APP_VERSION = '0.7.51'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 751`).
+
+## Версия 0.7.52 (patch; правки по ревью 0.7.49–0.7.51: логика очистки/календаря в модели, календарь при пустом плане, commit())
+
+- **Ревью чекпоинта 0.7.49–0.7.51** (`general`, глубокий профиль): «OK с
+  замечаниями» — [важно] smoke-тесты снова строковые (7 мутаций `app.js`
+  выжили), [важно] календарь и «+ Добавить» недоступны при пустом плане,
+  [важно] `clearNotes` возвращал `true` по `apply()`, [мелко] заголовок
+  «не стало операцией (10)» при большем числе.
+- **Модель (`model.js`):** `planPrefillFromDate(dateStr, monthKey)` →
+  `{ day, month }` (день 0 при невалидной дате, месяц `''` при невалидном
+  ключе); `bankClearDecision(opts)` → `'skip' | 'unavailable' | 'cancelled' |
+  'failed' | 'cleared'`; `bankUnparsedList(notes, processed, opts)` →
+  `{ total, items }` (последние `limit` = 10 в обратном порядке; элемент
+  `{ id, label, reason }`, reason — `'not_bank'` или код ошибки разбора).
+- **Интерфейс (`app.js`):** `clearBankNotes` — решение через
+  `M.bankClearDecision`: недоступно → тост и выход; отказ в `confirm` → выход;
+  сбой/исключение → тост и выход; сброс `bankCandidates`/`bankProcessed` только
+  при `'cleared'`. `bankUnparsedNotes` → `{ total, items }` через
+  `M.bankUnparsedList`; заголовок списка — «… (всего N, показаны последние
+  10):» при `total > items.length`. Клик «+ Добавить» —
+  `M.planPrefillFromDate(sel, key)`. `renderPlanCalendar` показывает календарь и
+  при пустом плане (`const cal = planView === 'calendar'`; `#planEmpty` скрыт в
+  календаре, сетка с пустыми днями и кнопкой работает).
+- **Android (`BankNotificationService.java`):** `clearNotes` —
+  `commit()` и его результат (а не `apply()`).
+- **Тесты:** 306/306 (0.7.52: исполняемые `planPrefillFromDate`,
+  `bankClearDecision`, `bankUnparsedList`; smoke — ранние выходы и порядок
+  сброса, календарь при пустом плане, флаги групп, заголовок total, `commit()`).
+- Версия 0.7.52: `CACHE_NAME = 'fintech-v0.7.52'`, `manifest.version = 0.7.52`,
+  `APP_VERSION = '0.7.52'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 752`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

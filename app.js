@@ -922,18 +922,20 @@
     const emptyEl = $('bankNotesEmpty');
     emptyEl.hidden = has;
     if (!has) emptyEl.textContent = bankNotesEmptyText();
-    // 0.7.44: сохранённые, но не распознанные уведомления — видно причину, а не молчание.
+    // 0.7.44–0.7.52: сохранённые, но не ставшие операцией уведомления — видно причину и сколько всего.
     const unparsedEl = $('bankNotesUnparsed');
     if (unparsedEl) {
       clear(unparsedEl);
       const bad = bankUnparsedNotes();
-      unparsedEl.hidden = !bad.length;
-      if (bad.length) {
+      unparsedEl.hidden = bad.total === 0;
+      if (bad.total > 0) {
         const head = document.createElement('p');
         head.className = 'note note-sm';
-        head.textContent = 'Сохранено службой, но не стало операцией (' + bad.length + '):';
+        head.textContent = bad.total > bad.items.length
+          ? 'Сохранено службой, но не стало операцией (всего ' + bad.total + ', показаны последние ' + bad.items.length + '):'
+          : 'Сохранено службой, но не стало операцией (' + bad.total + '):';
         unparsedEl.appendChild(head);
-        bad.forEach(function (b) {
+        bad.items.forEach(function (b) {
           const row = document.createElement('div');
           row.className = 'bank-note-row';
           const main = document.createElement('span');
@@ -996,24 +998,16 @@
     empty: 'пустой текст'
   };
 
-  /** 0.7.44–0.7.51: сохранённые службой уведомления, которые не стали операцией (для диагностики). */
+  /** 0.7.44–0.7.52: сохранённые службой уведомления, которые не стали операцией: { total, items }. */
   function bankUnparsedNotes() {
-    if (!ANDROID_BRIDGE) return [];
-    const out = [];
-    androidBankNotes().forEach(function (raw) {
-      if (!raw || typeof raw !== 'object') return;
-      if (raw.id && bankProcessed.indexOf(String(raw.id)) !== -1) return;
-      const problem = M.bankNoteProblem(raw, { now: Date.now() });
-      if (problem) {
-        const title = String(raw.title || '').trim();
-        const text = String(raw.text || '').trim();
-        out.push({
-          label: (title ? title + ': ' : '') + text,
-          reason: BANK_NOTE_REASON_TEXT[problem] || problem || 'не распознано'
-        });
-      }
-    });
-    return out.slice(-10).reverse();
+    if (!ANDROID_BRIDGE) return { total: 0, items: [] };
+    const res = M.bankUnparsedList(androidBankNotes(), bankProcessed, { now: Date.now(), limit: 10 });
+    return {
+      total: res.total,
+      items: res.items.map(function (x) {
+        return { label: x.label, reason: BANK_NOTE_REASON_TEXT[x.reason] || x.reason || 'не распознано' };
+      })
+    };
   }
 
   /** Подсказка, почему список пуст: нет доступа, служба не подключилась или не было подходящих уведомлений. */
@@ -1102,21 +1096,19 @@
     });
   }
 
-  /** 0.7.48–0.7.49: очистка сохранённых уведомлений; журнал сбрасывается только при успехе нативного метода. */
+  /** 0.7.48–0.7.52: очистка сохранённых уведомлений; сброс только при успехе нативного метода. */
   function clearBankNotes() {
     if (!ANDROID_BRIDGE) return;
     const c = bankNotesCounts();
-    if (!bankClearState(c).able) {
-      toast('Очистка недоступна: обновите приложение FinTech', 'error');
-      return;
-    }
+    const st = bankClearState(c);
+    const first = M.bankClearDecision({ android: true, native: st.able });
+    if (first === 'unavailable') { toast('Очистка недоступна: обновите приложение FinTech', 'error'); return; }
     if (!window.confirm(M.bankClearConfirmText(c.saved, bankCandidates.length))) return;
     let ok = false;
-    try { ok = window.FinTechAndroid.clearBankNotifications() !== false; } catch (e) { ok = false; }
-    if (!ok) {
-      toast('Не удалось очистить сохранённые уведомления', 'error');
-      return;
-    }
+    let threw = false;
+    try { ok = window.FinTechAndroid.clearBankNotifications() !== false; } catch (e) { threw = true; }
+    const decision = M.bankClearDecision({ android: true, native: st.able, confirmed: true, result: ok, threw: threw });
+    if (decision !== 'cleared') { toast('Не удалось очистить сохранённые уведомления', 'error'); return; }
     bankCandidates = [];
     bankProcessed = [];
     safeSetJson(M.BANK_PROCESSED_KEY, bankProcessed);
@@ -2862,7 +2854,8 @@
     const seg = $('planViewSeg');
     if (!wrap || !listBox) return;
     const has = status.items.length > 0;
-    const cal = planView === 'calendar' && has;
+    // 0.7.52: календарь показывается и при пустом плане — можно выбрать день и добавить план
+    const cal = planView === 'calendar';
     if (seg) {
       const btns = seg.querySelectorAll('button');
       for (let i = 0; i < btns.length; i++) {
@@ -2873,10 +2866,10 @@
     }
     wrap.hidden = !cal;
     listBox.hidden = cal;
-    if (has) $('planEmpty').hidden = true;
+    $('planEmpty').hidden = cal ? true : has;
     if (!cal) return;
     const period = status.period;
-    if (!period) { wrap.hidden = true; listBox.hidden = false; return; }
+    if (!period) { wrap.hidden = true; listBox.hidden = false; $('planEmpty').hidden = has; return; }
     const ms = monthStartValue();
     const layout = M.planCalendarLayout(period, status.items, ms);
     const days = layout.days;
@@ -8210,9 +8203,9 @@
       const btn = e.target.closest('.plan-cal-day-add');
       if (!btn) return;
       const sel = $('planCalDay').dataset.date || '';
-      const day = Number(sel.slice(8, 10)) || 0;
       const key = (M.planStatus(state.data, state.view) || {}).key || '';
-      openPlanDialog(null, { day: day, month: key });
+      const pf = M.planPrefillFromDate(sel, key);
+      openPlanDialog(null, { day: pf.day, month: pf.month });
     });
     $('planForm').addEventListener('submit', savePlan);
     $('planCancelBtn').addEventListener('click', function () { closeDialog($('planDialog')); });
