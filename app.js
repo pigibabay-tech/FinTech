@@ -3505,8 +3505,9 @@
       sub.className = 'rec-sub';
       // 0.7.32–0.7.34: валютный платёж/перевод — сумма в валюте, в подписи — примерная в рублях.
       const fxRec = !!r.currency;
+      // 0.7.35: зачисление — словом, без второй стрелки (первая — между счетами).
       const toText = isTransfer && (r.toCurrency || r.toAmount)
-        ? ' → ' + (r.toCurrency ? M.formatForeign(r.toAmount, r.toCurrency) : fmt(r.toAmount || r.amount))
+        ? ' · зачислено ' + (r.toCurrency ? M.formatForeign(r.toAmount, r.toCurrency) : fmt(r.toAmount || r.amount))
         : '';
       sub.textContent = (r.day === 31 ? 'каждый месяц, в последний день' : 'каждый месяц, ' + r.day + '-го числа') +
         (isTransfer
@@ -5412,7 +5413,7 @@
     if (code === 'date') return 'Укажите корректную дату.';
     if (code === 'comment') return 'Комментарий слишком длинный (до 200 символов).';
     if (code === 'day') return 'Укажите день месяца от 1 до 31.';
-    if (code === 'account') return 'Выберите существующий рублёвый счёт (не в архиве).';
+    if (code === 'account') return 'Выберите существующий активный счёт (не в архиве).';
     if (code === 'toAccount') return 'Выберите другой счёт для перевода.';
     if (code === 'month') return 'Укажите месяц плана.';
     if (code === 'limit') return 'Достигнут лимит пунктов плана (' + M.MAX_PLANS + ').';
@@ -5561,7 +5562,10 @@
       targetAccount = rubFallback;
     }
     if (!targetAccount) {
-      showFormError('Шаблон хранит сумму в рублях — нужен активный рублёвый счёт. Создайте его или верните из архива.');
+      // 0.7.35: текст по валюте шаблона — для валютного подсказываем счёт в его валюте.
+      showFormError(tplCur !== M.BASE_CURRENCY
+        ? 'Шаблон в валюте ' + tplCur + ' — нужен активный счёт в ' + tplCur + ' или рублёвый счёт. Создайте его или верните из архива.'
+        : 'Шаблон хранит сумму в рублях — нужен активный рублёвый счёт. Создайте его или верните из архива.');
       return;
     }
     state.formType = tpl.type;
@@ -7759,10 +7763,6 @@
       }
       showRecError('');
     });
-    $('recAmountInput').addEventListener('input', function () {
-      if (!$('recError').hidden) showRecError('');
-    });
-
     // Свои категории
     $('txCatsBtn').addEventListener('click', function () { openCatDialog(state.formType, 'tx'); });
     $('recCatsBtn').addEventListener('click', function () { openCatDialog(state.recType, 'rec'); });

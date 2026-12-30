@@ -428,6 +428,8 @@ b { font-weight: 650; }
 .accounts-total.is-incomplete { color: #f59e0b; white-space: normal; text-align: right; }
 #toAmountBlock { margin-top: 12px; }
 #toAmountBlock .note-sm { margin-top: 6px; }
+#recToAmountBlock { margin-top: 12px; }
+#recToAmountBlock .note-sm { margin-top: 6px; }
 .amount-field { width: 100%; min-width: 0; box-sizing: border-box; }
 .account-cards {
   display: grid;

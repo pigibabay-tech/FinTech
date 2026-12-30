@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.34'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.35'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2011,7 +2011,10 @@
 
   function templateSignature(t) {
     return [
-      t.type, t.amount, String(t.category || '').trim().toLowerCase(),
+      t.type,
+      // 0.7.35: у валютного шаблона рублёвый эквивалент производный (зависит от курса) —
+      // в подписи его не учитываем, чтобы повтор после обновления курса был дублем.
+      t.currency ? '' : t.amount, String(t.category || '').trim().toLowerCase(),
       String(t.subcategory || '').trim().toLowerCase(), String(t.comment || '').trim(),
       // Порядок тегов в шаблоне не важен: «еда, дом» и «дом, еда» — тот же набор.
       (Array.isArray(t.tags) ? t.tags : []).map(function (x) { return String(x).toLowerCase(); }).sort().join(','),
@@ -2113,13 +2116,17 @@
     let amount = raw.amount;
     let fx = null;
     if (raw.currency !== undefined && raw.currency !== null && raw.currency !== '') {
-      fx = parseStoredFx(raw);
-      if (!fx) return null;
-      amount = fx.amount;
-    } else if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) {
+      const parsedFx = parseStoredFx(raw);
+      // 0.7.35: на рублёвом счёте битую валютную тройку отбрасываем, шаблон остаётся
+      // рублёвым (как у операции); на валютном счёте без валидной тройки — брак.
+      if (parsedFx) { fx = parsedFx; amount = parsedFx.amount; }
+      else if (accCur !== BASE_CURRENCY) return null;
+    }
+    if (accCur !== BASE_CURRENCY) {
+      if (!fx || fx.currency !== accCur) return null;
+    } else if (!fx && (!Number.isSafeInteger(amount) || amount <= 0 || amount > MAX_AMOUNT_KOPECKS)) {
       return null;
     }
-    if (accCur !== BASE_CURRENCY && (!fx || fx.currency !== accCur)) return null;
     let id = typeof raw.id === 'string' ? raw.id.trim() : '';
     if (!id) id = 'tpl-' + idx;
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
@@ -3264,14 +3271,19 @@
         if (tc === null) return { ok: false, error: 'toCurrency' };
         toCurrency = tc;
       }
-      if (input.toAmountKopecks !== undefined) {
+      if (input.toAmountKopecks !== undefined && input.toAmountKopecks !== null) {
         const k = input.toAmountKopecks;
-        if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'toAmount' };
-        toAmount = k;
+        if (k === 0) toAmount = 0;
+        else if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'toAmount' };
+        else toAmount = k;
       } else if (input.toAmount !== undefined && input.toAmount !== null && input.toAmount !== '') {
-        const k = parseAmountToKopecks(input.toAmount);
-        if (k === null) return { ok: false, error: 'toAmount' };
-        toAmount = k;
+        // 0 — «без зачисления» (сброс при правке шаблона), иначе сумма строкой/числом.
+        if (input.toAmount === 0) toAmount = 0;
+        else {
+          const k = parseAmountToKopecks(input.toAmount);
+          if (k === null) return { ok: false, error: 'toAmount' };
+          toAmount = k;
+        }
       }
       if (toCurrency && !toAmount) return { ok: false, error: 'toAmount' };
     } else {
