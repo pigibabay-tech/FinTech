@@ -913,10 +913,76 @@
     const emptyEl = $('bankNotesEmpty');
     emptyEl.hidden = has;
     if (!has) emptyEl.textContent = bankNotesEmptyText();
+    // 0.7.44: сохранённые, но не распознанные уведомления — видно причину, а не молчание.
+    const unparsedEl = $('bankNotesUnparsed');
+    if (unparsedEl) {
+      clear(unparsedEl);
+      const bad = bankUnparsedNotes();
+      unparsedEl.hidden = !bad.length;
+      if (bad.length) {
+        const head = document.createElement('p');
+        head.className = 'note note-sm';
+        head.textContent = 'Сохранено службой, но не распознано (' + bad.length + '):';
+        unparsedEl.appendChild(head);
+        bad.forEach(function (b) {
+          const row = document.createElement('div');
+          row.className = 'bank-note-row';
+          const main = document.createElement('span');
+          main.className = 'bank-note-main';
+          const sub = document.createElement('span');
+          sub.className = 'bank-note-sub';
+          sub.textContent = (b.label ? b.label + ' — ' : '') + b.reason;
+          main.appendChild(sub);
+          row.appendChild(main);
+          unparsedEl.appendChild(row);
+        });
+      }
+    }
     $('bankNotesFields').hidden = !has;
     $('bankNotesSkipBtn').hidden = !has;
     if (has) renderBankNotesAccounts();
     updateBankNotesSubmit();
+  }
+
+  /** 0.7.44: строка состояния службы уведомлений из bankNotificationsInfo (null, если моста нет). */
+  function bankNotesDiagText(info) {
+    if (!info || typeof info !== 'object') return '';
+    const fmtTs = function (ms) {
+      const n = Number(ms);
+      if (!Number.isFinite(n) || n <= 0) return '—';
+      try { return new Date(n).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return '—'; }
+    };
+    const num = function (v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? String(Math.floor(n)) : '0'; };
+    return 'Служба уведомлений: подключена ' + fmtTs(info.connectedAt) + ', последнее уведомление ' + fmtTs(info.lastPostAt) +
+      '; получено: ' + num(info.seen) + ', подошло под фильтр: ' + num(info.matched) + ', сохранено: ' + num(info.saved) +
+      ' (в памяти сейчас: ' + num(info.notes) + ').';
+  }
+
+  const BANK_PARSE_ERROR_TEXT = {
+    no_amount: 'нет суммы с валютой',
+    not_operation: 'нет признаков операции или не определено направление',
+    amount: 'сумма слишком большая',
+    empty: 'пустой текст'
+  };
+
+  /** 0.7.44: сохранённые службой уведомления, которые разбор не принял (для диагностики). */
+  function bankUnparsedNotes() {
+    if (!ANDROID_BRIDGE) return [];
+    const out = [];
+    androidBankNotes().forEach(function (raw) {
+      if (!raw || typeof raw !== 'object') return;
+      if (raw.id && bankProcessed.indexOf(String(raw.id)) !== -1) return;
+      const parsed = M.parseBankNotification(raw, { now: Date.now() });
+      if (!parsed.ok) {
+        const title = String(raw.title || '').trim();
+        const text = String(raw.text || '').trim();
+        out.push({
+          label: (title ? title + ': ' : '') + text,
+          reason: BANK_PARSE_ERROR_TEXT[parsed.error] || parsed.error || 'не распознано'
+        });
+      }
+    });
+    return out.slice(-10).reverse();
   }
 
   /** Подсказка, почему список пуст: нет доступа, служба не подключилась или не было подходящих уведомлений. */
@@ -928,9 +994,9 @@
       return 'Служба уведомлений ещё не подключилась. Откройте настройки доступа и выключите, затем снова включите доступ для FinTech; на некоторых телефонах также нужно разрешить автозапуск и работу в фоне.';
     }
     if (info && !(info.saved > 0)) {
-      return 'Служба подключена, но подходящих уведомлений банка пока не было. Сделайте новую покупку или перевод — уведомление появится здесь. На некоторых телефонах нужно разрешить FinTech автозапуск и работу в фоне.';
+      return 'Служба подключена, но подходящих уведомлений банка пока не было. Сделайте новую покупку или перевод — уведомление появится здесь. На некоторых телефонах нужно разрешить FinTech автозапуск и работу в фоне. ' + bankNotesDiagText(info);
     }
-    return 'Новых операций из уведомлений нет.';
+    return 'Новых операций из уведомлений нет. ' + bankNotesDiagText(info);
   }
 
   function openBankNotesDialog() {
@@ -8367,6 +8433,11 @@
     loadReceiptIds();
     checkSharedPayload();
     if (ANDROID_BRIDGE) pullBankNotifications();
+    // 0.7.44: пока приложение на экране, периодически забираем уведомления банка —
+    // на случай, если возвратный обработчик не сработал.
+    if (ANDROID_BRIDGE) {
+      setInterval(function () { if (!document.hidden) pullBankNotifications(); }, 45000);
+    }
     flushPendingShare();
     maybeAutoScanImportFolder(true);
     if (applied.added > 0) {
