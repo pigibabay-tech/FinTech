@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 294 теста: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 299 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2705,7 +2705,7 @@ Payments и напоминания о сроках (платёж создаёт 
 
 ## Версия 0.7.46 (patch; меню «Данные» — сворачиваемые группы)
 
-- **Постановка:** в «Данных» 16 пунктов в один столбец — «глаза разбегаются»;
+- **Постановка:** в «Данных» 17 пунктов в один столбец — «глаза разбегаются»;
   пользователь попросил сгруппировать наглядно.
 - **Разметка (`index.html`):** `.data-list` разбит на 5 сворачиваемых групп
   `.data-group` (`data-group="backup|import|settings|reminders|app"`):
@@ -2729,7 +2729,7 @@ Payments и напоминания о сроках (платёж создаёт 
 - **Стили (`styles.css`):** `.data-group`, `.data-group-head`, `.data-group-title`,
   `.data-group-meta`, `.data-group-caret` (поворот при `.is-open`), `.data-row`,
   `.data-btn-icon`.
-- **Тесты:** 292/292 (0.7.46: smoke — 5 групп и заголовки, все 16 пунктов на
+- **Тесты:** 292/292 (0.7.46: smoke — 5 групп и заголовки, все 17 пунктов на
   месте, разметка строки авто-бэкапа, состояние/аккордеон/скрытие пустых
   групп/метки, стили).
 - Версия 0.7.46: `CACHE_NAME = 'fintech-v0.7.46'`, `manifest.version = 0.7.46`,
@@ -2780,6 +2780,42 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.48: `CACHE_NAME = 'fintech-v0.7.48'`, `manifest.version = 0.7.48`,
   `APP_VERSION = '0.7.48'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 748`).
+
+## Версия 0.7.49 (patch; правки по ревью 0.7.46–0.7.48: чистая логика в модели, результат очистки, доки)
+
+- **Ревью чекпоинта 0.7.46–0.7.48** (`general`, глубокий профиль): «OK с
+  замечаниями» — [важно] новые smoke-тесты только строковые (выжили 10
+  логических мутаций), [мелочь] `clearBankNotes` сбрасывал журнал даже при
+  отсутствии/сбое нативного метода, [мелочь] в DEVELOPMENT «16 пунктов» вместо
+  17 и README не упоминал группы.
+- **Модель (`model.js`):** чистые помощники и экспорт:
+  `normalizeDataGroups(saved, defaults)` (только булевы значения известных
+  ключей), `dataGroupHasVisible(hiddenFlags)` (видна ли группа по флагам
+  «кнопка скрыта»), `planCalendarLayout(period, items, monthStart)` →
+  `{ blanks, days: [{ date, dayNum, weekday, items }], noDay }`,
+  `planCalendarSelected(layout, today, prev)` (прежний выбор → сегодня →
+  первый день), `bankClearAvailability(opts)` → `{ visible, able }`,
+  `bankClearConfirmText(saved, pending)`.
+- **Интерфейс (`app.js`):** `loadDataGroupState` → `M.normalizeDataGroups`;
+  `applyDataGroups` → `M.dataGroupHasVisible`; `renderPlanCalendar` →
+  `M.planCalendarLayout` + `M.planCalendarSelected`; `clearBankNotes` проверяет
+  `able` (нет метода — тост «Очистка недоступна: обновите приложение FinTech»,
+  журнал не сбрасывается), вызывает `clearBankNotifications()` и сбрасывает
+  `bankCandidates`/`bankProcessed` только при результате `!== false` (сбой —
+  тост «Не удалось очистить сохранённые уведомления»); подтверждение —
+  `M.bankClearConfirmText`; видимость кнопки — `bankClearState(...).visible`.
+- **Android (`BankNotificationService.java`, `MainActivity.java`):** `clearNotes`
+  возвращает `boolean` (`true` при записи `[]`), мост `clearBankNotifications()`
+  возвращает `boolean`.
+- **Документация:** DEVELOPMENT — «17 пунктов»; README — раздел о сворачиваемых
+  группах «Данных» и запоминании состояния.
+- **Тесты:** 299/299 (0.7.49: исполняемые тесты модели — `normalizeDataGroups`/
+  `dataGroupHasVisible`, `planCalendarLayout` на декабре и «месяце с 25-го»,
+  `planCalendarSelected`, `bankClearAvailability`/`bankClearConfirmText`; smoke —
+  порядок сброса после нативного вызова, тексты ошибок, доки).
+- Версия 0.7.49: `CACHE_NAME = 'fintech-v0.7.49'`, `manifest.version = 0.7.49`,
+  `APP_VERSION = '0.7.49'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 749`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

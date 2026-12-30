@@ -455,8 +455,8 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void clearBankNotifications() {
-            BankNotificationService.clearNotes(MainActivity.this);
+        public boolean clearBankNotifications() {
+            return BankNotificationService.clearNotes(MainActivity.this);
         }
 
         @JavascriptInterface

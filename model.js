@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.48'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.49'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -6907,6 +6907,119 @@
     return { data: cur, added: added, failed: failed };
   }
 
+  // ============================ Чистые помощники 0.7.49 (закрытие ревью 0.7.46–0.7.48) ============================
+
+  /**
+   * 0.7.49: нормализация состояния свёрнутых/раскрытых групп меню «Данные»:
+   * берутся только булевы значения известных ключей defaults, остальное — дефолт.
+   */
+  function normalizeDataGroups(saved, defaults) {
+    const def = (defaults && typeof defaults === 'object' && !Array.isArray(defaults)) ? defaults : {};
+    const out = {};
+    Object.keys(def).forEach(function (k) { out[k] = !!def[k]; });
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      Object.keys(def).forEach(function (k) {
+        if (typeof saved[k] === 'boolean') out[k] = saved[k];
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 0.7.49: виден ли раздел меню «Данные»: флаги скрытости кнопок (true —
+   * скрыта); раздел виден, если внутри есть хотя бы одна видимая кнопка.
+   */
+  function dataGroupHasVisible(hiddenFlags) {
+    if (!Array.isArray(hiddenFlags)) return false;
+    for (let i = 0; i < hiddenFlags.length; i++) {
+      if (!hiddenFlags[i]) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 0.7.49: раскладка календаря плана на период: пустые клетки до первого дня
+   * недели (неделя с понедельника), дни периода [{ date, dayNum, weekday,
+   * items }] и пункты без дня (или вне периода) — noDay. days без дня месяца
+   * и дни вне периода попадают в noDay.
+   */
+  function planCalendarLayout(period, items, monthStart) {
+    const out = { blanks: 0, days: [], noDay: [] };
+    if (!period || !isValidDateStr(period.start) || !isValidDateStr(period.end)) return out;
+    if (period.start > period.end) return out;
+    const ms = (Number.isInteger(monthStart) && monthStart >= 1 && monthStart <= 28) ? monthStart : 1;
+    const key = period.start.slice(0, 7);
+    const byDate = Object.create(null);
+    const list = Array.isArray(items) ? items : [];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      if (!p || typeof p !== 'object') continue;
+      const ds = p.day ? planDateInMonth(key, p.day, ms) : '';
+      if (ds && ds >= period.start && ds <= period.end) {
+        if (!byDate[ds]) byDate[ds] = [];
+        byDate[ds].push(p);
+      } else {
+        out.noDay.push(p);
+      }
+    }
+    const sd = parseDateStr(period.start);
+    out.blanks = sd ? (sd.getDay() + 6) % 7 : 0;
+    let cur = period.start;
+    let guard = 0;
+    while (cur <= period.end && guard < 400) {
+      guard += 1;
+      const d = parseDateStr(cur);
+      out.days.push({
+        date: cur,
+        dayNum: d ? d.getDate() : 0,
+        weekday: d ? (d.getDay() + 6) % 7 : 0,
+        items: byDate[cur] || []
+      });
+      cur = addDaysStr(cur, 1);
+    }
+    return out;
+  }
+
+  /**
+   * 0.7.49: выбранный день календаря плана: прежний выбор, если он в периоде;
+   * иначе сегодня, если оно в периоде; иначе первый день.
+   */
+  function planCalendarSelected(layout, today, prev) {
+    const days = (layout && Array.isArray(layout.days)) ? layout.days : [];
+    if (!days.length) return '';
+    const dates = days.map(function (d) { return d && d.date; });
+    if (typeof prev === 'string' && dates.indexOf(prev) !== -1) return prev;
+    if (typeof today === 'string' && dates.indexOf(today) !== -1) return today;
+    return dates[0] || '';
+  }
+
+  /**
+   * 0.7.49: доступность очистки сохранённых уведомлений банка: visible —
+   * показывать кнопку (Android и есть что чистить: сохранённые, кандидаты
+   * или журнал обработанных); able — есть нативный метод очистки.
+   */
+  function bankClearAvailability(opts) {
+    opts = opts || {};
+    const android = !!opts.android;
+    const saved = Number(opts.saved) > 0;
+    const hasCandidates = Number(opts.candidates) > 0;
+    const hasProcessed = Number(opts.processed) > 0;
+    return {
+      visible: android && (saved || hasCandidates || hasProcessed),
+      able: android && !!opts.native
+    };
+  }
+
+  /** 0.7.49: текст подтверждения очистки уведомлений банка. */
+  function bankClearConfirmText(saved, pending) {
+    const s = Number(saved) > 0 ? Math.floor(Number(saved)) : 0;
+    const p = Number(pending) > 0 ? Math.floor(Number(pending)) : 0;
+    let msg = 'Очистить сохранённые уведомления банка? В памяти службы: ' + s;
+    if (p > 0) msg += ', из них необработанных: ' + p + ' (они тоже будут убраны)';
+    msg += '. Тексты уведомлений будут удалены с устройства.';
+    return msg;
+  }
+
   return {
     DATA_VERSION, APP_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
     UPDATE_API_URL, UPDATE_RELEASES_URL, compareVersions, sha256FromReleaseNotes, parseReleaseInfo,
@@ -6935,6 +7048,7 @@
     buildTransaction, normalizeData, emptyData, generateId,
     BANK_TEMPLATES, detectBank,
     MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, isBankNotificationSource, parseBankNotification, collectBankCandidates, mergeBankProcessed, autoAddBankCandidates,
+    normalizeDataGroups, dataGroupHasVisible, planCalendarLayout, planCalendarSelected, bankClearAvailability, bankClearConfirmText,
     addTransaction, editTransaction, removeTransaction,
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,

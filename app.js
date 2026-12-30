@@ -882,8 +882,7 @@
     // 0.7.48: кнопка очистки сохранённых уведомлений — когда есть что чистить
     const clearBtn = $('bankNotesClearBtn');
     if (clearBtn) {
-      const cc = ANDROID_BRIDGE ? bankNotesCounts() : { saved: 0 };
-      clearBtn.hidden = !ANDROID_BRIDGE || (cc.saved === 0 && bankCandidates.length === 0 && bankProcessed.length === 0);
+      clearBtn.hidden = !bankClearState(ANDROID_BRIDGE ? bankNotesCounts() : { saved: 0 }).visible;
     }
     bankCandidates.forEach(function (c) {
       const row = document.createElement('label');
@@ -1091,17 +1090,31 @@
     toast('Уведомления пропущены');
   }
 
-  /** 0.7.48: очистка сохранённых уведомлений (память службы и журнал обработанных). */
+  /** 0.7.49: доступность очистки уведомлений (Android + есть что чистить; able — есть нативный метод). */
+  function bankClearState(counts) {
+    return M.bankClearAvailability({
+      android: !!ANDROID_BRIDGE,
+      native: !!(ANDROID_BRIDGE && window.FinTechAndroid && typeof window.FinTechAndroid.clearBankNotifications === 'function'),
+      saved: counts && counts.saved,
+      candidates: bankCandidates.length,
+      processed: bankProcessed.length
+    });
+  }
+
+  /** 0.7.48–0.7.49: очистка сохранённых уведомлений; журнал сбрасывается только при успехе нативного метода. */
   function clearBankNotes() {
     if (!ANDROID_BRIDGE) return;
     const c = bankNotesCounts();
-    const pending = bankCandidates.length;
-    let msg = 'Очистить сохранённые уведомления банка? В памяти службы: ' + c.saved;
-    if (pending > 0) msg += ', из них необработанных: ' + pending + ' (они тоже будут убраны)';
-    msg += '. Тексты уведомлений будут удалены с устройства.';
-    if (!window.confirm(msg)) return;
-    if (window.FinTechAndroid && typeof window.FinTechAndroid.clearBankNotifications === 'function') {
-      try { window.FinTechAndroid.clearBankNotifications(); } catch (e) { /* не критично */ }
+    if (!bankClearState(c).able) {
+      toast('Очистка недоступна: обновите приложение FinTech', 'error');
+      return;
+    }
+    if (!window.confirm(M.bankClearConfirmText(c.saved, bankCandidates.length))) return;
+    let ok = false;
+    try { ok = window.FinTechAndroid.clearBankNotifications() !== false; } catch (e) { ok = false; }
+    if (!ok) {
+      toast('Не удалось очистить сохранённые уведомления', 'error');
+      return;
     }
     bankCandidates = [];
     bankProcessed = [];
@@ -2864,17 +2877,9 @@
     const period = status.period;
     if (!period) { wrap.hidden = true; listBox.hidden = false; return; }
     const ms = monthStartValue();
-    const byDate = Object.create(null);
-    const noDay = [];
-    status.items.forEach(function (p) {
-      const ds = p.day ? M.planDateInMonth(status.key, p.day, ms) : '';
-      if (ds && ds >= period.start && ds <= period.end) {
-        if (!byDate[ds]) byDate[ds] = [];
-        byDate[ds].push(p);
-      } else {
-        noDay.push(p);
-      }
-    });
+    const layout = M.planCalendarLayout(period, status.items, ms);
+    const days = layout.days;
+    const noDay = layout.noDay;
     const head = $('planCalHead');
     clear(head);
     ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].forEach(function (w) {
@@ -2884,41 +2889,28 @@
     });
     const grid = $('planCalGrid');
     clear(grid);
-    const days = [];
-    for (let i = 0; i < period.days; i++) {
-      const ds = M.addDaysStr(period.start, i);
-      const dt = M.parseDateStr(ds);
-      days.push({ ds: ds, n: dt ? dt.getDate() : 0, wd: dt ? (dt.getDay() + 6) % 7 : 0 });
-    }
     const today = M.todayStr();
-    let sel = planCalSelected;
-    if (sel && !(sel >= period.start && sel <= period.end)) sel = '';
-    if (!sel) {
-      if (today >= period.start && today <= period.end) sel = today;
-      else sel = days.length ? days[0].ds : '';
-    }
+    const sel = M.planCalendarSelected(layout, today, planCalSelected);
     planCalSelected = sel;
-    if (days.length && days[0].wd > 0) {
-      for (let b = 0; b < days[0].wd; b++) {
-        const blank = document.createElement('span');
-        blank.className = 'plan-cal-cell is-blank';
-        grid.appendChild(blank);
-      }
+    for (let b = 0; b < layout.blanks; b++) {
+      const blank = document.createElement('span');
+      blank.className = 'plan-cal-cell is-blank';
+      grid.appendChild(blank);
     }
     days.forEach(function (d) {
       const cell = document.createElement('button');
       cell.type = 'button';
       cell.className = 'plan-cal-cell';
-      if (d.wd >= 5) cell.classList.add('is-weekend');
-      if (d.ds === today) cell.classList.add('is-today');
-      if (d.ds === sel) cell.classList.add('is-selected');
-      cell.dataset.date = d.ds;
-      cell.setAttribute('aria-label', d.n + ' число' + (byDate[d.ds] ? ', планов: ' + byDate[d.ds].length : ', планов нет'));
+      if (d.weekday >= 5) cell.classList.add('is-weekend');
+      if (d.date === today) cell.classList.add('is-today');
+      if (d.date === sel) cell.classList.add('is-selected');
+      cell.dataset.date = d.date;
+      cell.setAttribute('aria-label', d.dayNum + ' число' + (d.items.length ? ', планов: ' + d.items.length : ', планов нет'));
       const num = document.createElement('span');
       num.className = 'plan-cal-num';
-      num.textContent = String(d.n);
+      num.textContent = String(d.dayNum);
       cell.appendChild(num);
-      const items = byDate[d.ds] || [];
+      const items = d.items;
       if (items.length) {
         const dots = document.createElement('span');
         dots.className = 'plan-cal-dots';
@@ -2954,7 +2946,8 @@
       title.className = 'plan-cal-day-title';
       title.textContent = (sel === today ? 'Сегодня, ' : '') + selDt.getDate() + ' ' + M.MONTHS_GEN[selDt.getMonth()];
       dayEl.appendChild(title);
-      const items = byDate[sel] || [];
+      const selDay = days.find(function (d) { return d.date === sel; });
+      const items = selDay ? selDay.items : [];
       if (!items.length) {
         const none = document.createElement('div');
         none.className = 'plan-cal-day-empty';
@@ -6983,14 +6976,7 @@
   let dataGroupState = null;
 
   function loadDataGroupState() {
-    const saved = safeGetJson(DATA_GROUPS_KEY, null);
-    const out = Object.assign({}, DATA_GROUPS_DEFAULT);
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-      Object.keys(DATA_GROUPS_DEFAULT).forEach(function (k) {
-        if (typeof saved[k] === 'boolean') out[k] = saved[k];
-      });
-    }
-    dataGroupState = out;
+    dataGroupState = M.normalizeDataGroups(safeGetJson(DATA_GROUPS_KEY, null), DATA_GROUPS_DEFAULT);
   }
 
   function saveDataGroupState() {
@@ -7009,10 +6995,10 @@
       if (head) head.setAttribute('aria-expanded', open ? 'true' : 'false');
       const body = group.querySelector('.data-group-body');
       if (body) body.hidden = !open;
-      let any = false;
+      const flags = [];
       const btns = group.querySelectorAll('.data-btn');
-      for (let j = 0; j < btns.length; j++) { if (!btns[j].hidden) any = true; }
-      group.hidden = !any;
+      for (let j = 0; j < btns.length; j++) flags.push(btns[j].hidden);
+      group.hidden = !M.dataGroupHasVisible(flags);
     }
     const importMeta = document.querySelector('#dataDialog [data-group-meta="import"]');
     if (importMeta) importMeta.textContent = (ANDROID_BRIDGE && bankCandidates.length > 0) ? 'новых: ' + bankCandidates.length : '';
