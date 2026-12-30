@@ -830,4 +830,4 @@
 сохранением авторства.
 
 - Идея, требования и проверка — **pigibabay-tech**.
-- Код, тексты и тесты — AI-агент (OpenCode), модель **DeepSeek V4.1 Flash**.
+- Код, тексты и тесты — AI-агент (OpenCode), модели **DeepSeek V4.1 Flash, Muse Ember 1.1 Free**.
