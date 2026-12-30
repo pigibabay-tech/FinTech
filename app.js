@@ -2754,6 +2754,16 @@
       amt.textContent = (p.type === 'income' ? '+' : '−') + fmt(p.amount);
       const actions = document.createElement('span');
       actions.className = 'budget-actions';
+      // 0.7.30: создать операцию по плану (тип, сумма, категория, счёт).
+      const post = document.createElement('button');
+      post.type = 'button';
+      post.className = 'icon-btn ghost budget-act';
+      post.dataset.action = 'post';
+      post.dataset.id = p.id;
+      post.title = 'Создать операцию по плану';
+      post.setAttribute('aria-label', 'Создать операцию по плану ' + p.category);
+      post.appendChild(iconEl('plus'));
+      actions.appendChild(post);
       const edit = document.createElement('button');
       edit.type = 'button';
       edit.className = 'icon-btn ghost budget-act';
@@ -2855,6 +2865,23 @@
     showPlanError('');
     renderPlanForm();
     openDialog($('planDialog'), $('planAmountInput'));
+  }
+
+  /** 0.7.30: открыть новую операцию с данными пункта плана. */
+  function openPlanPostDialog(id) {
+    const pl = findPlan(id);
+    if (!pl) return;
+    openAddDialog(pl.type);
+    const cats = M.listCategories(state.data, pl.type);
+    if (cats.some(function (c) { return c.key === pl.category; })) {
+      state.formCategory = pl.category;
+      state.formSubcategory = '';
+    }
+    if (pl.accountId && activeAccounts().some(function (a) { return a.id === pl.accountId; })) {
+      state.formAccount = pl.accountId;
+    }
+    $('amountInput').value = formatAmountForInput(pl.amount);
+    renderForm();
   }
 
   function savePlan(e) {
@@ -7564,6 +7591,7 @@
       const btn = e.target.closest('button[data-action]');
       if (!btn || !btn.dataset.id) return;
       if (btn.dataset.action === 'edit') openPlanDialog(btn.dataset.id);
+      else if (btn.dataset.action === 'post') openPlanPostDialog(btn.dataset.id);
       else if (btn.dataset.action === 'delete') deletePlanById(btn.dataset.id);
     });
     $('planForm').addEventListener('submit', savePlan);
