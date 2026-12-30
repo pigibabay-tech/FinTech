@@ -2938,11 +2938,16 @@
       if (acc && rub(acc.currency)) { state.formAccount = pl.accountId; accSet = true; }
     }
     // Сумма — остаток плана по факту (если план уже выполнен — полная сумма).
-    // 0.7.38: якорь — внутри периода пункта (с учётом начала месяца: день = начало периода).
+    // 0.7.38–0.7.39: якорь — внутри периода пункта (с учётом начала месяца: день =
+    // начало периода); ежемесячный пункт считается по просматриваемому периоду.
     const today = M.todayStr();
     const ms = monthStartValue();
     const curKey = (M.planStatus(state.data, { mode: 'month', anchor: today }) || {}).key || today.slice(0, 7);
-    const anchor = pl.monthly ? today : (M.planDateInMonth(pl.month, ms, ms) || today);
+    const viewKey = (M.planStatus(state.data, state.view) || {}).key || curKey;
+    const todayDay = Number(today.slice(8, 10)) || 1;
+    const anchor = pl.monthly
+      ? ((viewKey === curKey) ? today : (M.planDateInMonth(viewKey, ms, ms) || today))
+      : (M.planDateInMonth(pl.month, ms, ms) || today);
     let amount = pl.amount;
     try {
       const st = M.planStatus(state.data, { mode: 'month', anchor: anchor });
@@ -2956,15 +2961,16 @@
     if (!pl.accountId || accSet || accountCurrencyById(state.formAccount) === M.BASE_CURRENCY) {
       $('amountInput').value = formatAmountForInput(amount);
     }
-    // Дата: 0.7.36–0.7.38 — день плана (если задан) в нужном периоде с учётом
-    // начала месяца; иначе сегодня / день внутри периода пункта конкретного месяца.
+    // Дата: 0.7.36–0.7.39 — день плана (если задан) в нужном периоде с учётом
+    // начала месяца; иначе сегодня / день внутри периода (своего или просматриваемого).
     let date = today;
     if (pl.day) {
-      const key = pl.monthly ? curKey : pl.month;
+      const key = pl.monthly ? viewKey : pl.month;
       date = M.planDateInMonth(key, pl.day, ms) || today;
     } else if (!pl.monthly && pl.month && pl.month !== curKey) {
-      const todayDay = Number(today.slice(8, 10)) || 1;
       date = M.planDateInMonth(pl.month, todayDay, ms) || today;
+    } else if (pl.monthly && viewKey !== curKey) {
+      date = M.planDateInMonth(viewKey, todayDay, ms) || today;
     }
     $('dateInput').value = date;
     renderForm();
@@ -3010,14 +3016,12 @@
     toast(wasEdit ? 'План сохранён' : 'План добавлен');
   }
 
-  /** 0.7.36: ручная отметка «выполнено» у пункта плана (не создаёт операций). */
+  /** 0.7.36–0.7.39: ручная отметка «выполнено» у пункта плана (не создаёт операций). */
   function togglePlanDone(id) {
-    const pl = findPlan(id);
-    if (!pl) return;
-    // 0.7.38: отметка действует на текущий период (doneKey), у ежемесячного пункта
-    // в следующем месяце он снова активен.
-    const periodKey = M.planStatus(state.data, { mode: 'month', anchor: M.todayStr() }).key;
-    const res = M.editPlan(state.data, id, { done: !pl.done, doneKey: pl.done ? '' : periodKey }, { now: Date.now() });
+    // 0.7.39: переключаем по эффективному состоянию в просматриваемом периоде
+    // (state.view), а не по сырому done: иначе в другом месяце кнопка работала
+    // наоборот и меняла отметку чужого периода.
+    const res = M.togglePlanDone(state.data, id, state.view, { now: Date.now() });
     if (!res.ok) { toast('Не удалось изменить план', 'error'); return; }
     state.data = res.data;
     persist();

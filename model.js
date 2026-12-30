@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.38'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.39'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2836,9 +2836,16 @@
     if (Number.isInteger(raw.day)) dayNum = raw.day;
     else if (typeof raw.day === 'string' && /^\d{1,2}$/.test(raw.day)) dayNum = Number(raw.day);
     if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 31) out.day = dayNum;
+    // 0.7.39: если doneKey указан, но невалиден — пара done+doneKey отбрасывается
+    // (а не превращается молча в бессрочную отметку); без doneKey — старая отметка.
     if (raw.done === true) {
-      out.done = true;
-      if (typeof raw.doneKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(raw.doneKey)) out.doneKey = raw.doneKey;
+      const hasKey = raw.doneKey !== undefined && raw.doneKey !== null && raw.doneKey !== '';
+      if (!hasKey) {
+        out.done = true;
+      } else if (typeof raw.doneKey === 'string' && validPlanMonth(raw.doneKey)) {
+        out.done = true;
+        out.doneKey = raw.doneKey;
+      }
     }
     return out;
   }
@@ -2901,7 +2908,14 @@
       day = d;
     }
     const done = input.done === true || input.done === 'true';
-    const doneKey = (done && typeof input.doneKey === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(input.doneKey)) ? input.doneKey : '';
+    // 0.7.39: непустой doneKey должен быть валидным 'YYYY-MM'; без doneKey —
+    // старая (бессрочная) отметка, как у данных до 0.7.38.
+    let doneKey = '';
+    if (done && input.doneKey !== undefined && input.doneKey !== null && input.doneKey !== '') {
+      const k = typeof input.doneKey === 'string' ? input.doneKey.trim() : '';
+      if (!validPlanMonth(k)) return { ok: false, error: 'doneKey' };
+      doneKey = k;
+    }
     const now = opts.now !== undefined ? opts.now : Date.now();
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
@@ -2985,6 +2999,23 @@
       data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, plans, base.settings, extrasOf(base)),
       plan: built.plan
     };
+  }
+
+  /**
+   * 0.7.39: переключить ручную отметку «выполнено» у пункта плана для
+   * просматриваемого периода view (по эффективному состоянию в этом периоде):
+   * если пункт выполнен в этом периоде — снимает отметку, иначе ставит её
+   * с doneKey = ключ периода. Возвращает { ok, data, plan } или { ok:false, error }.
+   */
+  function togglePlanDone(data, id, view, opts) {
+    const base = normalizeData(data);
+    const list = base.plans || [];
+    if (!list.some(function (p) { return p.id === id; })) return { ok: false, error: 'not_found' };
+    const st = planStatus(base, (view && typeof view === 'object') ? view : { mode: 'month', anchor: todayStr() });
+    const key = st.key || '';
+    const it = st.items.find(function (x) { return x.id === id; });
+    const isDone = it ? !!it.done : planDoneInPeriod(list.find(function (p) { return p.id === id; }), key);
+    return editPlan(base, id, isDone ? { done: false, doneKey: '' } : { done: true, doneKey: key }, opts || {});
   }
 
   function removePlan(data, id) {
@@ -4514,7 +4545,7 @@
         for (let j = 0; j < keys.length; j++) {
           const key = keys[j];
           if (!pl.monthly && pl.month !== key) continue;
-          if (pl.done && (!pl.doneKey || pl.doneKey === key)) continue;
+          if (planDoneInPeriod(pl, key)) continue;
           const date = planDateInMonth(key, pl.day, pms);
           if (!date || date < t || date > to) continue;
           events.push({
@@ -4959,6 +4990,15 @@
   // ============================ Планирование и отчёты (0.6.0) ============================
 
   /**
+   * 0.7.38–0.7.39: действует ли ручная отметка «выполнено» в периоде с ключом
+   * key: да, если done и (doneKey совпадает с key или doneKey не задан —
+   * старая отметка до 0.7.38 действует всегда).
+   */
+  function planDoneInPeriod(pl, key) {
+    return !!pl && !!pl.done && (!pl.doneKey || pl.doneKey === key);
+  }
+
+  /**
    * 0.7.38: дата «день day периода с ключом monthKey» с учётом начала месяца
    * (monthStart 1–28): при monthStart > day день относится к следующему
    * календарному месяцу периода; день обрезается по числу дней месяца.
@@ -4967,8 +5007,9 @@
   function planDateInMonth(monthKey, day, monthStart) {
     if (typeof monthKey !== 'string' || !validPlanMonth(monthKey)) return '';
     const ms = (Number.isInteger(monthStart) && monthStart >= 1 && monthStart <= 28) ? monthStart : 1;
-    let d = Number(day);
-    if (!Number.isInteger(d) || d < 1 || d > 31) d = 1;
+    // 0.7.39: день — только целое 1..31 (иначе ''); начало месяца — 1..28, иначе 1.
+    if (!Number.isInteger(day) || day < 1 || day > 31) return '';
+    const d = day;
     let y = Number(monthKey.slice(0, 4));
     let m = Number(monthKey.slice(5, 7));
     if (ms > 1 && d < ms) {
@@ -5013,9 +5054,6 @@
       }
       return sum;
     };
-    // 0.7.38: отметка «выполнено» действует на период doneKey (ежемесячный пункт
-    // снова активен в следующем месяце); без doneKey — действует всегда.
-    const activeDoneOf = function (pl, k) { return !!pl.done && (!pl.doneKey || pl.doneKey === k); };
     let plannedIncome = 0;
     let plannedExpense = 0;
     const items = activeItems.map(function (pl) {
@@ -5024,20 +5062,22 @@
       const actual = actualForPlan(pl, monthTxs);
       const out = Object.assign({}, pl, {
         actual: actual, share: pl.amount > 0 ? actual / pl.amount : 0,
-        day: pl.day || 0, done: activeDoneOf(pl, key), doneKey: pl.doneKey || ''
+        day: pl.day || 0, done: planDoneInPeriod(pl, key), doneKey: pl.doneKey || ''
       });
       return out;
     });
-    // 0.7.36: порядок — по дню месяца (без дня — в конце), выполненные — внизу;
-    // внутри группы сохраняется порядок добавления.
+    // 0.7.36–0.7.39: порядок — по дате дня в этом периоде (с учётом начала месяца;
+    // без дня — в конце), выполненные — внизу; внутри группы — порядок добавления.
     const orderIndex = Object.create(null);
     activeItems.forEach(function (pl, i) { orderIndex[pl.id] = i; });
+    const posOf = function (pl) { return pl.day ? planDateInMonth(key, pl.day, ms) : ''; };
     items.sort(function (a, b) {
       if (a.done !== b.done) return a.done ? 1 : -1;
-      if (a.day !== b.day) {
-        if (!a.day) return 1;
-        if (!b.day) return -1;
-        return a.day - b.day;
+      const pa = posOf(a), pb = posOf(b);
+      if (pa !== pb) {
+        if (!pa) return 1;
+        if (!pb) return -1;
+        return pa < pb ? -1 : 1;
       }
       return orderIndex[a.id] - orderIndex[b.id];
     });
@@ -5131,8 +5171,8 @@
         const pl = plans[i];
         if (!pl.monthly && pl.month !== key) continue;
         if (pl.accountId && !countableOf(pl.accountId)) continue;
-        // 0.7.36–0.7.38: пункт, отмеченный выполненным вручную в этом периоде, деньги не резервирует.
-        if (pl.done && (!pl.doneKey || pl.doneKey === key)) continue;
+        // 0.7.36–0.7.39: пункт, отмеченный выполненным вручную в этом периоде, деньги не резервирует.
+        if (planDoneInPeriod(pl, key)) continue;
         const cat = String(pl.category || '').toLowerCase();
         const gk = pl.type + '|' + (pl.accountId || '') + '|' + cat;
         if (!groups[gk]) groups[gk] = { type: pl.type, accountId: pl.accountId || '', cat: cat, amount: 0 };
@@ -6855,7 +6895,7 @@
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
     validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
     parseSignedAmountToKopecks, reconcileAccount,
-    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, planStatus, planDateInMonth, freeMoney, periodReport,
+    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, togglePlanDone, planStatus, planDateInMonth, planDoneInPeriod, freeMoney, periodReport,
     setMonthStart, monthStartOf,
     CATEGORY_SETS, MONTHS_NOM, MONTHS_GEN, MONTHS_SHORT, WEEKDAY_SHORT, PERIOD_MODES,
     listCategories, addCategory, removeCategory, resetCategories,
