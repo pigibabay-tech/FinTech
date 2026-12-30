@@ -2300,7 +2300,7 @@
   }
 
   function buildReminderPayload() {
-    return M.reminderEvents(state.data, M.todayStr(), { days: 60, limit: 24 }).map(function (ev) {
+    return M.reminderEvents(state.data, M.todayStr(), { days: 60, limit: 60 }).map(function (ev) {
       const tx = reminderText(ev);
       return { key: ev.key, date: ev.date, title: tx.title, text: tx.text };
     });
@@ -2321,7 +2321,9 @@
 
   function toggleDebtReminders() {
     if (!REMINDERS_SUPPORTED) return;
-    if (debtRemindersEnabled()) {
+    // 0.7.26: выключаем, только если напоминания включены и разрешение есть;
+    // если разрешение отозвано — подпись обещает его запросить, так и делаем.
+    if (debtRemindersEnabled() && remindersPermitted()) {
       setDebtRemindersEnabled(false);
       syncRemindersNow();
       updateDataDialog();
@@ -5052,10 +5054,14 @@
     renderPlanSegs();
     showDebtPlanError('');
     $('debtPlanResult').hidden = true;
-    // Бюджет по умолчанию — сумма обязательных платежей по активным долгам «Я должен».
+    // Бюджет по умолчанию — сумма обязательных платежей по активным долгам «Я должен»
+    // (как в debtPayoffPlan 0.7.26: не больше остатка с процентами первого месяца).
     let min = 0;
     M.debtStatus(state.data, M.todayStr()).forEach(function (d) {
-      if (d.direction === 'owe' && !d.done && d.left > 0) min += d.monthlyPayment || 0;
+      if (d.direction === 'owe' && !d.done && d.left > 0) {
+        const intr = d.rateBp ? Math.round(d.left * d.rateBp / 120000) : 0;
+        min += Math.min(d.monthlyPayment || 0, d.left + intr);
+      }
     });
     $('debtPlanBudgetInput').value = min > 0 ? formatAmountForInput(min) : '';
     openDialog($('debtPlanDialog'), $('debtPlanBudgetInput'));
@@ -5063,20 +5069,27 @@
 
   function renderDebtPlanResult(res, alt) {
     $('planMonthsValue').textContent = res.months + ' мес.';
-    $('planPayoffValue').textContent = res.payoffDate ? formatRuDate(res.payoffDate) : '';
+    $('planPayoffValue').textContent = res.payoffDate ? '≈ ' + formatRuDate(res.payoffDate) : '';
     $('planTotalValue').textContent = calcRub(res.totalPaid);
     $('planInterestValue').textContent = calcRub(res.totalInterest);
     $('planExtraValue').textContent = res.extra > 0 ? calcRub(res.extra) : 'нет';
     const cmpEl = $('debtPlanCompare');
     const av = res.strategy === 'avalanche' ? res : alt;
     const sn = res.strategy === 'snowball' ? res : alt;
-    if (av && av.ok && sn && sn.ok) {
-      let cmp = 'Лавина: ' + av.months + ' мес., проценты ' + calcRub(av.totalInterest) +
-        ' · Снежный ком: ' + sn.months + ' мес., проценты ' + calcRub(sn.totalInterest);
-      const diff = sn.totalInterest - av.totalInterest;
-      if (diff > 0) cmp += ' — лавина выгоднее на ' + calcRub(diff) + '.';
-      else if (diff < 0) cmp += ' — снежный ком выгоднее на ' + calcRub(-diff) + '.';
-      else cmp += ' — по процентам одинаково.';
+    // 0.7.26: если альтернативная стратегия не укладывается в 50 лет — пишем это,
+    // а не прячем сравнение целиком.
+    const cmpPart = function (name, r) {
+      if (r && r.ok) return name + ': ' + r.months + ' мес., проценты ' + calcRub(r.totalInterest);
+      return name + ': при этом бюджете не закрывается за 50 лет';
+    };
+    if (av && sn) {
+      let cmp = cmpPart('Лавина', av) + ' · ' + cmpPart('Снежный ком', sn);
+      if (av.ok && sn.ok) {
+        const diff = sn.totalInterest - av.totalInterest;
+        if (diff > 0) cmp += ' — лавина выгоднее на ' + calcRub(diff) + '.';
+        else if (diff < 0) cmp += ' — снежный ком выгоднее на ' + calcRub(-diff) + '.';
+        else cmp += ' — по процентам одинаково.';
+      }
       cmpEl.textContent = cmp;
       cmpEl.hidden = false;
     } else {
@@ -5101,7 +5114,7 @@
         (o.monthlyPayment ? ' · платёж ' + calcRub(o.monthlyPayment) : ' · без платежа')));
       const end = document.createElement('span');
       end.className = 'plan-order-end';
-      end.textContent = 'мес. ' + o.payoffMonth + (o.payoffDate ? ' · ' + formatRuDate(o.payoffDate) : '');
+      end.textContent = 'мес. ' + o.payoffMonth + (o.payoffDate ? ' · ≈ ' + formatRuDate(o.payoffDate) : '');
       row.appendChild(n);
       row.appendChild(name);
       row.appendChild(end);
@@ -6468,7 +6481,7 @@
         else if (!remindersPermitted()) remSub.textContent = 'Нужно разрешение на уведомления — нажмите, чтобы выдать';
         else {
           let cnt = 0;
-          try { cnt = M.reminderEvents(state.data, M.todayStr(), { days: 60, limit: 24 }).length; } catch (e) { cnt = 0; }
+          try { cnt = M.reminderEvents(state.data, M.todayStr(), { days: 60, limit: 60 }).length; } catch (e) { cnt = 0; }
           remSub.textContent = cnt ? 'Включены · напоминаний на 60 дней: ' + cnt : 'Включены · ближайших напоминаний нет';
         }
       }
@@ -6778,6 +6791,8 @@
     hideStorageWarning();
     clearReceiptsForIds((state.data.transactions || []).map(function (t) { return t.id; }));
     state.data = M.emptyData();
+    // 0.7.26: данные удалены — снимаем и системные напоминания Android.
+    syncRemindersNow();
     closeDialog($('dataDialog'));
     renderAll();
     updateDataDialog();
@@ -6876,6 +6891,8 @@
     state.onStart = true;
     state.profile = null;
     state.data = M.emptyData();
+    // 0.7.26: активного профиля нет — напоминания прежнего профиля отменяем.
+    syncRemindersNow();
     renderAll();
     updateProfileUi();
   }
@@ -7737,7 +7754,7 @@
       setRatesAuto(!!e.target.checked);
       if (e.target.checked) {
         if (!nativeRatesKind()) {
-          toast('Автообновление работает в приложении для Windows и Android; в браузере — ручной курс');
+          toast('Автообновление работает в приложении для Windows и Android; в браузере — кнопка «Обновить из ЦБ РФ»');
         } else {
           maybeAutoUpdateRates();
         }

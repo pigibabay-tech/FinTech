@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.25'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.26'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -318,6 +318,15 @@
    * или { ok:false, error:'empty'|'format' }. Курс — за 1 единицу (Nominal
    * учитывается), RUB и битые записи пропускаются, дубль кода — первый.
    */
+  function cbrStrictNumber(v, allowFraction) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if ((allowFraction ? /^\d+(\.\d+)?$/ : /^\d+$/).test(s)) return Number(s);
+    }
+    return NaN;
+  }
+
   function parseCbrDailyJson(text) {
     if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty' };
     let obj;
@@ -340,9 +349,10 @@
       if (!item || typeof item !== 'object' || Array.isArray(item)) return;
       const code = (typeof item.CharCode === 'string' ? item.CharCode : k).trim().toUpperCase();
       if (!/^[A-Z]{3}$/.test(code) || code === BASE_CURRENCY) return;
-      const nominal = item.Nominal === undefined ? 1 : item.Nominal;
+      // 0.7.26: строгие типы — число или строка по формату; bool/массив/hex и т. п. отбрасываются.
+      const nominal = item.Nominal === undefined ? 1 : cbrStrictNumber(item.Nominal, false);
       if (!Number.isSafeInteger(nominal) || nominal <= 0) return;
-      const value = typeof item.Value === 'number' ? item.Value : Number(item.Value);
+      const value = cbrStrictNumber(item.Value, true);
       if (!Number.isFinite(value) || value <= 0) return;
       const perUnit = value / nominal;
       if (!Number.isFinite(perUnit) || perUnit <= 0) return;
@@ -4016,9 +4026,11 @@
    * округлением до копейки. Возвращает { ok:true, strategy, budget, minimum,
    * extra, months, payoffDate, totalLeft, totalPaid, totalInterest,
    * order: [{ id, title, left, rateBp, monthlyPayment, payoffMonth, payoffDate,
-   * interest, paid }] (в порядке погашения), schedule: [{ month, date,
-   * payment, interest, left }] } или { ok:false, error: 'type' | 'budget' |
-   * 'minimum' | 'strategy' | 'no_debts' | 'too_long', minimum? }.
+   * interest, paid, priority }] (по месяцу закрытия; priority 1..n — куда идут
+   * свободные деньги), schedule: [{ month, date, payment, interest, left }] }
+   * или { ok:false, error: 'type' | 'budget' | 'minimum' | 'strategy' |
+   * 'no_debts' | 'too_long', minimum? }. minimum — с учётом остатка и
+   * процентов первого месяца (0.7.26).
    */
   function debtPayoffPlan(data, input, opts) {
     opts = opts || {};
@@ -4041,7 +4053,9 @@
     if (!items.length) return { ok: false, error: 'no_debts' };
     let minimum = 0;
     const debts = items.map(function (x) {
-      minimum += x.monthlyPayment || 0;
+      // 0.7.26: минимум с учётом остатка (почти закрытый долг не завышает бюджет).
+      const firstInterest = x.rateBp ? Math.round(x.left * x.rateBp / 120000) : 0;
+      minimum += Math.min(x.monthlyPayment || 0, x.left + firstInterest);
       return {
         id: x.id, title: x.title, left: x.left, rateBp: x.rateBp || 0,
         monthlyPayment: x.monthlyPayment || 0, balance: x.left, interest: 0, paid: 0,
@@ -4104,12 +4118,17 @@
       schedule.push({ month: month, date: dstr, payment: budget - funds, interest: monthInterest, left: left });
     }
     if (anyOpen()) return { ok: false, error: 'too_long' };
-    const order = debts.map(function (it) {
+    // 0.7.26: порядок в отчёте — по месяцу закрытия; priority — куда идут свободные деньги.
+    const order = debts.map(function (it, idx) {
       return {
         id: it.id, title: it.title, left: it.left, rateBp: it.rateBp,
         monthlyPayment: it.monthlyPayment, payoffMonth: it.payoffMonth,
-        payoffDate: it.payoffDate, interest: it.interest, paid: it.paid
+        payoffDate: it.payoffDate, interest: it.interest, paid: it.paid,
+        priority: idx + 1
       };
+    }).sort(function (a, b) {
+      if (a.payoffMonth !== b.payoffMonth) return a.payoffMonth - b.payoffMonth;
+      return a.priority - b.priority;
     });
     return {
       ok: true, strategy: strategy, budget: budget, minimum: minimum, extra: budget - minimum,
@@ -4123,10 +4142,10 @@
 
   /**
    * События для системных напоминаний Android (0.7.24) на горизонт [today;
-   * today + days] (days 1..365, по умолчанию 60; limit 1..100, по умолчанию 24):
-   * платежи и сроки активных долгов (у одного долга — до 2 ближайших платежей
-   * из графика и срок dueDate) и первый ближайший платёж каждого активного
-   * регулярного шаблона. Возвращает отсортированный массив:
+   * today + days] (days 1..365, по умолчанию 60; limit 1..100, по умолчанию 60):
+   * все платежи из графика и срок dueDate активных долгов и все платежи
+   * активных регулярных шаблонов в пределах горизонта (0.7.26). Возвращает
+   * отсортированный массив:
    * [{ key, kind: 'payment'|'due'|'recurring', date, amount, debtId? | templateId?,
    * title? | direction?, rtype?, category?, comment? }].
    */
@@ -4138,7 +4157,7 @@
     if (!Number.isFinite(days) || days < 1) days = 60;
     days = Math.min(365, Math.floor(days));
     let limit = Number(opts.limit);
-    if (!Number.isFinite(limit) || limit < 1) limit = 24;
+    if (!Number.isFinite(limit) || limit < 1) limit = 60;
     limit = Math.min(100, Math.floor(limit));
     const to = addDaysStr(t, days);
     const events = [];
@@ -4147,19 +4166,14 @@
       if (d.dueDate && d.dueDate >= t && d.dueDate <= to) {
         events.push({ key: 'due-' + d.id + '-' + d.dueDate, kind: 'due', date: d.dueDate, amount: d.left, debtId: d.id, title: d.title, direction: d.direction });
       }
-      let pays = 0;
+      // 0.7.26: все платежи и регулярные платежи в пределах горизонта (а не 2/первый).
       (d.schedule || []).forEach(function (p) {
-        if (pays >= 2) return;
         if (p.date < t || p.date > to) return;
-        pays++;
         events.push({ key: 'pay-' + d.id + '-' + p.date, kind: 'payment', date: p.date, amount: p.amount, debtId: d.id, title: d.title, direction: d.direction });
       });
     });
     const rec = recurringForecast(base, t, { days: days });
-    const seenTpl = Object.create(null);
     rec.items.forEach(function (it) {
-      if (seenTpl[it.templateId]) return;
-      seenTpl[it.templateId] = true;
       events.push({ key: 'rec-' + it.templateId + '-' + it.date, kind: 'recurring', date: it.date, amount: it.amount, templateId: it.templateId, rtype: it.type, category: it.category || '', comment: it.comment || '' });
     });
     events.sort(function (a, b) {

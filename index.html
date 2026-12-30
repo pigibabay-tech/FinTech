@@ -317,7 +317,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.25 · работает офлайн</div>
+      <div>FinTech 0.7.26 · работает офлайн</div>
     </footer>
   </div>
 
@@ -759,7 +759,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note note-sm">Учитываются ваши долги «Я должен» с остатком. Бюджет — сколько всего в месяц вы готовы на них направлять; он не может быть меньше суммы ежемесячных платежей, указанных в долгах. Проценты считаются по ставке из долга, если она указана. Ничего не сохраняется.</p>
+      <p class="note note-sm">Учитываются ваши долги «Я должен» с остатком. Бюджет — сколько всего в месяц вы готовы на них направлять; он не может быть меньше суммы ежемесячных платежей, указанных в долгах (если платёж больше остатка, нужен только остаток). Проценты считаются по ставке из долга, если она указана. Даты — ориентировочные (от сегодняшнего дня). Ничего не сохраняется.</p>
       <div class="row-2">
         <div>
           <label class="field-label" for="debtPlanBudgetInput">Бюджет на месяц, ₽</label>
@@ -790,7 +790,7 @@
         </div>
         <div class="plan-compare" id="debtPlanCompare" hidden></div>
         <div class="calc-schedule-wrap">
-          <span class="field-label">Порядок погашения</span>
+          <span class="field-label">Порядок погашения (по месяцу закрытия)</span>
           <div class="plan-order" id="debtPlanOrder"></div>
         </div>
       </div>
@@ -1378,7 +1378,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.25.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.26.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1462,7 +1462,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
           <span class="data-item-main">
             <span class="data-item-title">Обновление приложения</span>
-            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.25 · проверить обновления</span>
+            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.26 · проверить обновления</span>
           </span>
         </button>
         <button type="button" class="data-btn" id="dataProfilesBtn">
@@ -1553,7 +1553,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.25.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.26.</p>
     </div>
   </dialog>
 

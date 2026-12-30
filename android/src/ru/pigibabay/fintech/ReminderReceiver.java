@@ -17,6 +17,7 @@ public class ReminderReceiver extends BroadcastReceiver {
     public static final String CHANNEL_ID = "fintech_reminders";
     public static final String ACTION_REMINDER = "ru.pigibabay.fintech.action.REMINDER";
     public static final String EXTRA_ID = "id";
+    public static final String EXTRA_DATE = "date";
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_TEXT = "text";
 
@@ -51,6 +52,8 @@ public class ReminderReceiver extends BroadcastReceiver {
                     .setContentIntent(pi);
             int notifId = id == null ? 0 : id.hashCode();
             nm.notify(notifId, b.build());
+            // 0.7.26: помним, что уведомление показано, — чтобы не дублировать сегодняшнее.
+            if (id != null) ReminderScheduler.markShown(context, id, intent.getStringExtra(EXTRA_DATE));
         } catch (Exception ignored) { }
     }
 }

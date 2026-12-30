@@ -15,6 +15,7 @@ import org.json.JSONObject;
 
 import java.util.Calendar;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -23,12 +24,16 @@ import java.util.Set;
  * каждое событие ставится на 10:00 местного времени указанной даты
  * (setAndAllowWhileIdle — без разрешения на точные будильники; после
  * перезагрузки телефона расписание восстанавливается при открытии приложения).
+ * 0.7.26: если сегодняшнее время 10:00 уже прошло, а уведомление за сегодня
+ * ещё не показывалось — оно ставится через несколько секунд.
  */
 public final class ReminderScheduler {
     private static final String PREFS = "fintech_reminders";
     private static final String KEY_KEYS = "keys";
+    private static final String PREFS_SHOWN = "fintech_reminders_shown";
     private static final int HOUR = 10;
     private static final int MAX_EVENTS = 60;
+    private static final long SOON_DELAY_MS = 3000L;
 
     private ReminderScheduler() { }
 
@@ -58,6 +63,7 @@ public final class ReminderScheduler {
         try { arr = new JSONArray(json); } catch (Exception e) { return; }
         Set<String> keys = new HashSet<String>();
         long now = System.currentTimeMillis();
+        pruneShown(ctx);
         int count = 0;
         for (int i = 0; i < arr.length() && count < MAX_EVENTS; i++) {
             JSONObject o = arr.optJSONObject(i);
@@ -68,11 +74,16 @@ public final class ReminderScheduler {
             String text = o.optString("text", "");
             if (key.length() == 0 || date.length() == 0 || title.length() == 0) continue;
             long at = triggerAt(date);
-            if (at <= now) continue; // время уже прошло — не планируем
+            if (at <= now) {
+                // 0.7.26: сегодняшнее событие после 10:00 — один раз, если ещё не показано.
+                if (!isToday(date) || wasShown(ctx, key)) continue;
+                at = now + SOON_DELAY_MS;
+            }
             Intent intent = new Intent(ctx, ReminderReceiver.class);
             intent.setAction(ReminderReceiver.ACTION_REMINDER);
             intent.setData(Uri.parse("fintech://reminder/" + Uri.encode(key)));
             intent.putExtra(ReminderReceiver.EXTRA_ID, key);
+            intent.putExtra(ReminderReceiver.EXTRA_DATE, date);
             intent.putExtra(ReminderReceiver.EXTRA_TITLE, title);
             intent.putExtra(ReminderReceiver.EXTRA_TEXT, text);
             PendingIntent pi = PendingIntent.getBroadcast(ctx, key.hashCode(), intent,
@@ -137,6 +148,53 @@ public final class ReminderScheduler {
             JSONArray arr = new JSONArray();
             for (String k : keys) arr.put(k);
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_KEYS, arr.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private static String todayStr() {
+        Calendar c = Calendar.getInstance();
+        int m = c.get(Calendar.MONTH) + 1;
+        int d = c.get(Calendar.DAY_OF_MONTH);
+        return c.get(Calendar.YEAR) + "-" + (m < 10 ? "0" + m : String.valueOf(m)) + "-" + (d < 10 ? "0" + d : String.valueOf(d));
+    }
+
+    private static boolean isToday(String date) {
+        return date != null && date.equals(todayStr());
+    }
+
+    /** Показывалось ли уже уведомление с этим ключом (дата — в значении). */
+    static boolean wasShown(Context ctx, String key) {
+        try {
+            return ctx.getSharedPreferences(PREFS_SHOWN, Context.MODE_PRIVATE).contains(key);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Запомнить, что уведомление с этим ключом показано (дата — для чистки старых записей). */
+    static void markShown(Context ctx, String key, String date) {
+        if (ctx == null || key == null || key.length() == 0) return;
+        try {
+            ctx.getSharedPreferences(PREFS_SHOWN, Context.MODE_PRIVATE).edit()
+                    .putString(key, date == null ? "" : date).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private static void pruneShown(Context ctx) {
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences(PREFS_SHOWN, Context.MODE_PRIVATE);
+            Map<String, ?> all = sp.getAll();
+            String today = todayStr();
+            android.content.SharedPreferences.Editor ed = sp.edit();
+            boolean any = false;
+            for (Map.Entry<String, ?> e : all.entrySet()) {
+                Object v = e.getValue();
+                if (v instanceof String && ((String) v).compareTo(today) < 0) {
+                    ed.remove(e.getKey());
+                    any = true;
+                }
+            }
+            if (any) ed.apply();
         } catch (Exception ignored) { }
     }
 }
