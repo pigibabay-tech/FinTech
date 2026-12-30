@@ -2691,6 +2691,8 @@
         ? ' (без курса: ' + f.missingRates.join(', ') + ')'
         : '') +
       ' · регулярные до конца периода: ' + signed(f.upcomingNet) +
+      // 0.7.29: оставшаяся часть плана на месяц.
+      (f.plannedNet ? ' · план: ' + signed(f.plannedNet) : '') +
       ' · свободно до конца периода: ' + fmt(f.free);
     if (f.over) text += ' (не хватает)';
     else text += ' · можно тратить в день: ' + fmt(f.perDay) +

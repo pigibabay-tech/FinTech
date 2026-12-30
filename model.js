@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.28'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.29'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -4691,8 +4691,12 @@
   /**
    * «Свободные деньги» на текущий период: остаток на учитываемых счетах
    * («Всего на счетах») + ожидаемые регулярные платежи/доходы с завтра до
-   * конца периода (сегодняшние уже в остатке). Возвращает объект с
-   * active/reason; для прошедшего/будущего периода и «Дня» active:false.
+   * конца периода (сегодняшние уже в остатке) − оставшаяся часть плана на
+   * текущий месяц (0.7.29: план − факт по каждому пункту, но не меньше 0;
+   * план на исключённом/архивном счёте не учитывается; поля plannedIncome,
+   * plannedExpense, plannedNet — сколько осталось по плану). Возвращает
+   * объект с active/reason; для прошедшего/будущего периода и «Дня»
+   * active:false.
    */
   function freeMoney(data, today, view, rates) {
     const base = normalizeData(data);
@@ -4734,13 +4738,33 @@
     }
     const daysLeft = Math.max(1, p.days - daysElapsed(view, t, ms) + 1);
     const upcomingNet = upcomingIncome - upcomingExpense;
-    const free = bal.total + upcomingNet;
+    // 0.7.29: оставшаяся часть плана на текущий месяц (план − факт, не меньше 0).
+    const ps = planStatus(base, { mode: 'month', anchor: t });
+    const accMap2 = Object.create(null);
+    listAccounts(base).forEach(function (a) { accMap2[a.id] = a; });
+    let plannedIncome = 0;
+    let plannedExpense = 0;
+    for (let i = 0; i < ps.items.length; i++) {
+      const pl = ps.items[i];
+      if (pl.accountId) {
+        const a = accMap2[pl.accountId];
+        if (!a || a.excluded || a.archived) continue;
+      }
+      const left = Math.max(0, pl.amount - (pl.actual || 0));
+      if (pl.type === 'income') plannedIncome += left;
+      else plannedExpense += left;
+    }
+    const plannedNet = plannedIncome - plannedExpense;
+    const free = bal.total + upcomingNet + plannedNet;
     return {
       active: true,
       balance: bal.total,
       upcomingIncome: upcomingIncome,
       upcomingExpense: upcomingExpense,
       upcomingNet: upcomingNet,
+      plannedIncome: plannedIncome,
+      plannedExpense: plannedExpense,
+      plannedNet: plannedNet,
       free: free,
       daysLeft: daysLeft,
       perDay: free > 0 ? Math.round(free / daysLeft) : 0,
