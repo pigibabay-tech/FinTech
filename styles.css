@@ -1986,6 +1986,9 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .bank-auto .check-row { margin: 0; }
 .bank-auto #bankAutoAccountWrap { display: flex; flex-direction: column; gap: 6px; }
 .bank-auto .note { margin: 0; }
+/* 0.7.48: очистка сохранённых уведомлений */
+.bank-notes-clear-row { display: flex; justify-content: flex-start; }
+.bank-notes-clear-row .link-btn { font-size: .78rem; }
 .csv-help-body { display: flex; flex-direction: column; gap: 8px; font-size: .88rem; line-height: 1.45; }
 .csv-help-body p { margin: 0; }
 @media (max-width: 640px) {

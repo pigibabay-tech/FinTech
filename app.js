@@ -879,6 +879,12 @@
         : 'Доступ к уведомлениям не включён. Нажмите «Открыть настройки доступа» и включите FinTech в списке. Если переключатель серый и не включается (Android 13 и новее): откройте «Настройки приложения» → ⋮ → «Разрешить ограниченные настройки» (на Xiaomi — «Разрешить запрещённые настройки»), затем вернитесь и включите доступ.';
     }
     renderBankAutoSettings();
+    // 0.7.48: кнопка очистки сохранённых уведомлений — когда есть что чистить
+    const clearBtn = $('bankNotesClearBtn');
+    if (clearBtn) {
+      const cc = ANDROID_BRIDGE ? bankNotesCounts() : { saved: 0 };
+      clearBtn.hidden = !ANDROID_BRIDGE || (cc.saved === 0 && bankCandidates.length === 0 && bankProcessed.length === 0);
+    }
     bankCandidates.forEach(function (c) {
       const row = document.createElement('label');
       row.className = 'bank-note-row';
@@ -1083,6 +1089,27 @@
     renderBankNotesBar();
     updateDataDialog();
     toast('Уведомления пропущены');
+  }
+
+  /** 0.7.48: очистка сохранённых уведомлений (память службы и журнал обработанных). */
+  function clearBankNotes() {
+    if (!ANDROID_BRIDGE) return;
+    const c = bankNotesCounts();
+    const pending = bankCandidates.length;
+    let msg = 'Очистить сохранённые уведомления банка? В памяти службы: ' + c.saved;
+    if (pending > 0) msg += ', из них необработанных: ' + pending + ' (они тоже будут убраны)';
+    msg += '. Тексты уведомлений будут удалены с устройства.';
+    if (!window.confirm(msg)) return;
+    if (window.FinTechAndroid && typeof window.FinTechAndroid.clearBankNotifications === 'function') {
+      try { window.FinTechAndroid.clearBankNotifications(); } catch (e) { /* не критично */ }
+    }
+    bankCandidates = [];
+    bankProcessed = [];
+    safeSetJson(M.BANK_PROCESSED_KEY, bankProcessed);
+    renderBankNotesBar();
+    updateDataDialog();
+    renderBankNotesDialog();
+    toast('Сохранённые уведомления очищены');
   }
 
   function processSharedPayload(p) {
@@ -8327,6 +8354,7 @@
     $('bankNotesCancelBtn').addEventListener('click', function () { closeDialog($('bankNotesDialog')); });
     $('bankNotesCloseBtn').addEventListener('click', function () { closeDialog($('bankNotesDialog')); });
     $('bankNotesSkipBtn').addEventListener('click', skipBankNotes);
+    $('bankNotesClearBtn').addEventListener('click', clearBankNotes);
     $('bankNotesSettingsBtn').addEventListener('click', function () {
       if (ANDROID_BRIDGE && window.FinTechAndroid && typeof window.FinTechAndroid.openNotificationSettings === 'function') {
         try { window.FinTechAndroid.openNotificationSettings(); } catch (e) { /* не критично */ }

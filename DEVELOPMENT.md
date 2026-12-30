@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 293 теста: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 294 теста: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2759,6 +2759,27 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.47: `CACHE_NAME = 'fintech-v0.7.47'`, `manifest.version = 0.7.47`,
   `APP_VERSION = '0.7.47'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 747`).
+
+## Версия 0.7.48 (patch; очистка сохранённых уведомлений банка)
+
+- **Постановка:** бэклог — «удаление записей уведомлений из SharedPreferences».
+- **Android (`BankNotificationService.java`, `MainActivity.java`):**
+  `BankNotificationService.clearNotes(Context)` под `synchronized
+  (BankNotificationService.class)` (как `handle`) пишет в `fintech_bank_notes`
+  пустой список `[]`; метод моста `clearBankNotifications()`.
+- **Интерфейс (`index.html`, `app.js`, `styles.css`):** в диалоге «Уведомления
+  банка» — ссылка-кнопка `#bankNotesClearBtn` «Очистить сохранённые
+  уведомления» (видна на Android, когда есть сохранённые уведомления, кандидаты
+  или журнал обработанных). `clearBankNotes()`: подтверждение
+  `window.confirm` (с числом в памяти и необработанных), вызов
+  `FinTechAndroid.clearBankNotifications()`, сброс `bankCandidates` и
+  `bankProcessed` (`fintech.banknotes.v1`), перерисовка диалога/плашки/«Данных»,
+  тост «Сохранённые уведомления очищены». Строка `.bank-notes-clear-row`.
+- **Тесты:** 294/294 (0.7.48: smoke — кнопка, `clearBankNotes` (confirm, сброс
+  кандидатов и журнала, перерисовка), видимость, Java-методы, CSS, README).
+- Версия 0.7.48: `CACHE_NAME = 'fintech-v0.7.48'`, `manifest.version = 0.7.48`,
+  `APP_VERSION = '0.7.48'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 748`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 

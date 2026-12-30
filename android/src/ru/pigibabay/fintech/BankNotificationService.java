@@ -54,6 +54,18 @@ public class BankNotificationService extends NotificationListenerService {
             "(сбербанк|сбер|тинькофф|т-банк|тбанк|альфа-банк|втб|газпромбанк|райффайзен|райфайзен|совкомбанк|хоум ?кредит|росбанк|открытие|почта ?банк|уралсиб|ак ?барс|мтс банк|псб|промсвязьбанк|озон банк|юникредит|ситибанк)"
     );
 
+    /** 0.7.48: очистить сохранённые уведомления (из диалога «Уведомления банка»). */
+    public static void clearNotes(Context ctx) {
+        if (ctx == null) return;
+        synchronized (BankNotificationService.class) {
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+                sp.edit().putString(KEY, "[]").apply();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     @Override
     public void onListenerConnected() {
         super.onListenerConnected();

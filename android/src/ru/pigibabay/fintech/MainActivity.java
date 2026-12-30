@@ -455,6 +455,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void clearBankNotifications() {
+            BankNotificationService.clearNotes(MainActivity.this);
+        }
+
+        @JavascriptInterface
         public void chooseAutoBackupFile() {
             runOnUiThread(new Runnable() {
                 @Override
