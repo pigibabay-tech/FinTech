@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 306 тестов: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 307 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2882,6 +2882,24 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.52: `CACHE_NAME = 'fintech-v0.7.52'`, `manifest.version = 0.7.52`,
   `APP_VERSION = '0.7.52'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 752`).
+
+## Версия 0.7.53 (patch; закрепление связок app.js по контрольному ревью 0.7.52)
+
+- **Контрольное ревью 0.7.52** (`general`, быстрый профиль): «OK с
+  замечаниями» — правки закрыты, но 4 смысловые мутации `app.js` выживали
+  (строковые проверки не закрепляли связки): `native: st.able` в первом
+  решении, ранний выход при отмене `confirm`, отрисовка строк `bad.items`,
+  скрытие списка в календаре.
+- **Тесты (`model.test.mjs`):** smoke 0.7.53 закрепляет точными строками:
+  `const first = M.bankClearDecision({ android: true, native: st.able });`,
+  `if (!window.confirm(M.bankClearConfirmText(c.saved, bankCandidates.length))) return;`,
+  `if (bad.total > 0) {` и `bad.items.forEach(function (b) {`,
+  `wrap.hidden = !cal;` и `listBox.hidden = cal;`. Код не менялся.
+- **Тесты:** 307/307 (0.7.53: smoke — связки очистки, списка и вида
+  календаря).
+- Версия 0.7.53: `CACHE_NAME = 'fintech-v0.7.53'`, `manifest.version = 0.7.53`,
+  `APP_VERSION = '0.7.53'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 753`).
 
 ## Бэклог после 0.7.9 (не блокирует релиз)
 
