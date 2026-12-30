@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.27'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.28'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2708,7 +2708,12 @@
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
     let id = (typeof raw.id === 'string' || typeof raw.id === 'number') ? String(raw.id).trim() : '';
     if (!id) id = 'plan-' + idx;
-    return { id, type, amount: raw.amount, category, comment, monthly, month, createdAt };
+    const out = { id, type, amount: raw.amount, category, comment, monthly, month, createdAt };
+    // 0.7.28: необязательный счёт плана (без него — все счета).
+    if (typeof raw.accountId === 'string' && raw.accountId.trim() && validAccountId(raw.accountId.trim())) {
+      out.accountId = raw.accountId.trim();
+    }
+    return out;
   }
 
   function normalizePlanList(list) {
@@ -2750,10 +2755,20 @@
       if (!validPlanMonth(m)) return { ok: false, error: 'month' };
       month = m;
     }
+    // 0.7.28: необязательная привязка к счёту ('' — все счета).
+    let accountId = '';
+    if (input.accountId !== undefined && input.accountId !== null) {
+      if (typeof input.accountId !== 'string') return { ok: false, error: 'account' };
+      const acc = input.accountId.trim();
+      if (acc && !validAccountId(acc)) return { ok: false, error: 'account' };
+      accountId = acc;
+    }
     const now = opts.now !== undefined ? opts.now : Date.now();
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
-    return { ok: true, plan: { id, type, amount, category, comment, monthly, month, createdAt } };
+    const plan = { id, type, amount, category, comment, monthly, month, createdAt };
+    if (accountId) plan.accountId = accountId;
+    return { ok: true, plan: plan };
   }
 
   function addPlan(data, input, opts) {
@@ -2762,11 +2777,17 @@
     if (list.length >= MAX_PLANS) return { ok: false, error: 'limit' };
     const built = buildPlan(input, opts);
     if (!built.ok) return built;
+    if (built.plan.accountId && !planAccountExists(base, built.plan.accountId)) return { ok: false, error: 'account' };
     return {
       ok: true,
       data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, list.concat([built.plan]), base.settings, extrasOf(base)),
       plan: built.plan
     };
+  }
+
+  /** Есть ли счёт с таким id в данных (включая «Основной»). */
+  function planAccountExists(base, accountId) {
+    return listAccounts(base).some(function (a) { return a.id === accountId; });
   }
 
   function editPlan(data, id, patch, opts) {
@@ -2781,7 +2802,8 @@
       category: patch.category !== undefined ? patch.category : prev.category,
       comment: patch.comment !== undefined ? patch.comment : prev.comment,
       monthly: patch.monthly !== undefined ? !!patch.monthly : prev.monthly,
-      month: patch.month !== undefined ? patch.month : prev.month
+      month: patch.month !== undefined ? patch.month : prev.month,
+      accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || '')
     };
     if (patch.amountKopecks !== undefined) merged.amountKopecks = patch.amountKopecks;
     else if (patch.amount !== undefined) merged.amount = patch.amount;
@@ -2792,6 +2814,7 @@
       createdAt: prev.createdAt
     });
     if (!built.ok) return built;
+    if (built.plan.accountId && !planAccountExists(base, built.plan.accountId)) return { ok: false, error: 'account' };
     built.plan.createdAt = prev.createdAt;
     const plans = list.slice();
     plans[idx] = built.plan;
@@ -4615,7 +4638,9 @@
    * План доходов/расходов на месяц выбранного периода (с учётом monthStart)
    * и факт по операциям за этот месяц. Возвращает { key, period, items,
    * plannedIncome, plannedExpense, plannedBalance, actualIncome, actualExpense,
-   * actualBalance, incomeShare, expenseShare }.
+   * actualBalance, incomeShare, expenseShare }. У пункта items может быть
+   * accountId (0.7.28): тогда actual и share считаются только по его счёту,
+   * без accountId — по всем операциям месяца.
    */
   function planStatus(data, view) {
     const base = normalizeData(data);
@@ -4623,15 +4648,31 @@
     const anchor = (view && isValidDateStr(view.anchor)) ? view.anchor : todayStr();
     const p = getPeriod({ mode: 'month', anchor: anchor }, ms);
     const key = p ? p.start.slice(0, 7) : '';
-    const items = (base.plans || []).filter(function (pl) { return pl.monthly || pl.month === key; });
-    let plannedIncome = 0;
-    let plannedExpense = 0;
-    items.forEach(function (pl) {
-      if (pl.type === 'income') plannedIncome += pl.amount;
-      else plannedExpense += pl.amount;
-    });
+    const activeItems = (base.plans || []).filter(function (pl) { return pl.monthly || pl.month === key; });
     const monthTxs = listTransactions(base, { view: { mode: 'month', anchor: anchor } });
     const k = computeKpis(monthTxs);
+    // 0.7.28: у плана может быть счёт — тогда факт (actual/share) считается
+    // только по операциям этого счёта; без счёта — по всем (как раньше).
+    const byAcc = Object.create(null);
+    const kpiFor = function (accId) {
+      if (!accId) return k;
+      if (!byAcc[accId]) {
+        byAcc[accId] = computeKpis(monthTxs.filter(function (t) {
+          return t.type !== 'transfer' && (t.accountId || DEFAULT_ACCOUNT_ID) === accId;
+        }));
+      }
+      return byAcc[accId];
+    };
+    let plannedIncome = 0;
+    let plannedExpense = 0;
+    const items = activeItems.map(function (pl) {
+      if (pl.type === 'income') plannedIncome += pl.amount;
+      else plannedExpense += pl.amount;
+      const kk = kpiFor(pl.accountId || '');
+      const actual = pl.type === 'income' ? kk.income : kk.expense;
+      const out = Object.assign({}, pl, { actual: actual, share: pl.amount > 0 ? actual / pl.amount : 0 });
+      return out;
+    });
     return {
       key: key,
       period: p,

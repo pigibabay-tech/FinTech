@@ -2740,7 +2740,11 @@
       const sub = document.createElement('span');
       sub.className = 'plan-sub';
       const periodText = p.monthly ? 'каждый месяц' : 'только ' + (monthKeyLabel(p.month) || p.month);
-      sub.textContent = periodText + (p.comment ? ' · ' + p.comment : '');
+      // 0.7.28: факт по плану (по его счёту или по всем) и подпись счёта.
+      const factText = p.actual > 0 ? 'факт ' + fmt(p.actual) + (p.amount > 0 ? ' (' + Math.round(p.share * 100) + '%)' : '') + ' · ' : '';
+      const accText = p.accountId ? ' · ' + accountName(p.accountId) : '';
+      sub.textContent = factText + periodText + accText + (p.comment ? ' · ' + p.comment : '');
+      sub.title = sub.textContent;
       main.appendChild(title);
       main.appendChild(sub);
       const amt = document.createElement('span');
@@ -2836,6 +2840,16 @@
     $('planAmountInput').value = pl ? formatAmountForInput(pl.amount) : '';
     $('planCommentInput').value = pl ? pl.comment : '';
     $('planMonthlyCheck').checked = pl ? pl.monthly : true;
+    // 0.7.28: счёт плана — «Все счета» или один из активных (архивный — при правке).
+    const accSel = $('planAccountSelect');
+    if (accSel) {
+      fillAccountSelect(accSel, pl && pl.accountId ? pl.accountId : '', { includeArchived: !!(pl && pl.accountId) });
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = 'Все счета';
+      accSel.insertBefore(allOpt, accSel.firstChild);
+      accSel.value = (pl && pl.accountId) ? pl.accountId : '';
+    }
     showPlanError('');
     renderPlanForm();
     openDialog($('planDialog'), $('planAmountInput'));
@@ -2850,7 +2864,8 @@
       category: state.planCategory,
       comment: $('planCommentInput').value,
       monthly: monthly,
-      month: monthly ? '' : state.planMonth
+      month: monthly ? '' : state.planMonth,
+      accountId: $('planAccountSelect') ? $('planAccountSelect').value : ''
     };
     const now = Date.now();
     const res = state.planEditingId
