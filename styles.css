@@ -1760,7 +1760,9 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .plan-cal-more { font-size: .58rem; color: var(--muted); }
 .plan-cal-noday { margin: 0; font-size: .74rem; color: var(--muted); line-height: 1.4; }
 .plan-cal-day { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.plan-cal-day-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .plan-cal-day-title { font-size: .76rem; font-weight: 700; color: var(--muted); }
+.plan-cal-day-add { font-size: .78rem; flex: none; padding: 4px 0; }
 .plan-cal-day-empty { font-size: .78rem; color: var(--muted); }
 .plan-cal-day-row { display: flex; align-items: center; gap: 8px; font-size: .84rem; }
 .plan-cal-day-row.is-done { opacity: .55; }

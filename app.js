@@ -2940,12 +2940,25 @@
     }
     const dayEl = $('planCalDay');
     clear(dayEl);
+    dayEl.dataset.date = '';
     const selDt = M.parseDateStr(sel);
     if (sel && selDt) {
+      dayEl.dataset.date = sel;
+      const dhead = document.createElement('div');
+      dhead.className = 'plan-cal-day-head';
       const title = document.createElement('div');
       title.className = 'plan-cal-day-title';
       title.textContent = (sel === today ? 'Сегодня, ' : '') + selDt.getDate() + ' ' + M.MONTHS_GEN[selDt.getMonth()];
-      dayEl.appendChild(title);
+      // 0.7.50: добавить план на выбранный день (форма откроется с этим днём)
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'link-btn plan-cal-day-add';
+      addBtn.textContent = '+ Добавить';
+      addBtn.title = 'Добавить план на этот день';
+      addBtn.setAttribute('aria-label', 'Добавить план на этот день');
+      dhead.appendChild(title);
+      dhead.appendChild(addBtn);
+      dayEl.appendChild(dhead);
       const selDay = days.find(function (d) { return d.date === sel; });
       const items = selDay ? selDay.items : [];
       if (!items.length) {
@@ -3142,20 +3155,23 @@
     }
   }
 
-  function openPlanDialog(id) {
+  function openPlanDialog(id, prefill) {
     const pl = id ? findPlan(id) : null;
+    // 0.7.50: предзаполнение из календаря — день месяца и месяц периода.
+    const pf = (!pl && prefill && typeof prefill === 'object') ? prefill : {};
     state.planEditingId = pl ? pl.id : null;
     state.planType = pl ? pl.type : 'expense';
     const cats = M.listCategories(state.data, state.planType);
     state.planCategory = pl ? pl.category : (cats.length ? cats[0].key : '');
-    state.planMonth = (pl && !pl.monthly) ? pl.month : M.planStatus(state.data, state.view).key;
+    state.planMonth = (pl && !pl.monthly) ? pl.month : (pf.month || M.planStatus(state.data, state.view).key);
     $('planDialogTitle').textContent = pl ? 'Изменить план' : 'Новый план';
     $('planDeleteBtn').hidden = !pl;
     $('planAmountInput').value = pl ? formatAmountForInput(pl.amount) : '';
     $('planCommentInput').value = pl ? pl.comment : '';
     $('planMonthlyCheck').checked = pl ? pl.monthly : true;
     fillPlanDays();
-    if ($('planDaySelect')) $('planDaySelect').value = (pl && pl.day) ? String(pl.day) : '';
+    const pfDay = (Number.isInteger(pf.day) && pf.day >= 1 && pf.day <= 31) ? pf.day : 0;
+    if ($('planDaySelect')) $('planDaySelect').value = (pl && pl.day) ? String(pl.day) : (pfDay ? String(pfDay) : '');
     // 0.7.38: отметка в форме — по просматриваемому периоду (doneKey): у ежемесячного
     // пункта, отмеченного в прошлом месяце, в новом периоде флажок снят.
     if ($('planDoneCheck')) {
@@ -8187,6 +8203,15 @@
       if (!cell || !cell.dataset.date) return;
       planCalSelected = cell.dataset.date;
       renderPlans();
+    });
+    // 0.7.50: добавить план на выбранный в календаре день
+    $('planCalDay').addEventListener('click', function (e) {
+      const btn = e.target.closest('.plan-cal-day-add');
+      if (!btn) return;
+      const sel = $('planCalDay').dataset.date || '';
+      const day = Number(sel.slice(8, 10)) || 0;
+      const key = (M.planStatus(state.data, state.view) || {}).key || '';
+      openPlanDialog(null, { day: day, month: key });
     });
     $('planForm').addEventListener('submit', savePlan);
     $('planCancelBtn').addEventListener('click', function () { closeDialog($('planDialog')); });
