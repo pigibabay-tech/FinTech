@@ -5422,11 +5422,13 @@
       b.dataset.tplId = t.id;
       b.appendChild(iconEl(categoryIconName(t.type, t.category)));
       const label = document.createElement('span');
-      label.textContent = t.category + ' · ' + (t.type === 'income' ? '+' : '−') + fmt(t.amount);
+      // 0.7.33: валютный шаблон — сумма в валюте.
+      label.textContent = t.category + ' · ' + (t.type === 'income' ? '+' : '−') +
+        (t.currency ? M.formatForeign(t.fxAmount, t.currency) : fmt(t.amount));
       b.appendChild(label);
       const parts = [t.type === 'income' ? 'доход' : 'расход', t.category];
       if (t.subcategory) parts.push(t.subcategory);
-      parts.push(fmt(t.amount));
+      parts.push(t.currency ? M.formatForeign(t.fxAmount, t.currency) : fmt(t.amount));
       if (t.comment) parts.push(t.comment);
       if (t.tags && t.tags.length) parts.push(t.tags.map(function (x) { return '#' + x; }).join(' '));
       b.title = 'Шаблон: ' + parts.join(' · ');
@@ -5473,17 +5475,27 @@
   function applyTemplate(tpl) {
     if (!tpl || (tpl.type !== 'income' && tpl.type !== 'expense')) return;
     const active = activeAccounts();
-    const rubActive = active.filter(function (a) { return (a.currency || M.BASE_CURRENCY) === M.BASE_CURRENCY; });
+    const curOf = function (a) { return (a && a.currency) || M.BASE_CURRENCY; };
+    const tplCur = tpl.currency || M.BASE_CURRENCY;
+    const rubActive = active.filter(function (a) { return curOf(a) === M.BASE_CURRENCY; });
     const inActive = tpl.accountId ? active.some(function (a) { return a.id === tpl.accountId; }) : false;
     const tplAcc = inActive ? active.find(function (a) { return a.id === tpl.accountId; }) : null;
     let targetAccount = '';
-    if (tplAcc && (tplAcc.currency || M.BASE_CURRENCY) === M.BASE_CURRENCY) {
+    const def = active.find(function (a) { return a.id === M.DEFAULT_ACCOUNT_ID; });
+    const rubDef = def && curOf(def) === M.BASE_CURRENCY ? def : null;
+    const rubFallback = rubDef ? rubDef.id : (rubActive.length ? rubActive[0].id : '');
+    // 0.7.33: валютный шаблон — свой счёт в той же валюте, иначе любой счёт в
+    // этой валюте, иначе рублёвый (валюта операции выставится отдельно).
+    if (tplCur !== M.BASE_CURRENCY) {
+      if (tplAcc && curOf(tplAcc) === tplCur) targetAccount = tplAcc.id;
+      else {
+        const same = active.find(function (a) { return curOf(a) === tplCur; });
+        targetAccount = same ? same.id : rubFallback;
+      }
+    } else if (tplAcc && curOf(tplAcc) === M.BASE_CURRENCY) {
       targetAccount = tplAcc.id;
     } else {
-      const def = active.find(function (a) { return a.id === M.DEFAULT_ACCOUNT_ID; });
-      const rubDef = def && (def.currency || M.BASE_CURRENCY) === M.BASE_CURRENCY ? def : null;
-      if (rubDef) targetAccount = rubDef.id;
-      else if (rubActive.length) targetAccount = rubActive[0].id;
+      targetAccount = rubFallback;
     }
     if (!targetAccount) {
       showFormError('Шаблон хранит сумму в рублях — нужен активный рублёвый счёт. Создайте его или верните из архива.');
@@ -5493,14 +5505,21 @@
     state.formCategory = tpl.category || '';
     state.formSubcategory = tpl.subcategory || '';
     state.formAccount = targetAccount;
-    // Шаблоны хранят сумму в рублях: валюту операции сбрасываем на рубли, разделение снимаем.
-    state.formCurrency = 'RUB';
-    fxCurrencyShown = '';
+    // 0.7.33: валютный шаблон заполняет валюту, сумму в валюте и курс; рублёвый — рубли.
+    if (tpl.currency) {
+      state.formCurrency = tpl.currency;
+      fxCurrencyShown = tpl.currency;
+      $('rateInput').value = M.formatRate(tpl.rate);
+      $('amountInput').value = formatAmountForInput(tpl.fxAmount);
+    } else {
+      state.formCurrency = 'RUB';
+      fxCurrencyShown = '';
+      $('rateInput').value = '';
+      $('amountInput').value = formatAmountForInput(tpl.amount);
+    }
     state.formSplit = false;
     $('splitToggle').checked = false;
     renderSplitRows([]);
-    $('rateInput').value = '';
-    $('amountInput').value = formatAmountForInput(tpl.amount);
     $('commentInput').value = tpl.comment || '';
     $('tagsInput').value = (tpl.tags || []).join(', ');
     showFormError('');
@@ -5520,21 +5539,16 @@
       showFormError('Шаблон для разделённой операции не сохраняется.');
       return;
     }
-    if (accountCurrencyById(state.formAccount) !== M.BASE_CURRENCY) {
-      showFormError('Шаблон можно сохранить только для рублёвого счёта — выберите рублёвый счёт или сохраните операцию без шаблона.');
-      return;
-    }
-    const cur = normalizeFormCurrency(state.formCurrency);
-    // Шаблон хранит сумму в рублях; валютную операцию пересчитываем по текущему курсу.
+    // 0.7.33: шаблон может быть валютным — хранит валюту, сумму в валюте и курс.
+    const accCur = accountCurrencyById(state.formAccount);
+    const cur = accCur !== M.BASE_CURRENCY ? accCur : normalizeFormCurrency(state.formCurrency);
     let amountPart;
     if (cur) {
       const fx = M.parseAmountToKopecks($('amountInput').value);
       if (fx === null) { showFormError(errorText('fxAmount')); focusError('fxAmount'); return; }
       const pr = M.parseRateInput($('rateInput').value);
       if (!pr.ok) { showFormError(errorText('rate')); focusError('rate'); return; }
-      const conv = M.convertFx(fx, pr.rate);
-      if (conv === null || conv <= 0) { showFormError(tplErrorText('amount')); focusError('amount'); return; }
-      amountPart = { amountKopecks: conv };
+      amountPart = { currency: cur, fxAmount: $('amountInput').value, rate: pr.rate };
     } else {
       amountPart = { amount: $('amountInput').value };
     }
@@ -5587,8 +5601,8 @@
     $('txTransferBlock').hidden = !isTransfer;
     $('txCategoryBlock').hidden = isTransfer || isSplit;
     $('txTagsBlock').hidden = isTransfer;
+    // 0.7.33: шаблон можно сохранить и из валютной операции (и на валютном счёте).
     $('txSaveTplBtn').hidden = isTransfer || isSplit;
-    if (accountCurrencyById(state.formAccount) !== M.BASE_CURRENCY) $('txSaveTplBtn').hidden = true;
     $('txCurrencyBlock').hidden = isTransfer || isSplit;
     $('txSplitBlock').hidden = state.formType !== 'expense' || accountCurrencyById(state.formAccount) !== M.BASE_CURRENCY;
     const splitToggle = $('splitToggle');
@@ -6499,7 +6513,8 @@
         (t.subcategory ? ' · ' + t.subcategory : '');
       const sub = document.createElement('span');
       sub.className = 'tpl-sub';
-      const parts = [fmt(t.amount)];
+      // 0.7.33: валютный шаблон — сумма в валюте и примерная в рублях.
+      const parts = [t.currency ? M.formatForeign(t.fxAmount, t.currency) + ' (≈ ' + fmt(t.amount) + ')' : fmt(t.amount)];
       if (t.comment) parts.push(t.comment);
       if (t.tags && t.tags.length) parts.push(t.tags.map(function (x) { return '#' + x; }).join(' '));
       if (t.accountId) parts.push(accountName(t.accountId));

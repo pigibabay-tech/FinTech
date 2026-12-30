@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.32'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.33'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -1976,7 +1976,9 @@
       String(t.subcategory || '').trim().toLowerCase(), String(t.comment || '').trim(),
       // Порядок тегов в шаблоне не важен: «еда, дом» и «дом, еда» — тот же набор.
       (Array.isArray(t.tags) ? t.tags : []).map(function (x) { return String(x).toLowerCase(); }).sort().join(','),
-      t.accountId || ''
+      t.accountId || '',
+      // 0.7.33: валюта и сумма в валюте тоже различают шаблоны.
+      t.currency || '', t.currency ? String(t.fxAmount || '') : ''
     ].join('|');
   }
 
@@ -1989,8 +1991,32 @@
     if (!input || typeof input !== 'object') return { ok: false, error: 'type' };
     const type = input.type;
     if (type !== 'income' && type !== 'expense') return { ok: false, error: 'type' };
+    // 0.7.33: шаблон может хранить валюту операции (currency/fxAmount/rate),
+    // сумма в рублях тогда считается из неё; без валюты — как раньше.
+    let currency = '';
+    if (input.currency !== undefined && input.currency !== null) {
+      const c = normalizeCurrencyCode(input.currency);
+      if (c === null) return { ok: false, error: 'currency' };
+      currency = c;
+    }
     let amount;
-    if (input.amountKopecks !== undefined) {
+    let fxAmount = 0;
+    let rate = 0;
+    if (currency) {
+      if (input.fxAmountKopecks !== undefined) {
+        const k = input.fxAmountKopecks;
+        if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'fxAmount' };
+        fxAmount = k;
+      } else {
+        fxAmount = parseAmountToKopecks(input.fxAmount);
+        if (fxAmount === null) return { ok: false, error: 'fxAmount' };
+      }
+      rate = input.rate;
+      if (!Number.isSafeInteger(rate) || rate <= 0 || rate > MAX_RATE) return { ok: false, error: 'rate' };
+      const conv = convertFx(fxAmount, rate);
+      if (conv === null || conv <= 0) return { ok: false, error: 'amount' };
+      amount = conv;
+    } else if (input.amountKopecks !== undefined) {
       const k = input.amountKopecks;
       if (!Number.isSafeInteger(k) || k <= 0 || k > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'amount' };
       amount = k;
@@ -2019,6 +2045,11 @@
     if (subcategory) tpl.subcategory = subcategory;
     if (parsedTags.tags.length) tpl.tags = parsedTags.tags;
     if (accountId) tpl.accountId = accountId;
+    if (currency) {
+      tpl.currency = currency;
+      tpl.fxAmount = fxAmount;
+      tpl.rate = rate;
+    }
     return { ok: true, template: tpl };
   }
 
@@ -2026,7 +2057,6 @@
     if (!raw || typeof raw !== 'object') return null;
     const type = raw.type;
     if (type !== 'income' && type !== 'expense') return null;
-    if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) return null;
     let category = typeof raw.category === 'string' ? raw.category.trim() : '';
     if (!category) return null;
     category = category.slice(0, MAX_CATEGORY_LEN);
@@ -2038,15 +2068,31 @@
     if (accountId === DEFAULT_ACCOUNT_ID || (accountId && !validAccountId(accountId))) accountId = '';
     // 0.7.12: несуществующий счёт из битого/старого бэкапа не оставляем висячим — сбрасываем на «Основной».
     if (accountId && !accountExists(accounts, accountId)) accountId = '';
-    // 0.7.4: шаблоны — только для рублёвых счетов.
-    if (accountCurrencyFromList(accounts, accountId || DEFAULT_ACCOUNT_ID) !== BASE_CURRENCY) return null;
+    // 0.7.33: валюта шаблона — как у операции (валидная тройка currency/fxAmount/rate,
+    // сумма в рублях из неё). На валютном счёте валюта шаблона — валюта счёта.
+    const accCur = accountCurrencyFromList(accounts, accountId || DEFAULT_ACCOUNT_ID);
+    let amount = raw.amount;
+    let fx = null;
+    if (raw.currency !== undefined && raw.currency !== null && raw.currency !== '') {
+      fx = parseStoredFx(raw);
+      if (!fx) return null;
+      amount = fx.amount;
+    } else if (!Number.isSafeInteger(raw.amount) || raw.amount <= 0 || raw.amount > MAX_AMOUNT_KOPECKS) {
+      return null;
+    }
+    if (accCur !== BASE_CURRENCY && (!fx || fx.currency !== accCur)) return null;
     let id = typeof raw.id === 'string' ? raw.id.trim() : '';
     if (!id) id = 'tpl-' + idx;
     const createdAt = Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
-    const tpl = { id: id, type: type, amount: raw.amount, category: category, comment: comment, createdAt: createdAt };
+    const tpl = { id: id, type: type, amount: amount, category: category, comment: comment, createdAt: createdAt };
     if (subcategory) tpl.subcategory = subcategory;
     if (tags.length) tpl.tags = tags;
     if (accountId) tpl.accountId = accountId;
+    if (fx) {
+      tpl.currency = fx.currency;
+      tpl.fxAmount = fx.fxAmount;
+      tpl.rate = fx.rate;
+    }
     return tpl;
   }
 
@@ -2072,10 +2118,13 @@
     const built = buildTemplate(input, opts);
     if (!built.ok) return built;
     const base = normalizeData(data);
-    // 0.7.4: шаблоны — только для рублёвых счетов.
+    // 0.7.33: валюта шаблона должна подходить к счёту: на валютном счёте —
+    // только валюта счёта (и она обязательна), на рублёвом — любая/без валюты.
     const accId = built.template.accountId || DEFAULT_ACCOUNT_ID;
     const acc = listAccounts(base).find(function (a) { return a.id === accId; });
-    if (acc && accountCurrencyOf(acc) !== BASE_CURRENCY) return { ok: false, error: 'accountCurrency' };
+    if (acc && accountCurrencyOf(acc) !== BASE_CURRENCY && built.template.currency !== accountCurrencyOf(acc)) {
+      return { ok: false, error: 'accountCurrency' };
+    }
     const list = base.templates || [];
     const sig = templateSignature(built.template);
     if (list.some(function (t) { return templateSignature(t) === sig; })) return { ok: false, error: 'duplicate' };
@@ -5855,6 +5904,8 @@
         if (t.subcategory) tpl.subcategory = t.subcategory;
         if (t.tags && t.tags.length) tpl.tags = t.tags.slice();
         if (t.accountId) tpl.accountId = t.accountId;
+        // 0.7.33: валюта шаблона сохраняется в экспорте/бэкапе.
+        if (t.currency) { tpl.currency = t.currency; tpl.fxAmount = t.fxAmount; tpl.rate = t.rate; }
         return tpl;
       });
     }
