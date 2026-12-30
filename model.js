@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.23'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.24'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -4071,6 +4071,58 @@
     };
   }
 
+  // ============================ Напоминания для системы (0.7.24) ============================
+
+  /**
+   * События для системных напоминаний Android (0.7.24) на горизонт [today;
+   * today + days] (days 1..365, по умолчанию 60; limit 1..100, по умолчанию 24):
+   * платежи и сроки активных долгов (у одного долга — до 2 ближайших платежей
+   * из графика и срок dueDate) и первый ближайший платёж каждого активного
+   * регулярного шаблона. Возвращает отсортированный массив:
+   * [{ key, kind: 'payment'|'due'|'recurring', date, amount, debtId? | templateId?,
+   * title? | direction?, rtype?, category?, comment? }].
+   */
+  function reminderEvents(data, today, opts) {
+    opts = opts || {};
+    const base = normalizeData(data);
+    const t = isValidDateStr(today) ? today : todayStr();
+    let days = Number(opts.days);
+    if (!Number.isFinite(days) || days < 1) days = 60;
+    days = Math.min(365, Math.floor(days));
+    let limit = Number(opts.limit);
+    if (!Number.isFinite(limit) || limit < 1) limit = 24;
+    limit = Math.min(100, Math.floor(limit));
+    const to = addDaysStr(t, days);
+    const events = [];
+    debtStatus(base, t).forEach(function (d) {
+      if (d.done) return;
+      if (d.dueDate && d.dueDate >= t && d.dueDate <= to) {
+        events.push({ key: 'due-' + d.id + '-' + d.dueDate, kind: 'due', date: d.dueDate, amount: d.left, debtId: d.id, title: d.title, direction: d.direction });
+      }
+      let pays = 0;
+      (d.schedule || []).forEach(function (p) {
+        if (pays >= 2) return;
+        if (p.date < t || p.date > to) return;
+        pays++;
+        events.push({ key: 'pay-' + d.id + '-' + p.date, kind: 'payment', date: p.date, amount: p.amount, debtId: d.id, title: d.title, direction: d.direction });
+      });
+    });
+    const rec = recurringForecast(base, t, { days: days });
+    const seenTpl = Object.create(null);
+    rec.items.forEach(function (it) {
+      if (seenTpl[it.templateId]) return;
+      seenTpl[it.templateId] = true;
+      events.push({ key: 'rec-' + it.templateId + '-' + it.date, kind: 'recurring', date: it.date, amount: it.amount, templateId: it.templateId, rtype: it.type, category: it.category || '', comment: it.comment || '' });
+    });
+    events.sort(function (a, b) {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      if (a.kind !== b.kind) return a.kind < b.kind ? -1 : 1;
+      if (a.key !== b.key) return a.key < b.key ? -1 : 1;
+      return 0;
+    });
+    return events.slice(0, limit);
+  }
+
   // ============================ Кредитный калькулятор (0.7.21) ============================
 
   const CREDIT_CALC_MAX_MONTHS = 600;
@@ -6268,7 +6320,7 @@
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
     parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtPaymentPreset, debtStatus, debtSummary,
-    debtActiveTotals, DEBT_PAYOFF_MAX_MONTHS, debtPayoffPlan, CREDIT_CALC_MAX_MONTHS, calcCredit,
+    debtActiveTotals, DEBT_PAYOFF_MAX_MONTHS, debtPayoffPlan, reminderEvents, CREDIT_CALC_MAX_MONTHS, calcCredit,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData

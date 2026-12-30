@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 0.7.16: установка скачанного APK обновления (пользователь подтверждает установку) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 0.7.24: системные напоминания о платежах и сроках (Android 13+ — по разрешению) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:label="FinTech"
@@ -57,6 +59,10 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- 0.7.24: показ системного напоминания (будильник ставит ReminderScheduler) -->
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
         <!-- Виджет рабочего стола: «+» (доход) и «−» (расход) -->
         <receiver
             android:name=".FinTechWidgetProvider"

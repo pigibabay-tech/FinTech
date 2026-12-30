@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 243 теста: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 245 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -2097,6 +2097,58 @@ Payments и напоминания о сроках (платёж создаёт 
   `APP_VERSION = '0.7.23'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 723`).
 
+## Версия 0.7.24 (minor; системные напоминания Android о долгах и регулярных платежах)
+
+- **Модель (`model.js`):** `reminderEvents(data, today, opts)` — события для
+  системных напоминаний на горизонт [today; today + days] (days 1..365, по
+  умолчанию 60; limit 1..100, по умолчанию 24). Платежи и сроки активных
+  долгов: до 2 ближайших платежей из графика (`debtStatus().schedule`, только
+  даты не раньше сегодня и в пределах горизонта) и срок `dueDate` (если активен
+  и в горизонте); регулярные шаблоны — первый ближайший платёж каждого
+  активного шаблона (из `recurringForecast`). Сортировка: дата, вид (`due` →
+  `payment` → `recurring`), ключ. Элемент: `{ key, kind: 'payment' | 'due' |
+  'recurring', date, amount, debtId?, title?, direction? }` или
+  `{ key, kind: 'recurring', templateId, rtype, category, comment }`.
+- **Интерфейс (`app.js`, `index.html`):** в «Данных» (только Android, когда
+  есть мосты) — пункт `#dataDebtRemindersBtn` «Напоминания о долгах и
+  платежах» (`toggleDebtReminders`, `debtRemindersEnabled`/
+  `setDebtRemindersEnabled`, ключ localStorage `fintech.debtReminders.v1`):
+  вкл/выкл, подпись — сколько напоминаний на 60 дней или что нужно разрешение.
+  `reminderText` собирает заголовок/текст («Платёж по долгу», «Возврат
+  долга», «Срок погашения долга», «Срок возврата долга», «Регулярный
+  платёж/доход/перевод»), суммы — в рублях (`M.formatKopecks`).
+  `buildReminderPayload`, `syncRemindersNow` (шлёт
+  `FinTechAndroid.syncReminders(JSON)`; выключено — пустой массив),
+  `scheduleReminderSync` (отложенно 400 мс из `persist` и `openProfile`). При
+  первом включении без разрешения — `requestRemindersPermission()`, ответ —
+  `window.__finTechRemindersPermission(ok)`.
+- **Android (`MainActivity.java`, `ReminderScheduler.java`,
+  `ReminderReceiver.java`, `ic_stat_reminder.xml`, `AndroidManifest.xml`):**
+  мосты `remindersPermitted()`, `requestRemindersPermission()` (Android 13+ —
+  `POST_NOTIFICATIONS`, код 1004, `onRequestPermissionsResult` →
+  `notifyRemindersPermission`), `syncReminders(json)`. `ReminderScheduler`:
+  `cancelAll` по сохранённым ключам (`fintech_reminders`), затем
+  `AlarmManager.setAndAllowWhileIdle(RTC_WAKEUP, 10:00 местного времени,
+  PendingIntent с fintech://reminder/<key>)`, не больше 60 событий, прошедшие
+  даты пропускаются. `ReminderReceiver` создаёт канал `fintech_reminders` и
+  показывает уведомление (иконка `ic_stat_reminder`, `BigTextStyle`, тап
+  открывает `MainActivity`). В манифесте — `POST_NOTIFICATIONS` и
+  `receiver .ReminderReceiver` (`exported="false"`). После перезагрузки
+  расписание восстанавливается при следующем открытии приложения
+  (будильники неточные, без `SCHEDULE_EXACT_ALARM`).
+- **Документация:** README — «Напоминания (Android, 0.7.24)» и ограничение;
+  DEVELOPMENT — этот раздел.
+- **Тесты:** 245/245 (0.7.24: `reminderEvents` — платежи/сроки долгов,
+  исключение закрытых и вне горизонта, регулярные шаблоны (только первый
+  платёж, неактивные не входят), сортировка, горизонт/лимит, сегодняшние
+  события и пропуск просроченных, не больше 2 платежей на долг; smoke —
+  разметка пункта, функции app.js, тексты, мосты и Permission в
+  MainActivity, ReminderScheduler/ReminderReceiver, иконка, манифест, доки,
+  версии).
+- Версия 0.7.24: `CACHE_NAME = 'fintech-v0.7.24'`, `manifest.version = 0.7.24`,
+  `APP_VERSION = '0.7.24'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 724`).
+
 ## Бэклог после 0.7.9 (не блокирует релиз)
 
 - Автополучение операций: импорт PDF-выписок (исследование — сложно без
@@ -2112,7 +2164,7 @@ Payments и напоминания о сроках (платёж создаёт 
   платежах/шаблонах.
 - Долги и кредиты (0.7.12): произвольное расписание платежей (раз в две
   недели, свои даты/суммы), начисление процентов/аннуитет, график платежей
-  банка, системные уведомления Android, автозачёт, долги в валюте.
+  банка, автозачёт, долги в валюте.
 - Реальный запуск `FinTech.exe` и APK на устройствах, нативные диалоги
   сохранения/выбора файла, установка PWA, iOS/Safari/Firefox, FSA-авто-бэкап.
 - Облачный синк между устройствами (Supabase) — нужен проект/ключи.

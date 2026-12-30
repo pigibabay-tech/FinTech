@@ -57,6 +57,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 1001;
     private static final int REQ_SAVE = 1002;
     private static final int REQ_AUTO_BACKUP = 1003;
+    private static final int REQ_REMINDERS = 1004; // 0.7.24: разрешение на уведомления (Android 13+)
     private static final String AUTO_PREFS = "fintech_auto_backup";
     private static final String KEY_AUTO_URI = "uri";
     private static final String KEY_AUTO_NAME = "name";
@@ -408,6 +409,37 @@ public class MainActivity extends Activity {
                     } catch (Exception e) {
                         try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (Exception ignored) { }
                     }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean remindersPermitted() {
+            return ReminderScheduler.isPermitted(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestRemindersPermission() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = ReminderScheduler.isPermitted(MainActivity.this);
+                    if (!ok && Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, REQ_REMINDERS);
+                        return;
+                    }
+                    notifyRemindersPermission(ok);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void syncReminders(final String json) {
+            final String payload = json == null ? "[]" : json;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    ReminderScheduler.sync(MainActivity.this, payload);
                 }
             });
         }
@@ -822,6 +854,25 @@ public class MainActivity extends Activity {
                 web.evaluateJavascript("window.__finTechSaveResult && window.__finTechSaveResult(" + (ok ? "true" : "false") + ")", null);
             }
         });
+    }
+
+    private void notifyRemindersPermission(final boolean ok) {
+        final String js = "window.__finTechRemindersPermission && window.__finTechRemindersPermission(" + (ok ? "true" : "false") + ")";
+        if (web == null) return;
+        web.post(new Runnable() {
+            @Override
+            public void run() {
+                web.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_REMINDERS) {
+            notifyRemindersPermission(ReminderScheduler.isPermitted(this));
+        }
     }
 
     private void notifyAutoBackupChosen(final boolean ok, final String name) {

@@ -88,6 +88,11 @@
     && typeof window.FinTechAndroid.writeAutoBackup === 'function'
     && typeof window.FinTechAndroid.autoBackupInfo === 'function';
   const AUTO_BACKUP_SUPPORTED = FSA_SUPPORTED || ANDROID_BACKUP_SUPPORTED;
+  // 0.7.24: системные напоминания Android (платежи и сроки долгов, регулярные платежи).
+  const REMINDERS_SUPPORTED = !!(window.FinTechAndroid && typeof window.FinTechAndroid.syncReminders === 'function'
+    && typeof window.FinTechAndroid.remindersPermitted === 'function'
+    && typeof window.FinTechAndroid.requestRemindersPermission === 'function');
+  const DEBT_REMINDERS_KEY = 'fintech.debtReminders.v1';
   let desktopSaveSeq = 0;
   const desktopPending = Object.create(null);
   let androidSaveResolve = null;
@@ -1048,6 +1053,7 @@
     checkSharedPayload();
     if (ANDROID_BRIDGE) pullBankNotifications({ refresh: !!($('bankNotesDialog') && $('bankNotesDialog').open) });
     maybeAutoScanImportFolder(true);
+    scheduleReminderSync();
   }
 
   // --- Windows exe: автоимпорт CSV из папки ---
@@ -2168,6 +2174,7 @@
     const p = findProfile(state.profile.id);
     if (p) p.updatedAt = now;
     scheduleAutoBackup();
+    scheduleReminderSync();
     return true;
   }
 
@@ -2191,6 +2198,7 @@
       updateDataDialog();
     }
     updateProfileUi();
+    scheduleReminderSync();
     if (state.pendingNew) {
       const pendingType = state.pendingNew;
       state.pendingNew = false;
@@ -2203,6 +2211,104 @@
     }
     return true;
   }
+
+  // ============================ Системные напоминания Android (0.7.24) ============================
+
+  let reminderSyncTimer = null;
+  let remindersPermPending = false;
+
+  function debtRemindersEnabled() {
+    try {
+      const st = getStorage();
+      return !!(st && st.getItem(DEBT_REMINDERS_KEY) === '1');
+    } catch (e) { return false; }
+  }
+
+  function setDebtRemindersEnabled(on) {
+    try {
+      const st = getStorage();
+      if (!st) return;
+      if (on) st.setItem(DEBT_REMINDERS_KEY, '1');
+      else st.removeItem(DEBT_REMINDERS_KEY);
+    } catch (e) { /* не критично */ }
+  }
+
+  function remindersPermitted() {
+    if (!REMINDERS_SUPPORTED) return false;
+    try { return !!window.FinTechAndroid.remindersPermitted(); } catch (e) { return false; }
+  }
+
+  /** Заголовок и текст системного напоминания для события из M.reminderEvents. */
+  function reminderText(ev) {
+    const rub = M.formatKopecks(ev.amount);
+    if (ev.kind === 'payment') {
+      if (ev.direction === 'owe') return { title: 'Платёж по долгу', text: 'Сегодня платёж по долгу «' + ev.title + '» — ' + rub + '.' };
+      return { title: 'Возврат долга', text: 'Сегодня ожидается возврат долга «' + ev.title + '» — ' + rub + '.' };
+    }
+    if (ev.kind === 'due') {
+      if (ev.direction === 'owe') return { title: 'Срок погашения долга', text: 'Сегодня срок погашения долга «' + ev.title + '» — осталось ' + rub + '.' };
+      return { title: 'Срок возврата долга', text: 'Сегодня срок, когда вам должны вернуть долг «' + ev.title + '» — ' + rub + '.' };
+    }
+    const what = ev.comment || ev.category || (ev.rtype === 'income' ? 'доход' : ev.rtype === 'transfer' ? 'перевод' : 'платёж');
+    const label = ev.rtype === 'income' ? 'Регулярный доход' : ev.rtype === 'transfer' ? 'Регулярный перевод' : 'Регулярный платёж';
+    return { title: label, text: 'Сегодня: ' + what + ' — ' + rub + '.' };
+  }
+
+  function buildReminderPayload() {
+    return M.reminderEvents(state.data, M.todayStr(), { days: 60, limit: 24 }).map(function (ev) {
+      const tx = reminderText(ev);
+      return { key: ev.key, date: ev.date, title: tx.title, text: tx.text };
+    });
+  }
+
+  function syncRemindersNow() {
+    if (!REMINDERS_SUPPORTED) return;
+    let payload = [];
+    if (debtRemindersEnabled()) payload = buildReminderPayload();
+    try { window.FinTechAndroid.syncReminders(JSON.stringify(payload)); } catch (e) { /* не критично */ }
+  }
+
+  function scheduleReminderSync() {
+    if (!REMINDERS_SUPPORTED || !debtRemindersEnabled()) return;
+    if (reminderSyncTimer) clearTimeout(reminderSyncTimer);
+    reminderSyncTimer = setTimeout(function () { reminderSyncTimer = null; syncRemindersNow(); }, 400);
+  }
+
+  function toggleDebtReminders() {
+    if (!REMINDERS_SUPPORTED) return;
+    if (debtRemindersEnabled()) {
+      setDebtRemindersEnabled(false);
+      syncRemindersNow();
+      updateDataDialog();
+      toast('Напоминания о долгах выключены');
+      return;
+    }
+    if (!remindersPermitted()) {
+      remindersPermPending = true;
+      try { window.FinTechAndroid.requestRemindersPermission(); } catch (e) {
+        remindersPermPending = false;
+        toast('Не удалось запросить разрешение на уведомления', 'error');
+      }
+      return;
+    }
+    setDebtRemindersEnabled(true);
+    syncRemindersNow();
+    updateDataDialog();
+    toast('Напоминания включены: в день платежа или срока');
+  }
+
+  window.__finTechRemindersPermission = function (ok) {
+    if (!remindersPermPending) return;
+    remindersPermPending = false;
+    if (ok) {
+      setDebtRemindersEnabled(true);
+      syncRemindersNow();
+      toast('Напоминания включены: в день платежа или срока');
+    } else {
+      toast('Нет разрешения на уведомления — включите их в настройках приложения', 'error');
+    }
+    updateDataDialog();
+  };
 
   // ============================ Авто-бэкап в файл (ПК — FSA, Android — нативный мост) ============================
 
@@ -6307,6 +6413,21 @@
           : 'Не выбрана — выберите папку с CSV-выписками';
       }
     }
+    // 0.7.24: системные напоминания Android — переключатель в «Данных».
+    const remindersBtn = $('dataDebtRemindersBtn');
+    if (remindersBtn) {
+      remindersBtn.hidden = !REMINDERS_SUPPORTED;
+      const remSub = $('dataDebtRemindersSub');
+      if (remSub && REMINDERS_SUPPORTED) {
+        if (!debtRemindersEnabled()) remSub.textContent = 'Выключены — включить системные уведомления о платежах и сроках';
+        else if (!remindersPermitted()) remSub.textContent = 'Нужно разрешение на уведомления — нажмите, чтобы выдать';
+        else {
+          let cnt = 0;
+          try { cnt = M.reminderEvents(state.data, M.todayStr(), { days: 60, limit: 24 }).length; } catch (e) { cnt = 0; }
+          remSub.textContent = cnt ? 'Включены · напоминаний на 60 дней: ' + cnt : 'Включены · ближайших напоминаний нет';
+        }
+      }
+    }
     const empty = n === 0 && rn === 0 && bn === 0 && gn === 0 && dn === 0 && !hasCats && !hasSubs && !hasStyles &&
       tn === 0 && an === 0 && pn === 0 && !hasSettings;
     $('exportBtn').disabled = empty;
@@ -7497,6 +7618,7 @@
     $('csvHelpCloseBtn').addEventListener('click', function () { closeDialog($('csvHelpDialog')); });
     $('csvHelpDoneBtn').addEventListener('click', function () { closeDialog($('csvHelpDialog')); });
     $('dataBankNotesBtn').addEventListener('click', function () { closeDialog($('dataDialog')); openBankNotesDialog(); });
+    $('dataDebtRemindersBtn').addEventListener('click', toggleDebtReminders);
     $('bankNotesBar').addEventListener('click', openBankNotesDialog);
     $('bankNotesForm').addEventListener('submit', submitBankNotes);
     $('bankAutoCheck').addEventListener('change', function (e) {
