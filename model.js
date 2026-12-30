@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.40'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.41'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -3003,6 +3003,22 @@
       data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, plans, base.settings, extrasOf(base)),
       plan: built.plan
     };
+  }
+
+  /**
+   * 0.7.41: какие done/doneKey передать в editPlan/addPlan при сохранении формы
+   * плана. prevPlan — прежний пункт (null для нового), wasDone — была ли отметка
+   * в просматриваемом периоде (как показывал чекбокс), checked — новое значение
+   * чекбокса, viewKey — ключ просматриваемого периода. Если отметка не менялась
+   * (checked === wasDone), сохраняется прежняя отметка пункта, в том числе
+   * другого периода (правка суммы/комментария её не сбрасывает).
+   */
+  function planDonePatch(prevPlan, wasDone, checked, viewKey) {
+    const key = typeof viewKey === 'string' ? viewKey : '';
+    if (!prevPlan) return { done: !!checked, doneKey: checked ? key : '' };
+    if (!!checked === !!wasDone) return { done: !!prevPlan.done, doneKey: prevPlan.doneKey || '' };
+    if (checked) return { done: true, doneKey: key };
+    return { done: false, doneKey: '' };
   }
 
   /**
@@ -6899,7 +6915,7 @@
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
     validAccountId, listAccounts, accountBalances, accountInUse, buildAccount, addAccount, editAccount, removeAccount,
     parseSignedAmountToKopecks, reconcileAccount,
-    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, togglePlanDone, planStatus, planDateInMonth, planDoneInPeriod, freeMoney, periodReport,
+    MAX_PLANS, buildPlan, addPlan, editPlan, removePlan, togglePlanDone, planDonePatch, planStatus, planDateInMonth, planDoneInPeriod, freeMoney, periodReport,
     setMonthStart, monthStartOf,
     CATEGORY_SETS, MONTHS_NOM, MONTHS_GEN, MONTHS_SHORT, WEEKDAY_SHORT, PERIOD_MODES,
     listCategories, addCategory, removeCategory, resetCategories,

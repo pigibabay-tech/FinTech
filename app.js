@@ -2979,13 +2979,15 @@
   function savePlan(e) {
     e.preventDefault();
     const monthly = $('planMonthlyCheck').checked;
-    // 0.7.38: отметка «выполнено» ставится на период просмотра (doneKey); у старой
-    // отметки без периода (done без doneKey) период не добавляем.
+    // 0.7.38–0.7.41: отметка «выполнено» ставится на период просмотра (doneKey), но
+    // правка несвязанных полей в другом периоде не сбрасывает прежнюю отметку
+    // (пункт плана и так не менялся — чекбокс сравнивается с показанным значением).
     const doneChecked = $('planDoneCheck') ? $('planDoneCheck').checked : false;
     const prevPlan = state.planEditingId ? findPlan(state.planEditingId) : null;
-    const doneKey = doneChecked
-      ? ((prevPlan && prevPlan.done && !prevPlan.doneKey) ? '' : (M.planStatus(state.data, state.view).key || ''))
-      : '';
+    const viewSt = M.planStatus(state.data, state.view);
+    const viewIt = prevPlan ? viewSt.items.find(function (x) { return x.id === prevPlan.id; }) : null;
+    const wasDone = prevPlan ? (viewIt ? !!viewIt.done : !!prevPlan.done) : false;
+    const donePatch = M.planDonePatch(prevPlan, wasDone, doneChecked, viewSt.key || '');
     const input = {
       type: state.planType,
       amount: $('planAmountInput').value,
@@ -2995,8 +2997,8 @@
       month: monthly ? '' : state.planMonth,
       accountId: $('planAccountSelect') ? $('planAccountSelect').value : '',
       day: $('planDaySelect') ? $('planDaySelect').value : '',
-      done: doneChecked,
-      doneKey: doneKey
+      done: donePatch.done,
+      doneKey: donePatch.doneKey
     };
     const now = Date.now();
     const res = state.planEditingId
