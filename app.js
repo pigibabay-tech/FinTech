@@ -4873,6 +4873,110 @@
     renderCreditCalcResult(res);
   }
 
+  // ============================ План погашения долгов (0.7.23) ============================
+
+  let planStrategy = 'avalanche';
+
+  function planErrorText(res) {
+    if (res.error === 'budget') return 'Введите бюджет больше 0. Формат: 50 000 или 50000.';
+    if (res.error === 'minimum') return 'Бюджет меньше обязательных платежей (' + calcRub(res.minimum) + ' в месяц). Увеличьте бюджет или уменьшите платежи в долгах.';
+    if (res.error === 'no_debts') return 'Нет активных долгов «Я должен» с остатком — добавьте их в разделе «Долги и кредиты».';
+    if (res.error === 'too_long') return 'При таком бюджете долги не закрываются за ' + Math.round(M.DEBT_PAYOFF_MAX_MONTHS / 12) + ' лет — увеличьте бюджет.';
+    return 'Не удалось построить план. Проверьте поля и попробуйте ещё раз.';
+  }
+
+  function showDebtPlanError(msg) {
+    const el = $('debtPlanError');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.hidden = !msg;
+  }
+
+  function renderPlanSegs() {
+    const segs = document.querySelectorAll('#debtPlanStrategySeg button');
+    for (let i = 0; i < segs.length; i++) segs[i].setAttribute('aria-pressed', segs[i].dataset.pstrategy === planStrategy ? 'true' : 'false');
+  }
+
+  function openDebtPlanDialog() {
+    renderPlanSegs();
+    showDebtPlanError('');
+    $('debtPlanResult').hidden = true;
+    // Бюджет по умолчанию — сумма обязательных платежей по активным долгам «Я должен».
+    let min = 0;
+    M.debtStatus(state.data, M.todayStr()).forEach(function (d) {
+      if (d.direction === 'owe' && !d.done && d.left > 0) min += d.monthlyPayment || 0;
+    });
+    $('debtPlanBudgetInput').value = min > 0 ? formatAmountForInput(min) : '';
+    openDialog($('debtPlanDialog'), $('debtPlanBudgetInput'));
+  }
+
+  function renderDebtPlanResult(res, alt) {
+    $('planMonthsValue').textContent = res.months + ' мес.';
+    $('planPayoffValue').textContent = res.payoffDate ? formatRuDate(res.payoffDate) : '';
+    $('planTotalValue').textContent = calcRub(res.totalPaid);
+    $('planInterestValue').textContent = calcRub(res.totalInterest);
+    $('planExtraValue').textContent = res.extra > 0 ? calcRub(res.extra) : 'нет';
+    const cmpEl = $('debtPlanCompare');
+    const av = res.strategy === 'avalanche' ? res : alt;
+    const sn = res.strategy === 'snowball' ? res : alt;
+    if (av && av.ok && sn && sn.ok) {
+      let cmp = 'Лавина: ' + av.months + ' мес., проценты ' + calcRub(av.totalInterest) +
+        ' · Снежный ком: ' + sn.months + ' мес., проценты ' + calcRub(sn.totalInterest);
+      const diff = sn.totalInterest - av.totalInterest;
+      if (diff > 0) cmp += ' — лавина выгоднее на ' + calcRub(diff) + '.';
+      else if (diff < 0) cmp += ' — снежный ком выгоднее на ' + calcRub(-diff) + '.';
+      else cmp += ' — по процентам одинаково.';
+      cmpEl.textContent = cmp;
+      cmpEl.hidden = false;
+    } else {
+      cmpEl.textContent = '';
+      cmpEl.hidden = true;
+    }
+    const box = $('debtPlanOrder');
+    clear(box);
+    res.order.forEach(function (o, idx) {
+      const row = document.createElement('div');
+      row.className = 'plan-order-row';
+      const n = document.createElement('span');
+      n.className = 'plan-order-idx';
+      n.textContent = String(idx + 1);
+      const name = document.createElement('span');
+      name.className = 'plan-order-name';
+      const b = document.createElement('b');
+      b.textContent = o.title;
+      name.appendChild(b);
+      name.appendChild(document.createTextNode(' · остаток ' + calcRub(o.left) +
+        (o.rateBp ? ' · ставка ' + formatRateBp(o.rateBp) + '%' : '') +
+        (o.monthlyPayment ? ' · платёж ' + calcRub(o.monthlyPayment) : ' · без платежа')));
+      const end = document.createElement('span');
+      end.className = 'plan-order-end';
+      end.textContent = 'мес. ' + o.payoffMonth + (o.payoffDate ? ' · ' + formatRuDate(o.payoffDate) : '');
+      row.appendChild(n);
+      row.appendChild(name);
+      row.appendChild(end);
+      box.appendChild(row);
+    });
+    $('debtPlanResult').hidden = false;
+  }
+
+  function submitDebtPlan(e) {
+    e.preventDefault();
+    const res = M.debtPayoffPlan(state.data, {
+      budget: $('debtPlanBudgetInput').value.trim(),
+      strategy: planStrategy
+    }, { today: M.todayStr() });
+    if (!res.ok) {
+      $('debtPlanResult').hidden = true;
+      showDebtPlanError(planErrorText(res));
+      if (res.error === 'budget' || res.error === 'minimum') $('debtPlanBudgetInput').focus();
+      return;
+    }
+    showDebtPlanError('');
+    const altStrategy = planStrategy === 'avalanche' ? 'snowball' : 'avalanche';
+    const alt = M.debtPayoffPlan(state.data, { budgetKopecks: res.budget, strategy: altStrategy }, { today: M.todayStr() });
+    renderDebtPlanResult(res, alt);
+  }
+
   function renderAll() {
     if (state.onStart) {
       $('welcome').hidden = true;
@@ -6960,6 +7064,19 @@
     ['calcAmountInput', 'calcRateInput', 'calcTermInput', 'calcEarlyInput', 'calcEarlyMonthInput'].forEach(function (id) {
       $(id).addEventListener('input', function () { if (!$('calcError').hidden) showCalcError(''); });
     });
+    // План погашения долгов (0.7.23)
+    $('debtPlanBtn').addEventListener('click', openDebtPlanDialog);
+    $('debtPlanForm').addEventListener('submit', submitDebtPlan);
+    $('debtPlanCancelBtn').addEventListener('click', function () { closeDialog($('debtPlanDialog')); });
+    $('debtPlanCloseBtn').addEventListener('click', function () { closeDialog($('debtPlanDialog')); });
+    $('debtPlanStrategySeg').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-pstrategy]');
+      if (!btn) return;
+      planStrategy = btn.dataset.pstrategy;
+      renderPlanSegs();
+      if (!$('debtPlanResult').hidden) $('debtPlanForm').requestSubmit();
+    });
+    $('debtPlanBudgetInput').addEventListener('input', function () { if (!$('debtPlanError').hidden) showDebtPlanError(''); });
     $('debtDirSeg').addEventListener('click', function (e) {
       const btn = e.target.closest('button[data-dir]');
       if (!btn) return;
@@ -7352,7 +7469,7 @@
     $('profileNameInput').addEventListener('input', function () { if (!$('profileError').hidden) showProfileError(''); });
 
     // Диалоги: клик по затемнению закрывает
-    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtForgiveDialog', 'debtPayDialog', 'creditCalcDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
+    ['txDialog', 'dataDialog', 'recDialog', 'budgetDialog', 'goalDialog', 'profilesDialog', 'profileDialog', 'accountsDialog', 'accountDialog', 'reconcileDialog', 'debtDialog', 'debtForgiveDialog', 'debtPayDialog', 'debtPlanDialog', 'creditCalcDialog', 'csvDialog', 'planDialog', 'reportDialog', 'settingsDialog', 'tplDialog', 'ratesDialog', 'displayCurrencyDialog', 'updateDialog', 'bankNotesDialog', 'importFolderDialog', 'csvHelpDialog'].forEach(function (id) {
       const d = $(id);
       if (d) d.addEventListener('click', function (e) {
         if (e.target !== d) return;

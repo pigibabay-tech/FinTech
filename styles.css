@@ -925,9 +925,10 @@ b { font-weight: 650; }
 
 .list-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
   margin-bottom: 10px;
 }
 .list-head h2 { margin: 0; font-size: 1.05rem; letter-spacing: -.01em; }
@@ -1984,6 +1985,40 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
   font-weight: 650;
   border-bottom: 1px solid var(--border);
 }
+
+/* ============================ План погашения долгов (0.7.23) ============================ */
+
+.plan-compare {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: .8rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.plan-order {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow: auto;
+  margin-top: 4px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.plan-order-row {
+  display: grid;
+  grid-template-columns: 22px 1.7fr 1fr;
+  gap: 6px;
+  padding: 5px 8px;
+  font-size: .76rem;
+  color: var(--muted);
+  align-items: baseline;
+}
+.plan-order-row span { min-width: 0; overflow-wrap: anywhere; }
+.plan-order-row b { color: var(--text); font-weight: 600; }
+.plan-order-idx { color: var(--muted); }
+.plan-order-end { text-align: right; }
 
 /* ============================ Итоги долгов на главной (0.7.22) ============================ */
 

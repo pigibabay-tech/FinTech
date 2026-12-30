@@ -224,6 +224,7 @@
         <div class="list-head">
           <h2>Долги и кредиты</h2>
           <span class="list-count" id="debtTotals"></span>
+          <button type="button" class="chip-btn" id="debtPlanBtn" title="План погашения долгов: лавина или снежный ком">План</button>
           <button type="button" class="chip-btn" id="creditCalcBtn">Калькулятор</button>
           <button type="button" class="chip-btn" id="addDebtBtn">+ Добавить</button>
         </div>
@@ -316,7 +317,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.22 · работает офлайн</div>
+      <div>FinTech 0.7.23 · работает офлайн</div>
     </footer>
   </div>
 
@@ -747,6 +748,53 @@
         <button type="button" class="btn btn-danger" id="debtForgiveConfirmBtn">Простить</button>
       </div>
     </div>
+  </dialog>
+
+  <!-- План погашения долгов (0.7.23) -->
+  <dialog id="debtPlanDialog" class="sheet" aria-labelledby="debtPlanTitle">
+    <form class="sheet-inner" id="debtPlanForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="debtPlanTitle">План погашения долгов</h2>
+        <button type="button" class="icon-btn ghost" id="debtPlanCloseBtn" aria-label="Закрыть">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <p class="note note-sm">Учитываются ваши долги «Я должен» с остатком. Бюджет — сколько всего в месяц вы готовы на них направлять; он не может быть меньше суммы ежемесячных платежей, указанных в долгах. Проценты считаются по ставке из долга, если она указана. Ничего не сохраняется.</p>
+      <div class="row-2">
+        <div>
+          <label class="field-label" for="debtPlanBudgetInput">Бюджет на месяц, ₽</label>
+          <input id="debtPlanBudgetInput" type="text" inputmode="decimal" class="field" placeholder="0" maxlength="24" autocomplete="off" aria-describedby="debtPlanError">
+        </div>
+        <div>
+          <span class="field-label">Стратегия</span>
+          <div class="type-seg" id="debtPlanStrategySeg" role="group" aria-label="Стратегия погашения">
+            <button type="button" data-pstrategy="avalanche" aria-pressed="true">Лавина</button>
+            <button type="button" data-pstrategy="snowball" aria-pressed="false">Снежный ком</button>
+          </div>
+        </div>
+      </div>
+      <p class="note note-sm" id="debtPlanStrategyHint">Лавина — сначала долг с самой высокой ставкой (обычно меньше переплата). Снежный ком — сначала самый маленький долг (быстрее становится легче). Когда долг закрыт, его платёж переходит на следующий.</p>
+      <div class="form-error" id="debtPlanError" role="alert" hidden></div>
+      <div class="sheet-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="debtPlanCancelBtn">Закрыть</button>
+        <button type="submit" class="btn btn-primary" id="debtPlanSubmitBtn">Построить план</button>
+      </div>
+      <div id="debtPlanResult" hidden>
+        <div class="calc-summary">
+          <div class="calc-row"><span>Срок</span><b id="planMonthsValue"></b></div>
+          <div class="calc-row"><span>Выход из долгов</span><b id="planPayoffValue"></b></div>
+          <div class="calc-row"><span>Всего выплат</span><b id="planTotalValue"></b></div>
+          <div class="calc-row"><span>Переплата (проценты)</span><b id="planInterestValue"></b></div>
+          <div class="calc-row"><span>Сверх платежей в месяц</span><b id="planExtraValue"></b></div>
+        </div>
+        <div class="plan-compare" id="debtPlanCompare" hidden></div>
+        <div class="calc-schedule-wrap">
+          <span class="field-label">Порядок погашения</span>
+          <div class="plan-order" id="debtPlanOrder"></div>
+        </div>
+      </div>
+    </form>
   </dialog>
 
   <!-- Кредитный калькулятор (0.7.21) -->
@@ -1330,7 +1378,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.22.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.23.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1414,7 +1462,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
           <span class="data-item-main">
             <span class="data-item-title">Обновление приложения</span>
-            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.22 · проверить обновления</span>
+            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.23 · проверить обновления</span>
           </span>
         </button>
         <button type="button" class="data-btn" id="dataProfilesBtn">
@@ -1498,7 +1546,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.22.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.23.</p>
     </div>
   </dialog>
 

@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.22'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.23'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -3941,6 +3941,136 @@
     return { owe: s.owe, lend: s.lend };
   }
 
+  // ============================ План погашения долгов (0.7.23) ============================
+
+  const DEBT_PAYOFF_MAX_MONTHS = 600; // горизонт плана — как максимум графика долга (50 лет)
+
+  /** Дата через n месяцев от anchor (день ограничивается длиной месяца; за 9999 годом — ''). */
+  function addMonthsStr(anchor, n) {
+    const d = parseDateStr(anchor);
+    if (!d) return anchor;
+    const total = d.getFullYear() * 12 + d.getMonth() + n;
+    const y = Math.floor(total / 12);
+    const m = (total % 12) + 1;
+    if (y > 9999) return '';
+    return y + '-' + pad2(m) + '-' + pad2(Math.min(d.getDate(), daysInMonth(y, m)));
+  }
+
+  /**
+   * План погашения долгов «Я должен» (0.7.23): лавина (сначала долги с самой
+   * высокой ставкой) или снежный ком (сначала самые маленькие по остатку).
+   * Вход: { budget | budgetKopecks — общий бюджет в месяц,
+   * strategy: 'avalanche' | 'snowball' (по умолчанию 'avalanche') };
+   * opts: { today }. Каждый активный долг получает свой ежемесячный платёж
+   * (минимум), остаток бюджета идёт на первый долг в порядке; закрытый долг
+   * освобождает свой платёж следующему (снежный ком/лавина с перебросом).
+   * Проценты — по ставке долга (rateBp, 0 — без процентов), помесячно с
+   * округлением до копейки. Возвращает { ok:true, strategy, budget, minimum,
+   * extra, months, payoffDate, totalLeft, totalPaid, totalInterest,
+   * order: [{ id, title, left, rateBp, monthlyPayment, payoffMonth, payoffDate,
+   * interest, paid }] (в порядке погашения), schedule: [{ month, date,
+   * payment, interest, left }] } или { ok:false, error: 'type' | 'budget' |
+   * 'minimum' | 'strategy' | 'no_debts' | 'too_long', minimum? }.
+   */
+  function debtPayoffPlan(data, input, opts) {
+    opts = opts || {};
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, error: 'type' };
+    let budget;
+    if (input.budgetKopecks !== undefined) {
+      if (!Number.isSafeInteger(input.budgetKopecks) || input.budgetKopecks <= 0 || input.budgetKopecks > MAX_AMOUNT_KOPECKS) return { ok: false, error: 'budget' };
+      budget = input.budgetKopecks;
+    } else {
+      budget = parseAmountToKopecks(input.budget);
+      if (budget === null) return { ok: false, error: 'budget' };
+    }
+    let strategy = 'avalanche';
+    if (input.strategy !== undefined && input.strategy !== null && input.strategy !== '') {
+      if (input.strategy !== 'avalanche' && input.strategy !== 'snowball') return { ok: false, error: 'strategy' };
+      strategy = input.strategy;
+    }
+    const t = isValidDateStr(opts.today) ? opts.today : todayStr();
+    const items = debtStatus(data, t).filter(function (x) { return x.direction === 'owe' && !x.done && x.left > 0; });
+    if (!items.length) return { ok: false, error: 'no_debts' };
+    let minimum = 0;
+    const debts = items.map(function (x) {
+      minimum += x.monthlyPayment || 0;
+      return {
+        id: x.id, title: x.title, left: x.left, rateBp: x.rateBp || 0,
+        monthlyPayment: x.monthlyPayment || 0, balance: x.left, interest: 0, paid: 0,
+        payoffMonth: 0, payoffDate: ''
+      };
+    });
+    if (budget < minimum) return { ok: false, error: 'minimum', minimum: minimum, budget: budget };
+    debts.sort(function (a, b) {
+      if (strategy === 'avalanche') {
+        if (b.rateBp !== a.rateBp) return b.rateBp - a.rateBp;
+        if (a.left !== b.left) return a.left - b.left;
+      } else {
+        if (a.left !== b.left) return a.left - b.left;
+        if (b.rateBp !== a.rateBp) return b.rateBp - a.rateBp;
+      }
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    });
+    let totalLeft = 0;
+    debts.forEach(function (it) { totalLeft += it.left; });
+    const schedule = [];
+    let totalPaid = 0;
+    let totalInterest = 0;
+    let month = 0;
+    function anyOpen() {
+      for (let i = 0; i < debts.length; i++) if (debts[i].balance > 0) return true;
+      return false;
+    }
+    while (anyOpen() && month < DEBT_PAYOFF_MAX_MONTHS) {
+      month += 1;
+      let monthInterest = 0;
+      for (let i = 0; i < debts.length; i++) {
+        const it = debts[i];
+        if (it.balance <= 0) continue;
+        const intr = Math.round(it.balance * it.rateBp / 120000);
+        if (intr > 0) { it.balance += intr; it.interest += intr; monthInterest += intr; }
+      }
+      let funds = budget;
+      // Обязательные ежемесячные платежи по всем открытым долгам.
+      for (let i = 0; i < debts.length; i++) {
+        const it = debts[i];
+        if (it.balance <= 0 || funds <= 0) continue;
+        const pay = Math.min(it.monthlyPayment, it.balance, funds);
+        if (pay > 0) { it.balance -= pay; it.paid += pay; totalPaid += pay; funds -= pay; }
+      }
+      // Свободные деньги (и платежи закрытых долгов) — на первый долг в порядке погашения.
+      for (let i = 0; i < debts.length && funds > 0; i++) {
+        const it = debts[i];
+        if (it.balance <= 0) continue;
+        const pay = Math.min(funds, it.balance);
+        it.balance -= pay; it.paid += pay; totalPaid += pay; funds -= pay;
+      }
+      totalInterest += monthInterest;
+      const dstr = addMonthsStr(t, month);
+      for (let i = 0; i < debts.length; i++) {
+        const it = debts[i];
+        if (it.balance <= 0 && !it.payoffMonth) { it.payoffMonth = month; it.payoffDate = dstr; }
+      }
+      let left = 0;
+      for (let i = 0; i < debts.length; i++) left += debts[i].balance;
+      schedule.push({ month: month, date: dstr, payment: budget - funds, interest: monthInterest, left: left });
+    }
+    if (anyOpen()) return { ok: false, error: 'too_long' };
+    const order = debts.map(function (it) {
+      return {
+        id: it.id, title: it.title, left: it.left, rateBp: it.rateBp,
+        monthlyPayment: it.monthlyPayment, payoffMonth: it.payoffMonth,
+        payoffDate: it.payoffDate, interest: it.interest, paid: it.paid
+      };
+    });
+    return {
+      ok: true, strategy: strategy, budget: budget, minimum: minimum, extra: budget - minimum,
+      months: month, payoffDate: schedule.length ? schedule[schedule.length - 1].date : '',
+      totalLeft: totalLeft, totalPaid: totalPaid, totalInterest: totalInterest,
+      order: order, schedule: schedule
+    };
+  }
+
   // ============================ Кредитный калькулятор (0.7.21) ============================
 
   const CREDIT_CALC_MAX_MONTHS = 600;
@@ -6138,7 +6268,7 @@
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
     parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtPaymentPreset, debtStatus, debtSummary,
-    debtActiveTotals, CREDIT_CALC_MAX_MONTHS, calcCredit,
+    debtActiveTotals, DEBT_PAYOFF_MAX_MONTHS, debtPayoffPlan, CREDIT_CALC_MAX_MONTHS, calcCredit,
     budgetAdvice, suggestCategory, toCsv, parseCsvTransactions, importCsvTransactions, parseXlsxTransactions,
     listTransactions, computeKpis, categoryBreakdown, subcategoryBreakdown, daysElapsed, averageDailySpend, seriesData,
     exportData, importData, loadData, saveData, clearData
