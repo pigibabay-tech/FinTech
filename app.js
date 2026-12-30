@@ -2731,7 +2731,8 @@
     $('planEmpty').hidden = status.items.length > 0;
     status.items.forEach(function (p) {
       const item = document.createElement('div');
-      item.className = 'plan-item plan-' + p.type;
+      // 0.7.36: отмеченный выполненным пункт — приглушённый (в конце списка).
+      item.className = 'plan-item plan-' + p.type + (p.done ? ' is-done' : '');
       const ic = document.createElement('span');
       ic.className = 'tx-icon';
       ic.style.setProperty('--cat-color', categoryColor(p.type, p.category));
@@ -2747,7 +2748,10 @@
       // 0.7.28: факт по плану (по его счёту или по всем) и подпись счёта.
       const factText = p.actual > 0 ? 'факт ' + fmt(p.actual) + (p.amount > 0 ? ' (' + pct(p.share) + ')' : '') + ' · ' : '';
       const accText = p.accountId ? ' · ' + accountName(p.accountId) : '';
-      sub.textContent = factText + periodText + accText + (p.comment ? ' · ' + p.comment : '');
+      // 0.7.36: день месяца платежа и отметка «выполнено».
+      const dayText = p.day ? ' · ' + p.day + '-го числа' : '';
+      const doneText = p.done ? ' · выполнен' : '';
+      sub.textContent = factText + periodText + dayText + accText + doneText + (p.comment ? ' · ' + p.comment : '');
       sub.title = sub.textContent;
       main.appendChild(title);
       main.appendChild(sub);
@@ -2756,6 +2760,17 @@
       amt.textContent = (p.type === 'income' ? '+' : '−') + fmt(p.amount);
       const actions = document.createElement('span');
       actions.className = 'budget-actions';
+      // 0.7.36: отметить пункт выполненным (вручную, без операции).
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'icon-btn ghost budget-act';
+      toggle.dataset.action = 'toggle';
+      toggle.dataset.id = p.id;
+      toggle.title = p.done ? 'Снять отметку «выполнено»' : 'Отметить выполненным';
+      toggle.setAttribute('aria-pressed', p.done ? 'true' : 'false');
+      toggle.setAttribute('aria-label', (p.done ? 'Снять отметку «выполнено» с плана ' : 'Отметить выполненным план ') + p.category);
+      toggle.appendChild(iconEl(p.done ? 'check' : 'circle'));
+      actions.appendChild(toggle);
       // 0.7.30: создать операцию по плану (тип, сумма, категория, счёт).
       const post = document.createElement('button');
       post.type = 'button';
@@ -2842,6 +2857,22 @@
     renderPlanForm();
   }
 
+  /** 0.7.36: варианты дня месяца для плана («Нет» + 1–31). */
+  function fillPlanDays() {
+    const sel = $('planDaySelect');
+    if (!sel || sel.options.length) return;
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = 'Нет';
+    sel.appendChild(none);
+    for (let d = 1; d <= 31; d++) {
+      const o = document.createElement('option');
+      o.value = String(d);
+      o.textContent = d + (d === 31 ? ' (в коротких месяцах — последний день)' : '-е число');
+      sel.appendChild(o);
+    }
+  }
+
   function openPlanDialog(id) {
     const pl = id ? findPlan(id) : null;
     state.planEditingId = pl ? pl.id : null;
@@ -2854,6 +2885,9 @@
     $('planAmountInput').value = pl ? formatAmountForInput(pl.amount) : '';
     $('planCommentInput').value = pl ? pl.comment : '';
     $('planMonthlyCheck').checked = pl ? pl.monthly : true;
+    fillPlanDays();
+    if ($('planDaySelect')) $('planDaySelect').value = (pl && pl.day) ? String(pl.day) : '';
+    if ($('planDoneCheck')) $('planDoneCheck').checked = !!(pl && pl.done);
     // 0.7.28: счёт плана — «Все счета» или один из активных (архивный — при правке).
     const accSel = $('planAccountSelect');
     if (accSel) {
@@ -2902,14 +2936,20 @@
     if (!pl.accountId || accSet || accountCurrencyById(state.formAccount) === M.BASE_CURRENCY) {
       $('amountInput').value = formatAmountForInput(amount);
     }
-    // Дата: сегодня для ежемесячного/текущего плана, иначе день внутри месяца плана.
+    // Дата: 0.7.36 — день плана (если задан) в нужном месяце, иначе сегодня/день
+    // внутри месяца плана (для пункта конкретного месяца).
     let date = today;
     if (!pl.monthly && pl.month && pl.month !== today.slice(0, 7)) {
       const y = Number(pl.month.slice(0, 4));
       const m = Number(pl.month.slice(5, 7));
       const dim = new Date(y, m, 0).getDate();
-      const day = Math.min(Number(today.slice(8, 10)) || 1, dim);
+      const day = Math.min(pl.day || (Number(today.slice(8, 10)) || 1), dim);
       date = pl.month + '-' + String(day).padStart(2, '0');
+    } else if (pl.day) {
+      const y = Number(today.slice(0, 4));
+      const m = Number(today.slice(5, 7));
+      const dim = new Date(y, m, 0).getDate();
+      date = today.slice(0, 7) + '-' + String(Math.min(pl.day, dim)).padStart(2, '0');
     }
     $('dateInput').value = date;
     renderForm();
@@ -2925,7 +2965,9 @@
       comment: $('planCommentInput').value,
       monthly: monthly,
       month: monthly ? '' : state.planMonth,
-      accountId: $('planAccountSelect') ? $('planAccountSelect').value : ''
+      accountId: $('planAccountSelect') ? $('planAccountSelect').value : '',
+      day: $('planDaySelect') ? $('planDaySelect').value : '',
+      done: $('planDoneCheck') ? $('planDoneCheck').checked : false
     };
     const now = Date.now();
     const res = state.planEditingId
@@ -2943,6 +2985,19 @@
     renderAll();
     updateDataDialog();
     toast(wasEdit ? 'План сохранён' : 'План добавлен');
+  }
+
+  /** 0.7.36: ручная отметка «выполнено» у пункта плана (не создаёт операций). */
+  function togglePlanDone(id) {
+    const pl = findPlan(id);
+    if (!pl) return;
+    const res = M.editPlan(state.data, id, { done: !pl.done }, { now: Date.now() });
+    if (!res.ok) { toast('Не удалось изменить план', 'error'); return; }
+    state.data = res.data;
+    persist();
+    renderAll();
+    updateDataDialog();
+    toast(res.plan.done ? 'План отмечен выполненным' : 'Отметка «выполнено» снята');
   }
 
   function deletePlanById(id) {
@@ -7777,6 +7832,7 @@
       const btn = e.target.closest('button[data-action]');
       if (!btn || !btn.dataset.id) return;
       if (btn.dataset.action === 'edit') openPlanDialog(btn.dataset.id);
+      else if (btn.dataset.action === 'toggle') togglePlanDone(btn.dataset.id);
       else if (btn.dataset.action === 'post') openPlanPostDialog(btn.dataset.id);
       else if (btn.dataset.action === 'delete') deletePlanById(btn.dataset.id);
     });

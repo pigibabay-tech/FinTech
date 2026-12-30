@@ -1692,6 +1692,8 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .plan-amount.income { color: var(--income); }
 .plan-amount.expense { color: var(--expense); }
 .plan-item .budget-actions { display: inline-flex; gap: 2px; flex: none; }
+.plan-item.is-done { opacity: .62; }
+.plan-item.is-done .plan-title { text-decoration: line-through; }
 
 .report-body { display: flex; flex-direction: column; gap: 12px; }
 .report-period { margin: 0; font-size: 1.05rem; letter-spacing: -.01em; }

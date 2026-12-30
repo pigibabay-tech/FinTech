@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.35'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.36'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -2830,6 +2830,10 @@
     if (typeof raw.accountId === 'string' && raw.accountId.trim() && validAccountId(raw.accountId.trim())) {
       out.accountId = raw.accountId.trim();
     }
+    // 0.7.36: необязательный день месяца (1–31) и ручная отметка «выполнено».
+    const dayNum = Number(raw.day);
+    if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 31) out.day = dayNum;
+    if (raw.done === true) out.done = true;
     return out;
   }
 
@@ -2880,11 +2884,21 @@
       if (acc && !validAccountId(acc)) return { ok: false, error: 'account' };
       accountId = acc;
     }
+    // 0.7.36: необязательный день месяца платежа (1–31; 0/''/пусто — без дня).
+    let day = 0;
+    if (input.day !== undefined && input.day !== null && input.day !== '' && input.day !== 0 && input.day !== '0') {
+      const d = Number(input.day);
+      if (!Number.isInteger(d) || d < 1 || d > 31) return { ok: false, error: 'day' };
+      day = d;
+    }
+    const done = input.done === true || input.done === 'true' || input.done === 1;
     const now = opts.now !== undefined ? opts.now : Date.now();
     const createdAt = opts.createdAt !== undefined ? opts.createdAt : now;
     const id = (opts.id !== undefined && String(opts.id).trim()) ? String(opts.id).trim() : generateId(now);
     const plan = { id, type, amount, category, comment, monthly, month, createdAt };
     if (accountId) plan.accountId = accountId;
+    if (day) plan.day = day;
+    if (done) plan.done = true;
     return { ok: true, plan: plan };
   }
 
@@ -2930,7 +2944,10 @@
       comment: patch.comment !== undefined ? patch.comment : prev.comment,
       monthly: patch.monthly !== undefined ? !!patch.monthly : prev.monthly,
       month: patch.month !== undefined ? patch.month : prev.month,
-      accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || '')
+      accountId: patch.accountId !== undefined ? patch.accountId : (prev.accountId || ''),
+      // 0.7.36: день месяца и отметка «выполнено» (patch.done: false снимает отметку).
+      day: patch.day !== undefined ? patch.day : (prev.day || 0),
+      done: patch.done !== undefined ? !!patch.done : !!prev.done
     };
     if (patch.amountKopecks !== undefined) merged.amountKopecks = patch.amountKopecks;
     else if (patch.amount !== undefined) merged.amount = patch.amount;
@@ -4926,8 +4943,24 @@
       if (pl.type === 'income') plannedIncome += pl.amount;
       else plannedExpense += pl.amount;
       const actual = actualForPlan(pl, monthTxs);
-      const out = Object.assign({}, pl, { actual: actual, share: pl.amount > 0 ? actual / pl.amount : 0 });
+      const out = Object.assign({}, pl, {
+        actual: actual, share: pl.amount > 0 ? actual / pl.amount : 0,
+        day: pl.day || 0, done: !!pl.done
+      });
       return out;
+    });
+    // 0.7.36: порядок — по дню месяца (без дня — в конце), выполненные — внизу;
+    // внутри группы сохраняется порядок добавления.
+    const orderIndex = Object.create(null);
+    activeItems.forEach(function (pl, i) { orderIndex[pl.id] = i; });
+    items.sort(function (a, b) {
+      if (a.done !== b.done) return a.done ? 1 : -1;
+      if (a.day !== b.day) {
+        if (!a.day) return 1;
+        if (!b.day) return -1;
+        return a.day - b.day;
+      }
+      return orderIndex[a.id] - orderIndex[b.id];
     });
     return {
       key: key,
@@ -5019,6 +5052,8 @@
         const pl = plans[i];
         if (!pl.monthly && pl.month !== key) continue;
         if (pl.accountId && !countableOf(pl.accountId)) continue;
+        // 0.7.36: пункт, отмеченный выполненным вручную, деньги не резервирует.
+        if (pl.done) continue;
         const cat = String(pl.category || '').toLowerCase();
         const gk = pl.type + '|' + (pl.accountId || '') + '|' + cat;
         if (!groups[gk]) groups[gk] = { type: pl.type, accountId: pl.accountId || '', cat: cat, amount: 0 };
@@ -5988,6 +6023,9 @@
         const pl = { id: p.id, type: p.type, amount: p.amount, category: p.category, comment: p.comment, monthly: p.monthly, month: p.month, createdAt: p.createdAt };
         // 0.7.31: привязка к счёту не должна теряться в бэкапе/экспорте.
         if (p.accountId) pl.accountId = p.accountId;
+        // 0.7.36: день месяца и отметка «выполнено» тоже сохраняются в экспорте.
+        if (p.day) pl.day = p.day;
+        if (p.done) pl.done = true;
         return pl;
       });
     }
