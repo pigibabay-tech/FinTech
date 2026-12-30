@@ -5466,8 +5466,8 @@
     });
   }
 
-  /** 0.7.56: поле суммы и курс — по выбранной валюте долга. */
-  function renderDebtCurrency() {
+  /** 0.7.56: поле суммы и курс — по выбранной валюте долга. 0.7.60: при смене валюты курс подставляется заново (или очищается). */
+  function renderDebtCurrency(resetRate) {
     const sel = $('debtCurrencySelect');
     const cur = sel ? sel.value : M.BASE_CURRENCY;
     const fx = cur && cur !== M.BASE_CURRENCY;
@@ -5476,10 +5476,10 @@
     if (fx) {
       if ($('debtFxAmountLabel')) $('debtFxAmountLabel').textContent = 'Сумма в ' + cur;
       const rateInput = $('debtFxRateInput');
-      if (rateInput && !String(rateInput.value || '').trim()) {
+      if (rateInput && (resetRate === true || !String(rateInput.value || '').trim())) {
         const r = M.loadRates(getStorage());
         const rate = r && r.rates && r.rates[cur] ? r.rates[cur] : 0;
-        if (rate) rateInput.value = M.formatRate(rate);
+        rateInput.value = rate ? M.formatRate(rate) : '';
       }
     }
   }
@@ -5671,9 +5671,15 @@
     // 0.7.59: у аннуитета часть платежа — проценты, остальное уменьшает долг.
     state.debtPayInterest = st.annuity ? (pr.interestKopecks || 0) : 0;
     state.debtPayAnnuity = !!st.annuity;
-    $('debtPayNote').textContent = d.direction === 'owe'
-      ? 'Платёж создаст обычную операцию-расход (категория «Другое»), долг уменьшится на сумму платежа.'
-      : 'Возврат создаст обычную операцию-доход (категория «Возврат»), долг уменьшится на сумму платежа.';
+    if (st.annuity) {
+      $('debtPayNote').textContent = d.direction === 'owe'
+        ? 'Платёж создаст обычную операцию-расход (категория «Другое»); долг уменьшится на часть платежа без процентов.'
+        : 'Возврат создаст обычную операцию-доход (категория «Возврат»); долг уменьшится на часть платежа без процентов.';
+    } else {
+      $('debtPayNote').textContent = d.direction === 'owe'
+        ? 'Платёж создаст обычную операцию-расход (категория «Другое»), долг уменьшится на сумму платежа.'
+        : 'Возврат создаст обычную операцию-доход (категория «Возврат»), долг уменьшится на сумму платежа.';
+    }
     updateDebtPayInterestNote();
     showDebtPayError('');
     openDialog($('debtPayDialog'), $('debtPayAmountInput'));
@@ -7074,6 +7080,11 @@
   function deleteAccountById(id) {
     const acc = accountsNow().find(function (a) { return a.id === id; });
     if (!acc) return;
+    // 0.7.60: последний активный счёт не удаляется — проверяем до подтверждения.
+    if (!acc.archived && !accountsNow().some(function (a) { return a.id !== id && !a.archived; })) {
+      toast(accountErrorText('last'), 'error');
+      return;
+    }
     // 0.7.60: счёт с операциями удаляется вместе с ними — с явным подтверждением и списком.
     const usage = M.accountUsage(state.data, id);
     let force = false;
@@ -8119,7 +8130,7 @@
       }
     });
     $('debtForm').addEventListener('submit', saveDebt);
-    $('debtCurrencySelect').addEventListener('change', renderDebtCurrency);
+    $('debtCurrencySelect').addEventListener('change', function () { renderDebtCurrency(true); });
     $('debtCancelBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
     $('debtCloseBtn').addEventListener('click', function () { closeDialog($('debtDialog')); });
     $('debtForgiveBtn').addEventListener('click', openDebtForgiveDialog);

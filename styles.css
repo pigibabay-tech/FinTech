@@ -1181,7 +1181,7 @@ b { font-weight: 650; }
   white-space: nowrap;
 }
 .debt-dir.is-lend { color: var(--income); }
-.debt-nums { flex: none; font-size: .84rem; font-weight: 650; white-space: nowrap; }
+.debt-nums { flex: 0 1 auto; min-width: 0; font-size: .84rem; font-weight: 650; white-space: nowrap; }
 .debt-item.is-done .bar-fill { background: var(--income); }
 .debt-item.is-done .debt-left { color: var(--income); }
 .debt-item.is-overdue .debt-left { color: var(--expense); }
@@ -1223,7 +1223,7 @@ b { font-weight: 650; }
 @media (max-width: 640px) {
   .debt-act { width: 44px; height: 44px; }
   .debt-head { flex-wrap: wrap; }
-  .debt-nums { white-space: normal; text-align: right; }
+  .debt-nums { flex-basis: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
   .debt-foot { flex-wrap: wrap; }
 }
 .debt-bar {
@@ -1580,6 +1580,7 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 }
 .field::placeholder { color: var(--muted); }
 .field:focus { border-color: var(--accent); }
+textarea.field { height: auto; min-height: 76px; padding: 10px 12px; line-height: 1.35; resize: vertical; }
 
 .quick-dates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
 .quick-date {

@@ -10945,12 +10945,13 @@ test('0.7.56: долг в валюте — сумма/курс, рубли по 
   assert.equal(e.debt.fxAmount, undefined);
   // нормализация: валидная тройка сохраняется, битая — опускается
   const raw = { id: 'x', title: 'T', direction: 'owe', principal: 4500000, paid: 0, date: '2026-12-01', createdAt: 1, currency: 'USD', fxAmount: 50000, rate: RATE90 };
-  const norm = F.normalizeData({ transactions: [], debts: [raw, Object.assign({}, raw, { id: 'y', rate: 0 }), Object.assign({}, raw, { id: 'z', currency: 'XXX' })] });
+  const norm = F.normalizeData({ transactions: [], debts: [raw, Object.assign({}, raw, { id: 'y', rate: 0 }), Object.assign({}, raw, { id: 'z', currency: 'XXX' }), Object.assign({}, raw, { id: 'w', rate: F.MAX_RATE + 1 })] });
   assert.equal(norm.debts[0].currency, 'USD');
   assert.equal(norm.debts[0].fxAmount, 50000);
   assert.equal(norm.debts[0].rate, RATE90);
   assert.equal(norm.debts[1].currency, undefined);
   assert.equal(norm.debts[2].currency, undefined);
+  assert.equal(norm.debts[3].currency, undefined);
 });
 
 test('smoke 0.7.56: поля валюты в форме долга, подписи в списке, ошибки и доки', () => {
@@ -10960,9 +10961,9 @@ test('smoke 0.7.56: поля валюты в форме долга, подпис
   ['debtCurrencySelect', 'debtPrincipalWrap', 'debtFxWrap', 'debtFxAmountInput', 'debtFxRateInput'].forEach((id) => {
     assert.ok(html.includes('id="' + id + '"'), 'разметка: ' + id);
   });
-  assert.ok(app.includes('function fillDebtCurrencies()') && app.includes('function renderDebtCurrency()'), 'app: функции валюты долга');
+  assert.ok(app.includes('function fillDebtCurrencies()') && app.includes('function renderDebtCurrency(resetRate)'), 'app: функции валюты долга');
   assert.ok(app.includes("currency: $('debtCurrencySelect') ? $('debtCurrencySelect').value : ''") && app.includes("fxAmount: $('debtFxAmountInput') ? $('debtFxAmountInput').value : ''") && app.includes("fxRate: $('debtFxRateInput') ? $('debtFxRateInput').value : ''"), 'app: saveDebt передаёт тройку');
-  assert.ok(app.includes("$('debtCurrencySelect').addEventListener('change', renderDebtCurrency);"), 'app: смена валюты перерисовывает поля');
+  assert.ok(app.includes("$('debtCurrencySelect').addEventListener('change', function () { renderDebtCurrency(true); });"), 'app: смена валюты перерисовывает поля и пересчитывает курс');
   assert.ok(app.includes("(d.currency ? ' (' + M.formatForeign(d.fxAmount, d.currency) + ')' : '')") && app.includes("if (d.currency && d.leftFx !== null && d.leftFx !== undefined) text += ' (' + M.formatForeign(d.leftFx, d.currency) + ')'"), 'app: суммы в валюте в списке');
   ['currency', 'fxAmount', 'fxRate'].forEach((code) => {
     assert.ok(app.includes("if (code === '" + code + "') return"), 'app: текст ошибки ' + code);
@@ -11061,6 +11062,10 @@ test('0.7.58: расписание платежей долга — разбор,
   const many = [];
   for (let i = 0; i < 121; i++) many.push('01.01.2027 100');
   assert.equal(F.parseDebtScheduleText(many.join('\n')).ok, false);
+  // ровно 120 строк — допустимо (граница лимита)
+  const exact = [];
+  for (let i = 0; i < 120; i++) exact.push('01.01.2027 100');
+  assert.equal(F.parseDebtScheduleText(exact.join('\n')).ok, true);
   // долг с расписанием
   let d = F.emptyData();
   let r = F.addDebt(d, { title: 'Рассрочка', direction: 'owe', principal: '30000', date: '2026-12-31', schedule: '15.02.2027 10000\n15.01.2027 10000\n15.03.2027 10000' }, { now: 1, id: 'd1' });
@@ -11147,10 +11152,13 @@ test('0.7.59: сборка долга с аннуитетом — проверк
   const noMonthly = F.addDebt(F.emptyData(), { title: 'К', direction: 'owe', principal: '1000', rate: '12', annuity: true }, { now: 1, today: '2026-01-10' });
   assert.equal(noMonthly.ok, false);
   assert.equal(noMonthly.error, 'annuity');
-  // своё расписание с аннуитетом не сочетается
+  // своё расписание с аннуитетом не сочетается (в т.ч. когда ежемесячный платёж не указан — ошибка всё равно schedule)
   const withSched = F.addDebt(F.emptyData(), { ...base, annuity: true, schedule: '10.02.2027 1000' }, { now: 1, today: '2026-01-10' });
   assert.equal(withSched.ok, false);
   assert.equal(withSched.error, 'schedule');
+  const withSchedNoMonthly = F.addDebt(F.emptyData(), { title: 'К', direction: 'owe', principal: '1000', rate: '12', annuity: true, schedule: '10.02.2027 1000' }, { now: 1, today: '2026-01-10' });
+  assert.equal(withSchedNoMonthly.ok, false);
+  assert.equal(withSchedNoMonthly.error, 'schedule');
 });
 
 test('0.7.59: график аннуитета — проценты на остаток, разбивка, итог процентов, нехватка платежа', () => {
@@ -11169,6 +11177,10 @@ test('0.7.59: график аннуитета — проценты на оста
   assert.equal(st.payoffDate, st.schedule[st.schedule.length - 1].date);
   assert.ok(st.schedule.length > 10 && st.schedule.length <= 600);
   assert.equal(st.annuityInsufficient, false);
+  // округление процентов: 100060 × 1% = 1000,6 → round = 1001 (не floor 1000)
+  const roundCase = F.addDebt(F.emptyData(), { title: 'Округление', direction: 'owe', principalKopecks: 100060, rateBp: 1200, monthlyPaymentKopecks: 10000, paymentDay: 10, date: '2026-01-10', annuity: true }, { now: 1, today: '2026-01-10' });
+  assert.equal(F.debtStatus(roundCase.data, '2026-01-10')[0].schedule[0].interest, 1001);
+  assert.equal(F.debtStatus(roundCase.data, '2026-01-10')[0].schedule[0].principal, 8999);
   // платёж меньше процентов — график не строится, флаг нехватки
   const low = F.addDebt(F.emptyData(), { title: 'Мало', direction: 'owe', principalKopecks: 100000, rateBp: 1200, monthlyPaymentKopecks: 500, paymentDay: 10, date: '2026-01-10', annuity: true }, { now: 1, today: '2026-01-10' });
   const lst = F.debtStatus(low.data, '2026-01-10')[0];
@@ -11177,6 +11189,12 @@ test('0.7.59: график аннуитета — проценты на оста
   assert.deepEqual(lst.schedule, []);
   assert.equal(lst.interestTotal, 0);
   assert.equal(lst.nextPayment, null);
+  // платёж ровно равен процентам — тоже «не хватает» (основной долг не уменьшается)
+  const eqLow = F.addDebt(F.emptyData(), { title: 'Равно', direction: 'owe', principalKopecks: 100000, rateBp: 1200, monthlyPaymentKopecks: 1000, paymentDay: 10, date: '2026-01-10', annuity: true }, { now: 1, today: '2026-01-10' });
+  const elst = F.debtStatus(eqLow.data, '2026-01-10')[0];
+  assert.equal(elst.annuityInsufficient, true);
+  assert.deepEqual(elst.schedule, []);
+  assert.equal(elst.interestTotal, 0);
 });
 
 test('0.7.59: платёж по аннуитету — проценты из платежа, остаток в основной долг, дата графика сдвигается', () => {
@@ -11206,6 +11224,10 @@ test('0.7.59: платёж по аннуитету — проценты из п�
   // больше остатка с процентами — overpay
   const st2 = F.debtStatus(p2.data, '2026-03-10')[0];
   const monthInt = Math.round(st2.left * 1200 / 120000);
+  // ровно сумма процентов — тоже ошибка: долг не уменьшится
+  const eq = F.addDebtPayment(p2.data, 'a1', { amountKopecks: monthInt, date: '2026-03-10' }, { now: 45, today: '2026-03-10' });
+  assert.equal(eq.ok, false);
+  assert.equal(eq.error, 'interest');
   const over = F.addDebtPayment(p2.data, 'a1', { amountKopecks: st2.left + monthInt + 1, date: '2026-03-10' }, { now: 5, today: '2026-03-10' });
   assert.equal(over.ok, false);
   assert.equal(over.error, 'overpay');
@@ -11399,6 +11421,13 @@ test('smoke 0.7.60: удаление счёта с операциями, кно�
   assert.ok(app.includes('{ force: force }') && app.includes('force = true'), 'app: удаление с операциями');
   assert.ok(app.includes("$('reconcileZeroBtn')"), 'app: обработчик кнопки «В ноль»');
   assert.ok(!app.includes('reconcile.hidden = true'), 'app: сверка доступна и у архивного счёта');
+  // правки по QA 0.7.60: удаление последнего активного до подтверждения, текст аннуитета, курс при смене валюты
+  assert.ok(app.includes('if (!acc.archived && !accountsNow().some(function (a) { return a.id !== id && !a.archived; }))'), 'app: последний активный счёт проверяется до подтверждения');
+  assert.ok(app.includes('долг уменьшится на часть платежа без процентов'), 'app: текст платежа по аннуитету');
+  assert.ok(app.includes("rateInput.value = rate ? M.formatRate(rate) : '';"), 'app: курс очищается, если у новой валюты курса нет');
+  const styles = read('styles.css');
+  assert.ok(styles.includes('textarea.field { height: auto; min-height: 76px;'), 'стили: textarea расписания не сжата до строки');
+  assert.ok(styles.includes('.debt-nums { flex-basis: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }'), 'стили: суммы долга переносятся на 390px');
   const flat = readme.replace(/\s+/g, ' ');
   assert.ok(flat.includes('Удаление счёта с операциями (0.7.60)'), 'README: удаление счёта с операциями');
   assert.ok(dev.includes('## Версия 0.7.60'), 'DEVELOPMENT: раздел 0.7.60');
