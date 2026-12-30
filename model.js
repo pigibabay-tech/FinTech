@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.30'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.31'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -828,6 +828,12 @@
     const acc = normalizeAccounts(accounts);
     if (acc) out.accounts = acc;
     const pl = normalizePlanList(plans);
+    // 0.7.31: план привязывается только к существующему рублёвому счёту;
+    // висячая/недопустимая привязка (удалённый или валютный счёт) снимается.
+    const planAccOk = Object.create(null);
+    planAccOk[DEFAULT_ACCOUNT_ID] = true;
+    (acc || []).forEach(function (a) { planAccOk[a.id] = accountCurrencyOf(a) === BASE_CURRENCY; });
+    pl.forEach(function (p) { if (p.accountId && planAccOk[p.accountId] !== true) delete p.accountId; });
     if (pl.length) out.plans = pl;
     const st = normalizeSettings(settings);
     if (st) out.settings = st;
@@ -2506,6 +2512,8 @@
     if (base.recurring.some(function (r) {
       return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
     })) return true;
+    // 0.7.31: счёт, к которому привязан план, тоже считается используемым.
+    if ((base.plans || []).some(function (p) { return p.accountId === id; })) return true;
     return (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
   }
 
@@ -2586,7 +2594,8 @@
       return (t.accountId || DEFAULT_ACCOUNT_ID) === id || (t.type === 'transfer' && t.toAccountId === id);
     }) || base.recurring.some(function (r) {
       return (r.accountId || DEFAULT_ACCOUNT_ID) === id || (r.type === 'transfer' && r.toAccountId === id);
-    }) || (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
+    }) || (base.plans || []).some(function (p) { return p.accountId === id; }) ||
+      (base.templates || []).some(function (t) { return (t.accountId || DEFAULT_ACCOUNT_ID) === id; });
     if (used) return { ok: false, error: 'in_use' };
     if (!acc.archived && !list.some(function (a) { return a.id !== id && !a.archived; })) {
       return { ok: false, error: 'last' };
@@ -2777,7 +2786,8 @@
     if (list.length >= MAX_PLANS) return { ok: false, error: 'limit' };
     const built = buildPlan(input, opts);
     if (!built.ok) return built;
-    if (built.plan.accountId && !planAccountExists(base, built.plan.accountId)) return { ok: false, error: 'account' };
+    // 0.7.31: план привязывается только к существующему активному рублёвому счёту.
+    if (built.plan.accountId && !planAccountAllowed(base, built.plan.accountId, false)) return { ok: false, error: 'account' };
     return {
       ok: true,
       data: composeData(base.transactions, base.recurring, base.budgets, base.goals, base.categories, base.accounts, list.concat([built.plan]), base.settings, extrasOf(base)),
@@ -2788,6 +2798,15 @@
   /** Есть ли счёт с таким id в данных (включая «Основной»). */
   function planAccountExists(base, accountId) {
     return listAccounts(base).some(function (a) { return a.id === accountId; });
+  }
+
+  /** 0.7.31: можно ли привязать план к счёту — существует, рублёвый, не в архиве (или архив разрешён). */
+  function planAccountAllowed(base, accountId, allowArchived) {
+    const acc = listAccounts(base).find(function (a) { return a.id === accountId; });
+    if (!acc) return false;
+    if (accountCurrencyOf(acc) !== BASE_CURRENCY) return false;
+    if (acc.archived && !allowArchived) return false;
+    return true;
   }
 
   function editPlan(data, id, patch, opts) {
@@ -2814,7 +2833,10 @@
       createdAt: prev.createdAt
     });
     if (!built.ok) return built;
-    if (built.plan.accountId && !planAccountExists(base, built.plan.accountId)) return { ok: false, error: 'account' };
+    // 0.7.31: новая привязка — только активный рублёвый счёт; прежняя архивная сохраняется.
+    if (built.plan.accountId && !planAccountAllowed(base, built.plan.accountId, built.plan.accountId === (prev.accountId || ''))) {
+      return { ok: false, error: 'account' };
+    }
     built.plan.createdAt = prev.createdAt;
     const plans = list.slice();
     plans[idx] = built.plan;
@@ -4640,7 +4662,9 @@
    * plannedIncome, plannedExpense, plannedBalance, actualIncome, actualExpense,
    * actualBalance, incomeShare, expenseShare }. У пункта items может быть
    * accountId (0.7.28): тогда actual и share считаются только по его счёту,
-   * без accountId — по всем операциям месяца.
+   * без accountId — по всем операциям месяца. 0.7.31: actual — только
+   * операции того же типа и категории пункта (с учётом частей разбивки,
+   * регистр не важен), общие actualIncome/actualExpense — по всем операциям.
    */
   function planStatus(data, view) {
     const base = normalizeData(data);
@@ -4651,25 +4675,28 @@
     const activeItems = (base.plans || []).filter(function (pl) { return pl.monthly || pl.month === key; });
     const monthTxs = listTransactions(base, { view: { mode: 'month', anchor: anchor } });
     const k = computeKpis(monthTxs);
-    // 0.7.28: у плана может быть счёт — тогда факт (actual/share) считается
-    // только по операциям этого счёта; без счёта — по всем (как раньше).
-    const byAcc = Object.create(null);
-    const kpiFor = function (accId) {
-      if (!accId) return k;
-      if (!byAcc[accId]) {
-        byAcc[accId] = computeKpis(monthTxs.filter(function (t) {
-          return t.type !== 'transfer' && (t.accountId || DEFAULT_ACCOUNT_ID) === accId;
-        }));
+    // 0.7.31: факт пункта — операции того же типа и категории (части
+    // разбивки учитываются) и только по счёту плана, если он задан.
+    const actualForPlan = function (pl, txList) {
+      const cat = String(pl.category || '').toLowerCase();
+      let sum = 0;
+      for (let i = 0; i < txList.length; i++) {
+        const t = txList[i];
+        if (t.type !== pl.type) continue;
+        if (pl.accountId && (t.accountId || DEFAULT_ACCOUNT_ID) !== pl.accountId) continue;
+        const parts = txCategoryParts(t);
+        for (let j = 0; j < parts.length; j++) {
+          if (String(parts[j].category || '').toLowerCase() === cat) sum += parts[j].amount;
+        }
       }
-      return byAcc[accId];
+      return sum;
     };
     let plannedIncome = 0;
     let plannedExpense = 0;
     const items = activeItems.map(function (pl) {
       if (pl.type === 'income') plannedIncome += pl.amount;
       else plannedExpense += pl.amount;
-      const kk = kpiFor(pl.accountId || '');
-      const actual = pl.type === 'income' ? kk.income : kk.expense;
+      const actual = actualForPlan(pl, monthTxs);
       const out = Object.assign({}, pl, { actual: actual, share: pl.amount > 0 ? actual / pl.amount : 0 });
       return out;
     });
@@ -4691,9 +4718,11 @@
   /**
    * «Свободные деньги» на текущий период: остаток на учитываемых счетах
    * («Всего на счетах») + ожидаемые регулярные платежи/доходы с завтра до
-   * конца периода (сегодняшние уже в остатке) − оставшаяся часть плана на
-   * текущий месяц (0.7.29: план − факт по каждому пункту, но не меньше 0;
-   * план на исключённом/архивном счёте не учитывается; поля plannedIncome,
+   * конца периода (сегодняшние уже в остатке) − оставшаяся часть плана
+   * (0.7.29; 0.7.31: только в месячном виде, факт — по категории и счёту
+   * плана и только по учитываемым счетам, ожидаемые регулярные платежи той же
+   * категории/счёта уменьшают остаток плана, чтобы не считать дважды; план на
+   * исключённом/архивном счёте не учитывается; поля plannedIncome,
    * plannedExpense, plannedNet — сколько осталось по плану). Возвращает
    * объект с active/reason; для прошедшего/будущего периода и «Дня»
    * active:false.
@@ -4709,19 +4738,21 @@
     const bal = accountBalances(base, rates);
     let upcomingIncome = 0;
     let upcomingExpense = 0;
+    let upcomingItems = [];
+    // 0.7.12: свободные деньги — только по учитываемым счетам (как в balance):
+    // доход/расход на исключённом или архивном счёте пул не меняет; перевод
+    // учитываемый → исключённый уменьшает пул, обратный — увеличивает.
+    const accMap = Object.create(null);
+    listAccounts(base).forEach(function (a) { accMap[a.id] = a; });
+    const countableOf = function (id) {
+      const a = accMap[id || DEFAULT_ACCOUNT_ID];
+      return !!a && !a.excluded && !a.archived;
+    };
     if (t < p.end) {
       const from = addDaysStr(t, 1);
       const days = Math.round((parseDateStr(p.end).getTime() - parseDateStr(from).getTime()) / 86400000);
       const f = recurringForecast(base, from, { days: days });
-      // 0.7.12: свободные деньги — только по учитываемым счетам (как в balance):
-      // доход/расход на исключённом или архивном счёте пул не меняет; перевод
-      // учитываемый → исключённый уменьшает пул, обратный — увеличивает.
-      const accMap = Object.create(null);
-      listAccounts(base).forEach(function (a) { accMap[a.id] = a; });
-      const countableOf = function (id) {
-        const a = accMap[id || DEFAULT_ACCOUNT_ID];
-        return !!a && !a.excluded && !a.archived;
-      };
+      upcomingItems = f.items;
       for (let i = 0; i < f.items.length; i++) {
         const it = f.items[i];
         if (it.type === 'income') {
@@ -4738,21 +4769,59 @@
     }
     const daysLeft = Math.max(1, p.days - daysElapsed(view, t, ms) + 1);
     const upcomingNet = upcomingIncome - upcomingExpense;
-    // 0.7.29: оставшаяся часть плана на текущий месяц (план − факт, не меньше 0).
-    const ps = planStatus(base, { mode: 'month', anchor: t });
-    const accMap2 = Object.create(null);
-    listAccounts(base).forEach(function (a) { accMap2[a.id] = a; });
+    // 0.7.29: оставшаяся часть плана; 0.7.31: только для месячного вида
+    // (неделя/год — план к другому горизонту не относится), факт — по
+    // категории и счёту пункта по учитываемым счетам, ожидаемые регулярные
+    // платежи того же типа/категории/счёта засчитываются в факт (без двойного
+    // счёта план + регулярные).
     let plannedIncome = 0;
     let plannedExpense = 0;
-    for (let i = 0; i < ps.items.length; i++) {
-      const pl = ps.items[i];
-      if (pl.accountId) {
-        const a = accMap2[pl.accountId];
-        if (!a || a.excluded || a.archived) continue;
+    if (p.mode === 'month') {
+      const key = p.start.slice(0, 7);
+      const monthTxs = listTransactions(base, { view: { mode: 'month', anchor: t } });
+      const countableTxs = monthTxs.filter(function (tx) {
+        return countableOf(tx.accountId || DEFAULT_ACCOUNT_ID);
+      });
+      // 0.7.31: пункты одного типа, категории и счёта (включая «Все счета»)
+      // считаются одной группой: план группы − факт группы, не меньше 0.
+      const groups = Object.create(null);
+      const plans = base.plans || [];
+      for (let i = 0; i < plans.length; i++) {
+        const pl = plans[i];
+        if (!pl.monthly && pl.month !== key) continue;
+        if (pl.accountId && !countableOf(pl.accountId)) continue;
+        const cat = String(pl.category || '').toLowerCase();
+        const gk = pl.type + '|' + (pl.accountId || '') + '|' + cat;
+        if (!groups[gk]) groups[gk] = { type: pl.type, accountId: pl.accountId || '', cat: cat, amount: 0 };
+        groups[gk].amount += pl.amount;
       }
-      const left = Math.max(0, pl.amount - (pl.actual || 0));
-      if (pl.type === 'income') plannedIncome += left;
-      else plannedExpense += left;
+      const gkeys = Object.keys(groups);
+      for (let i = 0; i < gkeys.length; i++) {
+        const g = groups[gkeys[i]];
+        let actual = 0;
+        for (let j = 0; j < countableTxs.length; j++) {
+          const tx = countableTxs[j];
+          if (tx.type !== g.type) continue;
+          if (g.accountId && (tx.accountId || DEFAULT_ACCOUNT_ID) !== g.accountId) continue;
+          const parts = txCategoryParts(tx);
+          for (let k2 = 0; k2 < parts.length; k2++) {
+            if (String(parts[k2].category || '').toLowerCase() === g.cat) actual += parts[k2].amount;
+          }
+        }
+        let covered = 0;
+        for (let j = 0; j < upcomingItems.length; j++) {
+          const it = upcomingItems[j];
+          if (it.type !== g.type) continue;
+          if (String(it.category || '').toLowerCase() !== g.cat) continue;
+          const accId = it.accountId || DEFAULT_ACCOUNT_ID;
+          if (g.accountId) { if (accId !== g.accountId) continue; }
+          else if (!countableOf(accId)) continue;
+          covered += it.amount;
+        }
+        const left = Math.max(0, g.amount - actual - covered);
+        if (g.type === 'income') plannedIncome += left;
+        else plannedExpense += left;
+      }
     }
     const plannedNet = plannedIncome - plannedExpense;
     const free = bal.total + upcomingNet + plannedNet;
@@ -5683,7 +5752,10 @@
     }
     if (base.plans && base.plans.length) {
       out.plans = base.plans.map(function (p) {
-        return { id: p.id, type: p.type, amount: p.amount, category: p.category, comment: p.comment, monthly: p.monthly, month: p.month, createdAt: p.createdAt };
+        const pl = { id: p.id, type: p.type, amount: p.amount, category: p.category, comment: p.comment, monthly: p.monthly, month: p.month, createdAt: p.createdAt };
+        // 0.7.31: привязка к счёту не должна теряться в бэкапе/экспорте.
+        if (p.accountId) pl.accountId = p.accountId;
+        return pl;
       });
     }
     if (base.settings) {

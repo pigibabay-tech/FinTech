@@ -2743,7 +2743,7 @@
       sub.className = 'plan-sub';
       const periodText = p.monthly ? 'каждый месяц' : 'только ' + (monthKeyLabel(p.month) || p.month);
       // 0.7.28: факт по плану (по его счёту или по всем) и подпись счёта.
-      const factText = p.actual > 0 ? 'факт ' + fmt(p.actual) + (p.amount > 0 ? ' (' + Math.round(p.share * 100) + '%)' : '') + ' · ' : '';
+      const factText = p.actual > 0 ? 'факт ' + fmt(p.actual) + (p.amount > 0 ? ' (' + pct(p.share) + ')' : '') + ' · ' : '';
       const accText = p.accountId ? ' · ' + accountName(p.accountId) : '';
       sub.textContent = factText + periodText + accText + (p.comment ? ' · ' + p.comment : '');
       sub.title = sub.textContent;
@@ -2855,7 +2855,7 @@
     // 0.7.28: счёт плана — «Все счета» или один из активных (архивный — при правке).
     const accSel = $('planAccountSelect');
     if (accSel) {
-      fillAccountSelect(accSel, pl && pl.accountId ? pl.accountId : '', { includeArchived: !!(pl && pl.accountId) });
+      fillAccountSelect(accSel, pl && pl.accountId ? pl.accountId : '', { includeArchived: !!(pl && pl.accountId), rubOnly: true });
       const allOpt = document.createElement('option');
       allOpt.value = '';
       allOpt.textContent = 'Все счета';
@@ -2867,7 +2867,7 @@
     openDialog($('planDialog'), $('planAmountInput'));
   }
 
-  /** 0.7.30: открыть новую операцию с данными пункта плана. */
+  /** 0.7.30: открыть новую операцию с данными пункта плана (0.7.31: остаток и дата месяца плана). */
   function openPlanPostDialog(id) {
     const pl = findPlan(id);
     if (!pl) return;
@@ -2877,10 +2877,39 @@
       state.formCategory = pl.category;
       state.formSubcategory = '';
     }
-    if (pl.accountId && activeAccounts().some(function (a) { return a.id === pl.accountId; })) {
-      state.formAccount = pl.accountId;
+    // Счёт плана — только активный рублёвый (план в рублях; 0.7.31).
+    const rub = function (v) { return (v || M.BASE_CURRENCY) === M.BASE_CURRENCY; };
+    let accSet = false;
+    if (pl.accountId) {
+      const acc = activeAccounts().find(function (a) { return a.id === pl.accountId; });
+      if (acc && rub(acc.currency)) { state.formAccount = pl.accountId; accSet = true; }
     }
-    $('amountInput').value = formatAmountForInput(pl.amount);
+    // Сумма — остаток плана по факту (если план уже выполнен — полная сумма).
+    const today = M.todayStr();
+    const anchor = pl.monthly ? today : pl.month + '-15';
+    let amount = pl.amount;
+    try {
+      const st = M.planStatus(state.data, { mode: 'month', anchor: anchor });
+      const it = st.items.find(function (x) { return x.id === pl.id; });
+      if (it) {
+        const left = Math.max(0, pl.amount - (it.actual || 0));
+        if (left > 0) amount = left;
+      }
+    } catch (e) { }
+    // Валютному счёту рублёвую сумму не подставляем.
+    if (!pl.accountId || accSet || accountCurrencyById(state.formAccount) === M.BASE_CURRENCY) {
+      $('amountInput').value = formatAmountForInput(amount);
+    }
+    // Дата: сегодня для ежемесячного/текущего плана, иначе день внутри месяца плана.
+    let date = today;
+    if (!pl.monthly && pl.month && pl.month !== today.slice(0, 7)) {
+      const y = Number(pl.month.slice(0, 4));
+      const m = Number(pl.month.slice(5, 7));
+      const dim = new Date(y, m, 0).getDate();
+      const day = Math.min(Number(today.slice(8, 10)) || 1, dim);
+      date = pl.month + '-' + String(day).padStart(2, '0');
+    }
+    $('dateInput').value = date;
     renderForm();
   }
 
@@ -5260,7 +5289,7 @@
     if (code === 'date') return 'Укажите корректную дату.';
     if (code === 'comment') return 'Комментарий слишком длинный (до 200 символов).';
     if (code === 'day') return 'Укажите день месяца от 1 до 31.';
-    if (code === 'account') return 'Выберите счёт (не в архиве).';
+    if (code === 'account') return 'Выберите существующий рублёвый счёт (не в архиве).';
     if (code === 'toAccount') return 'Выберите другой счёт для перевода.';
     if (code === 'month') return 'Укажите месяц плана.';
     if (code === 'limit') return 'Достигнут лимит пунктов плана (' + M.MAX_PLANS + ').';
