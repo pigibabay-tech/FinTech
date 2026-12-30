@@ -317,7 +317,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.45 · работает офлайн</div>
+      <div>FinTech 0.7.46 · работает офлайн</div>
     </footer>
   </div>
 
@@ -1407,7 +1407,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.45.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.46.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1458,131 +1458,174 @@
         </button>
       </div>
       <p class="note">Операций в профиле: <b id="dataCount">0</b>. Данные не покидают устройство — облачной синхронизации нет.</p>
-      <div class="data-list">
-        <button type="button" class="data-btn" id="settingsBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Настройки периода</span>
-            <span class="data-item-sub" id="dataSettingsSub">Месяц начинается с 1-го числа</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataTemplatesBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-repeat"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Шаблоны операций</span>
-            <span class="data-item-sub" id="dataTemplatesSub">Частые операции в один клик: список и удаление</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataRatesBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-percent"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Курсы валют</span>
-            <span class="data-item-sub" id="dataRatesSub">Ручной ввод или загрузка из ЦБ РФ (в приложении)</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataDisplayCurrencyBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-wallet"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Валюта отображения</span>
-            <span class="data-item-sub" id="dataDisplayCurrencySub">Рубли (₽) — суммы на экране в рублях</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataUpdateBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Обновление приложения</span>
-            <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.45 · проверить обновления</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataProfilesBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Профили</span>
-            <span class="data-item-sub" id="dataProfileSub">Переключить, создать новый или загрузить из файла</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="exportBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Скачать бэкап</span>
-            <span class="data-item-sub">Файл JSON со всеми операциями — храните в облаке или на флешке</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="exportCsvBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Скачать CSV для Excel</span>
-            <span class="data-item-sub">Все операции таблицей — откроется в Excel, «МойОфис», Google Таблицах</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="importBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Импорт из файла</span>
-            <span class="data-item-sub">Перенести данные с другого устройства или восстановить бэкап</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="importCsvBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Импорт выписки (CSV, Excel)</span>
-            <span class="data-item-sub">Выписка банка CSV или Excel (.xlsx), либо таблица «дата;сумма;категория;комментарий» — добавится без дублей</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataCsvHelpBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Где выгрузить выписку</span>
-            <span class="data-item-sub">Подсказка: как скачать CSV из приложения банка</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataBankNotesBtn" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Уведомления банка</span>
-            <span class="data-item-sub" id="dataBankNotesSub">Операции из уведомлений банковских приложений (Android)</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataDebtRemindersBtn" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Напоминания о долгах и платежах</span>
-            <span class="data-item-sub" id="dataDebtRemindersSub">Системные уведомления в день платежа или срока (Android)</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="dataImportFolderBtn" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Автоимпорт из папки</span>
-            <span class="data-item-sub" id="dataImportFolderSub">Новые CSV-выписки из папки подхватятся сами</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn" id="autoBackupBtn" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title" id="autoBackupTitle">Авто-бэкап в файл</span>
-            <span class="data-item-sub" id="autoBackupSub">Каждое изменение само записывается в выбранный файл</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn danger" id="autoBackupOffBtn" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Выключить авто-бэкап</span>
-            <span class="data-item-sub">Файл перестанет обновляться</span>
-          </span>
-        </button>
-        <button type="button" class="data-btn danger" id="clearBtn">
-          <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
-          <span class="data-item-main">
-            <span class="data-item-title">Очистить все данные</span>
-            <span class="data-item-sub" id="clearSub">Удалить все операции с этого устройства</span>
-          </span>
-        </button>
+      <div class="data-list" id="dataList">
+        <div class="data-group is-open" data-group="backup">
+          <button type="button" class="data-group-head" aria-expanded="true">
+            <span class="data-group-title">Бэкап и перенос</span>
+            <span class="data-group-meta" data-group-meta="backup"></span>
+            <svg class="icon data-group-caret" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+          </button>
+          <div class="data-group-body">
+            <button type="button" class="data-btn" id="exportBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Скачать бэкап</span>
+                <span class="data-item-sub">Файл JSON со всеми операциями — храните в облаке или на флешке</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="exportCsvBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Скачать CSV для Excel</span>
+                <span class="data-item-sub">Все операции таблицей — откроется в Excel, «МойОфис», Google Таблицах</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="importBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Импорт из файла</span>
+                <span class="data-item-sub">Перенести данные с другого устройства или восстановить бэкап</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataProfilesBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Профили</span>
+                <span class="data-item-sub" id="dataProfileSub">Переключить, создать новый или загрузить из файла</span>
+              </span>
+            </button>
+            <div class="data-row" id="autoBackupRow" hidden>
+              <button type="button" class="data-btn" id="autoBackupBtn">
+                <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                <span class="data-item-main">
+                  <span class="data-item-title" id="autoBackupTitle">Авто-бэкап в файл</span>
+                  <span class="data-item-sub" id="autoBackupSub">Каждое изменение само записывается в выбранный файл</span>
+                </span>
+              </button>
+              <button type="button" class="data-btn danger data-btn-icon" id="autoBackupOffBtn" hidden title="Выключить авто-бэкап" aria-label="Выключить авто-бэкап">
+                <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="data-group" data-group="import">
+          <button type="button" class="data-group-head" aria-expanded="false">
+            <span class="data-group-title">Импорт выписок</span>
+            <span class="data-group-meta" data-group-meta="import"></span>
+            <svg class="icon data-group-caret" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+          </button>
+          <div class="data-group-body" hidden>
+            <button type="button" class="data-btn" id="importCsvBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Импорт выписки (CSV, Excel)</span>
+                <span class="data-item-sub">Выписка банка CSV или Excel (.xlsx), либо таблица «дата;сумма;категория;комментарий» — добавится без дублей</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataCsvHelpBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Где выгрузить выписку</span>
+                <span class="data-item-sub">Подсказка: как скачать CSV из приложения банка</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataBankNotesBtn" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Уведомления банка</span>
+                <span class="data-item-sub" id="dataBankNotesSub">Операции из уведомлений банковских приложений (Android)</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataImportFolderBtn" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Автоимпорт из папки</span>
+                <span class="data-item-sub" id="dataImportFolderSub">Новые CSV-выписки из папки подхватятся сами</span>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class="data-group" data-group="settings">
+          <button type="button" class="data-group-head" aria-expanded="false">
+            <span class="data-group-title">Настройки</span>
+            <span class="data-group-meta" data-group-meta="settings"></span>
+            <svg class="icon data-group-caret" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+          </button>
+          <div class="data-group-body" hidden>
+            <button type="button" class="data-btn" id="settingsBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Настройки периода</span>
+                <span class="data-item-sub" id="dataSettingsSub">Месяц начинается с 1-го числа</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataDisplayCurrencyBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-wallet"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Валюта отображения</span>
+                <span class="data-item-sub" id="dataDisplayCurrencySub">Рубли (₽) — суммы на экране в рублях</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataRatesBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-percent"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Курсы валют</span>
+                <span class="data-item-sub" id="dataRatesSub">Ручной ввод или загрузка из ЦБ РФ (в приложении)</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn" id="dataTemplatesBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-repeat"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Шаблоны операций</span>
+                <span class="data-item-sub" id="dataTemplatesSub">Частые операции в один клик: список и удаление</span>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class="data-group" data-group="reminders">
+          <button type="button" class="data-group-head" aria-expanded="false">
+            <span class="data-group-title">Напоминания</span>
+            <span class="data-group-meta" data-group-meta="reminders"></span>
+            <svg class="icon data-group-caret" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+          </button>
+          <div class="data-group-body" hidden>
+            <button type="button" class="data-btn" id="dataDebtRemindersBtn" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-bell"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Напоминания о долгах и платежах</span>
+                <span class="data-item-sub" id="dataDebtRemindersSub">Системные уведомления в день платежа или срока (Android)</span>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class="data-group" data-group="app">
+          <button type="button" class="data-group-head" aria-expanded="false">
+            <span class="data-group-title">Приложение</span>
+            <span class="data-group-meta" data-group-meta="app"></span>
+            <svg class="icon data-group-caret" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+          </button>
+          <div class="data-group-body" hidden>
+            <button type="button" class="data-btn" id="dataUpdateBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Обновление приложения</span>
+                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.46 · проверить обновления</span>
+              </span>
+            </button>
+            <button type="button" class="data-btn danger" id="clearBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>
+              <span class="data-item-main">
+                <span class="data-item-title">Очистить все данные</span>
+                <span class="data-item-sub" id="clearSub">Удалить все операции с этого устройства</span>
+              </span>
+            </button>
+          </div>
+        </div>
       </div>
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.45.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.46.</p>
     </div>
   </dialog>
 

@@ -1647,6 +1647,43 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .data-item-title { font-size: .88rem; font-weight: 650; }
 .data-item-sub { color: var(--muted); font-size: .76rem; line-height: 1.4; overflow-wrap: anywhere; }
 
+/* 0.7.46: сворачиваемые разделы меню «Данные» */
+.data-list { gap: 4px; }
+.data-group { display: flex; flex-direction: column; gap: 8px; }
+.data-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 4px 4px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.data-group-title {
+  font-size: .74rem;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.data-group-meta { margin-left: auto; font-size: .72rem; font-weight: 600; color: var(--muted); }
+.data-group-meta:empty { display: none; }
+.data-group-caret {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform .15s ease;
+}
+.data-group.is-open > .data-group-head .data-group-caret { transform: rotate(90deg); }
+.data-group-body { display: flex; flex-direction: column; gap: 8px; }
+.data-row { display: flex; gap: 8px; align-items: stretch; }
+.data-row > .data-btn { width: auto; }
+.data-row > .data-btn:first-child { flex: 1 1 0; min-width: 0; }
+.data-btn-icon { flex: 0 0 auto; padding: 0 14px; }
+
 /* Шаблоны операций (0.7.0) */
 .tpl-list { display: flex; flex-direction: column; gap: 8px; }
 .tpl-item {

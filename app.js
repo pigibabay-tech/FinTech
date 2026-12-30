@@ -2597,7 +2597,9 @@
   function renderAutoBackupRow() {
     const btn = $('autoBackupBtn');
     const off = $('autoBackupOffBtn');
-    if (!AUTO_BACKUP_SUPPORTED) { btn.hidden = true; off.hidden = true; return; }
+    const row = $('autoBackupRow');
+    if (!AUTO_BACKUP_SUPPORTED) { if (row) row.hidden = true; btn.hidden = true; off.hidden = true; return; }
+    if (row) row.hidden = false;
     btn.hidden = false;
     const has = backup.native ? backup.status === 'on' : !!backup.handle;
     const bName = backup.native ? backup.name : (backup.handle ? backup.handle.name : '');
@@ -6797,6 +6799,50 @@
     toast('Шаблон удалён');
   }
 
+  // ============================ Данные: сворачиваемые группы (0.7.46) ============================
+
+  const DATA_GROUPS_KEY = 'fintech.datagroups.v1';
+  const DATA_GROUPS_DEFAULT = { backup: true, import: false, settings: false, reminders: false, app: false };
+  let dataGroupState = null;
+
+  function loadDataGroupState() {
+    const saved = safeGetJson(DATA_GROUPS_KEY, null);
+    const out = Object.assign({}, DATA_GROUPS_DEFAULT);
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      Object.keys(DATA_GROUPS_DEFAULT).forEach(function (k) {
+        if (typeof saved[k] === 'boolean') out[k] = saved[k];
+      });
+    }
+    dataGroupState = out;
+  }
+
+  function saveDataGroupState() {
+    if (dataGroupState) safeSetJson(DATA_GROUPS_KEY, dataGroupState);
+  }
+
+  function applyDataGroups() {
+    if (!dataGroupState) loadDataGroupState();
+    const groups = document.querySelectorAll('#dataDialog .data-group');
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      const key = group.dataset.group || '';
+      const open = !!dataGroupState[key];
+      group.classList.toggle('is-open', open);
+      const head = group.querySelector('.data-group-head');
+      if (head) head.setAttribute('aria-expanded', open ? 'true' : 'false');
+      const body = group.querySelector('.data-group-body');
+      if (body) body.hidden = !open;
+      let any = false;
+      const btns = group.querySelectorAll('.data-btn');
+      for (let j = 0; j < btns.length; j++) { if (!btns[j].hidden) any = true; }
+      group.hidden = !any;
+    }
+    const importMeta = document.querySelector('#dataDialog [data-group-meta="import"]');
+    if (importMeta) importMeta.textContent = (ANDROID_BRIDGE && bankCandidates.length > 0) ? 'новых: ' + bankCandidates.length : '';
+    const remMeta = document.querySelector('#dataDialog [data-group-meta="reminders"]');
+    if (remMeta) remMeta.textContent = REMINDERS_SUPPORTED ? (debtRemindersEnabled() ? 'вкл.' : 'выкл.') : '';
+  }
+
   function updateDataDialog() {
     const n = state.data.transactions.length;
     const rn = (state.data.recurring || []).length;
@@ -6907,6 +6953,7 @@
     renderAutoBackupRow();
     renderDisplayCurrencyUi();
     renderUpdateSub();
+    applyDataGroups();
   }
 
   function getLastBackupAt() {
@@ -8318,6 +8365,19 @@
 
     // Данные
     $('dataCloseBtn').addEventListener('click', function () { closeDialog($('dataDialog')); });
+    // 0.7.46: сворачиваемые группы меню «Данные»
+    const dataGroupHeads = document.querySelectorAll('#dataDialog .data-group-head');
+    for (let gi = 0; gi < dataGroupHeads.length; gi++) {
+      dataGroupHeads[gi].addEventListener('click', function (e) {
+        const group = e.currentTarget.parentElement;
+        const key = group && group.dataset ? group.dataset.group : '';
+        if (!key) return;
+        if (!dataGroupState) loadDataGroupState();
+        dataGroupState[key] = !dataGroupState[key];
+        saveDataGroupState();
+        applyDataGroups();
+      });
+    }
     $('exportBtn').addEventListener('click', exportBackup);
     $('exportCsvBtn').addEventListener('click', exportCsv);
     $('importBtn').addEventListener('click', function () { $('importInput').click(); });
