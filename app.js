@@ -944,7 +944,25 @@
     updateBankNotesSubmit();
   }
 
-  /** 0.7.44: строка состояния службы уведомлений из bankNotificationsInfo (null, если моста нет). */
+  /** 0.7.44–0.7.45: счётчики сохранённых службой уведомлений: обработано, ждут проверки, не распознано, отброшено. */
+  function bankNotesCounts() {
+    const notes = ANDROID_BRIDGE ? androidBankNotes() : [];
+    let done = 0;
+    let pending = 0;
+    let unparsed = 0;
+    let skipped = 0;
+    notes.forEach(function (raw) {
+      if (!raw || typeof raw !== 'object') return;
+      if (raw.id && bankProcessed.indexOf(String(raw.id)) !== -1) { done += 1; return; }
+      if (!M.isBankNotificationSource(raw)) { skipped += 1; return; }
+      const parsed = M.parseBankNotification(raw, { now: Date.now() });
+      if (parsed.ok) pending += 1;
+      else unparsed += 1;
+    });
+    return { saved: notes.length, done: done, pending: pending, unparsed: unparsed, skipped: skipped };
+  }
+
+  /** 0.7.44–0.7.45: строка состояния службы уведомлений из bankNotificationsInfo (null, если моста нет). */
   function bankNotesDiagText(info) {
     if (!info || typeof info !== 'object') return '';
     const fmtTs = function (ms) {
@@ -953,9 +971,12 @@
       try { return new Date(n).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) { return '—'; }
     };
     const num = function (v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? String(Math.floor(n)) : '0'; };
-    return 'Служба уведомлений: подключена ' + fmtTs(info.connectedAt) + ', последнее уведомление ' + fmtTs(info.lastPostAt) +
-      '; получено: ' + num(info.seen) + ', подошло под фильтр: ' + num(info.matched) + ', сохранено: ' + num(info.saved) +
-      ' (в памяти сейчас: ' + num(info.notes) + ').';
+    const c = bankNotesCounts();
+    const rest = Math.max(0, c.saved - c.done);
+    return 'Служба уведомлений: подключена ' + fmtTs(info.connectedAt) + ', последнее уведомление ' + fmtTs(info.lastPostAt) + '. ' +
+      'Принято уведомлений: ' + num(info.seen) + ' · банковских операций: ' + c.saved +
+      ' · обработано: ' + c.done + ' · необработанных: ' + rest +
+      ' (ждут проверки: ' + c.pending + ' · не распознано: ' + c.unparsed + ' · отброшено: ' + c.skipped + ').';
   }
 
   const BANK_PARSE_ERROR_TEXT = {
@@ -996,7 +1017,10 @@
     if (info && !(info.saved > 0)) {
       return 'Служба подключена, но подходящих уведомлений банка пока не было. Сделайте новую покупку или перевод — уведомление появится здесь. На некоторых телефонах нужно разрешить FinTech автозапуск и работу в фоне. ' + bankNotesDiagText(info);
     }
-    return 'Новых операций из уведомлений нет. ' + bankNotesDiagText(info);
+    const c = bankNotesCounts();
+    return (c.done > 0
+      ? 'Новых операций из уведомлений нет — все распознанные уже обработаны (добавлены в «Операции» или пропущены). '
+      : 'Новых операций из уведомлений нет. ') + bankNotesDiagText(info);
   }
 
   function openBankNotesDialog() {
@@ -6827,7 +6851,10 @@
         const auto = bankAuto.enabled ? ' · авто-добавление вкл.' : '';
         if (nb > 0) bankSub.textContent = 'Найдено ' + nb + ' ' + plural(nb, ['операция', 'операции', 'операций']) + ' — проверить и добавить' + auto;
         else if (!androidNotifyGranted()) bankSub.textContent = 'Доступ не включён — нажмите, чтобы настроить' + auto;
-        else bankSub.textContent = 'Доступ включён · новых операций нет' + auto;
+        else {
+          const doneBank = bankNotesCounts().done;
+          bankSub.textContent = 'Доступ включён · новых нет' + (doneBank > 0 ? ' · обработано: ' + doneBank : '') + auto;
+        }
       }
     }
     const folderBtn = $('dataImportFolderBtn');
