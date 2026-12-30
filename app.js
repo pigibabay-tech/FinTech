@@ -931,7 +931,7 @@
       if (bad.length) {
         const head = document.createElement('p');
         head.className = 'note note-sm';
-        head.textContent = 'Сохранено службой, но не распознано (' + bad.length + '):';
+        head.textContent = 'Сохранено службой, но не стало операцией (' + bad.length + '):';
         unparsedEl.appendChild(head);
         bad.forEach(function (b) {
           const row = document.createElement('div');
@@ -988,27 +988,28 @@
       ' (ждут проверки: ' + c.pending + ' · не распознано: ' + c.unparsed + ' · отброшено: ' + c.skipped + ').';
   }
 
-  const BANK_PARSE_ERROR_TEXT = {
+  const BANK_NOTE_REASON_TEXT = {
+    not_bank: 'источник не банковское приложение',
     no_amount: 'нет суммы с валютой',
     not_operation: 'нет признаков операции или не определено направление',
     amount: 'сумма слишком большая',
     empty: 'пустой текст'
   };
 
-  /** 0.7.44: сохранённые службой уведомления, которые разбор не принял (для диагностики). */
+  /** 0.7.44–0.7.51: сохранённые службой уведомления, которые не стали операцией (для диагностики). */
   function bankUnparsedNotes() {
     if (!ANDROID_BRIDGE) return [];
     const out = [];
     androidBankNotes().forEach(function (raw) {
       if (!raw || typeof raw !== 'object') return;
       if (raw.id && bankProcessed.indexOf(String(raw.id)) !== -1) return;
-      const parsed = M.parseBankNotification(raw, { now: Date.now() });
-      if (!parsed.ok) {
+      const problem = M.bankNoteProblem(raw, { now: Date.now() });
+      if (problem) {
         const title = String(raw.title || '').trim();
         const text = String(raw.text || '').trim();
         out.push({
           label: (title ? title + ': ' : '') + text,
-          reason: BANK_PARSE_ERROR_TEXT[parsed.error] || parsed.error || 'не распознано'
+          reason: BANK_NOTE_REASON_TEXT[problem] || problem || 'не распознано'
         });
       }
     });

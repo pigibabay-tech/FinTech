@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.50'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.51'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -7020,6 +7020,19 @@
     return msg;
   }
 
+  /**
+   * 0.7.51: почему сохранённое уведомление не стало кандидатом: '' — пригодно;
+   * 'not_bank' — источник не банковское приложение (isBankNotificationSource);
+   * иначе код ошибки parseBankNotification ('empty'|'no_amount'|
+   * 'not_operation'|'amount').
+   */
+  function bankNoteProblem(raw, opts) {
+    if (!raw || typeof raw !== 'object') return 'empty';
+    if (!isBankNotificationSource(raw)) return 'not_bank';
+    const parsed = parseBankNotification(raw, opts);
+    return parsed.ok ? '' : (parsed.error || 'error');
+  }
+
   return {
     DATA_VERSION, APP_VERSION, APP_ID, STORAGE_KEY, LEGACY_STORAGE_KEY,
     UPDATE_API_URL, UPDATE_RELEASES_URL, compareVersions, sha256FromReleaseNotes, parseReleaseInfo,
@@ -7048,7 +7061,7 @@
     buildTransaction, normalizeData, emptyData, generateId,
     BANK_TEMPLATES, detectBank,
     MAX_BANK_PROCESSED, BANK_PROCESSED_KEY, isBankNotificationSource, parseBankNotification, collectBankCandidates, mergeBankProcessed, autoAddBankCandidates,
-    normalizeDataGroups, dataGroupHasVisible, planCalendarLayout, planCalendarSelected, bankClearAvailability, bankClearConfirmText,
+    normalizeDataGroups, dataGroupHasVisible, planCalendarLayout, planCalendarSelected, bankClearAvailability, bankClearConfirmText, bankNoteProblem,
     addTransaction, editTransaction, removeTransaction,
     firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
