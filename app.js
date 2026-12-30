@@ -614,6 +614,9 @@
   let bankCandidates = [];
   let bankAuto = { enabled: false, accountId: '' }; // 0.7.13: авто-добавление уведомлений банка
   let displayCurrency = 'RUB'; // 0.7.14: валюта отображения (данные и ввод — в рублях)
+  const PLAN_VIEW_KEY = 'fintech.planview.v1';
+  let planView = 'list'; // 0.7.47: вид секции «План на месяц» — список или календарь
+  let planCalSelected = ''; // 0.7.47: выбранный день в календаре плана
   let folderScanBusy = false;
   let folderScanAgain = false;
   let lastFolderFilesCount = null;
@@ -645,6 +648,7 @@
     displayCurrency = M.loadDisplayCurrency(st);
     if (st) {
       try { importFolder = String(st.getItem(IMPORT_FOLDER_KEY) || ''); } catch (e) { importFolder = ''; }
+      try { planView = st.getItem(PLAN_VIEW_KEY) === 'calendar' ? 'calendar' : 'list'; } catch (e2) { planView = 'list'; }
     }
     const seen = safeGetJson(IMPORT_SEEN_KEY, null);
     importSeen = (seen && typeof seen === 'object' && !Array.isArray(seen)) ? seen : Object.create(null);
@@ -2810,6 +2814,150 @@
     return (state.data.plans || []).find(function (p) { return p.id === id; }) || null;
   }
 
+  /** 0.7.47: календарь плана на период — сетка по неделям, точки по дням, список выбранного дня. */
+  function renderPlanCalendar(status) {
+    const wrap = $('planCalendar');
+    const listBox = $('planList');
+    const seg = $('planViewSeg');
+    if (!wrap || !listBox) return;
+    const has = status.items.length > 0;
+    const cal = planView === 'calendar' && has;
+    if (seg) {
+      const btns = seg.querySelectorAll('button');
+      for (let i = 0; i < btns.length; i++) {
+        const on = btns[i].dataset.pv === planView;
+        btns[i].classList.toggle('active', on);
+        btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    }
+    wrap.hidden = !cal;
+    listBox.hidden = cal;
+    if (has) $('planEmpty').hidden = true;
+    if (!cal) return;
+    const period = status.period;
+    if (!period) { wrap.hidden = true; listBox.hidden = false; return; }
+    const ms = monthStartValue();
+    const byDate = Object.create(null);
+    const noDay = [];
+    status.items.forEach(function (p) {
+      const ds = p.day ? M.planDateInMonth(status.key, p.day, ms) : '';
+      if (ds && ds >= period.start && ds <= period.end) {
+        if (!byDate[ds]) byDate[ds] = [];
+        byDate[ds].push(p);
+      } else {
+        noDay.push(p);
+      }
+    });
+    const head = $('planCalHead');
+    clear(head);
+    ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].forEach(function (w) {
+      const sp = document.createElement('span');
+      sp.textContent = w;
+      head.appendChild(sp);
+    });
+    const grid = $('planCalGrid');
+    clear(grid);
+    const days = [];
+    for (let i = 0; i < period.days; i++) {
+      const ds = M.addDaysStr(period.start, i);
+      const dt = M.parseDateStr(ds);
+      days.push({ ds: ds, n: dt ? dt.getDate() : 0, wd: dt ? (dt.getDay() + 6) % 7 : 0 });
+    }
+    const today = M.todayStr();
+    let sel = planCalSelected;
+    if (sel && !(sel >= period.start && sel <= period.end)) sel = '';
+    if (!sel) {
+      if (today >= period.start && today <= period.end) sel = today;
+      else sel = days.length ? days[0].ds : '';
+    }
+    planCalSelected = sel;
+    if (days.length && days[0].wd > 0) {
+      for (let b = 0; b < days[0].wd; b++) {
+        const blank = document.createElement('span');
+        blank.className = 'plan-cal-cell is-blank';
+        grid.appendChild(blank);
+      }
+    }
+    days.forEach(function (d) {
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = 'plan-cal-cell';
+      if (d.wd >= 5) cell.classList.add('is-weekend');
+      if (d.ds === today) cell.classList.add('is-today');
+      if (d.ds === sel) cell.classList.add('is-selected');
+      cell.dataset.date = d.ds;
+      cell.setAttribute('aria-label', d.n + ' число' + (byDate[d.ds] ? ', планов: ' + byDate[d.ds].length : ', планов нет'));
+      const num = document.createElement('span');
+      num.className = 'plan-cal-num';
+      num.textContent = String(d.n);
+      cell.appendChild(num);
+      const items = byDate[d.ds] || [];
+      if (items.length) {
+        const dots = document.createElement('span');
+        dots.className = 'plan-cal-dots';
+        items.slice(0, 3).forEach(function (p) {
+          const dot = document.createElement('span');
+          dot.className = 'plan-cal-dot' + (p.done ? ' is-done' : '');
+          dot.style.background = categoryColor(p.type, p.category);
+          dots.appendChild(dot);
+        });
+        if (items.length > 3) {
+          const more = document.createElement('span');
+          more.className = 'plan-cal-more';
+          more.textContent = '+' + (items.length - 3);
+          dots.appendChild(more);
+        }
+        cell.appendChild(dots);
+      }
+      grid.appendChild(cell);
+    });
+    const noDayEl = $('planCalNoDay');
+    clear(noDayEl);
+    noDayEl.hidden = noDay.length === 0;
+    if (noDay.length) {
+      noDayEl.textContent = 'Без дня месяца: ' + noDay.map(function (p) {
+        return p.category + ' ' + (p.type === 'income' ? '+' : '−') + fmt(p.amount);
+      }).join(' · ');
+    }
+    const dayEl = $('planCalDay');
+    clear(dayEl);
+    const selDt = M.parseDateStr(sel);
+    if (sel && selDt) {
+      const title = document.createElement('div');
+      title.className = 'plan-cal-day-title';
+      title.textContent = (sel === today ? 'Сегодня, ' : '') + selDt.getDate() + ' ' + M.MONTHS_GEN[selDt.getMonth()];
+      dayEl.appendChild(title);
+      const items = byDate[sel] || [];
+      if (!items.length) {
+        const none = document.createElement('div');
+        none.className = 'plan-cal-day-empty';
+        none.textContent = 'На этот день планов нет.';
+        dayEl.appendChild(none);
+      } else {
+        items.forEach(function (p) {
+          const row = document.createElement('div');
+          row.className = 'plan-cal-day-row' + (p.done ? ' is-done' : '');
+          const dot = document.createElement('span');
+          dot.className = 'plan-cal-dot';
+          dot.style.background = categoryColor(p.type, p.category);
+          const nm = document.createElement('span');
+          nm.className = 'plan-cal-day-name';
+          nm.textContent = p.category + (p.done ? ' · выполнен' : '');
+          const amt = document.createElement('span');
+          amt.className = 'plan-cal-day-amt ' + p.type;
+          amt.textContent = (p.type === 'income' ? '+' : '−') + fmt(p.amount);
+          row.appendChild(dot);
+          row.appendChild(nm);
+          row.appendChild(amt);
+          dayEl.appendChild(row);
+        });
+      }
+      dayEl.hidden = false;
+    } else {
+      dayEl.hidden = true;
+    }
+  }
+
   function renderPlans() {
     const box = $('planList');
     if (!box) return;
@@ -2904,6 +3052,8 @@
       item.appendChild(actions);
       box.appendChild(item);
     });
+    // 0.7.47: календарный вид (переключатель «Список / Календарь»)
+    renderPlanCalendar(status);
   }
 
   function showPlanError(msg) {
@@ -8007,6 +8157,23 @@
       else if (btn.dataset.action === 'toggle') togglePlanDone(btn.dataset.id);
       else if (btn.dataset.action === 'post') openPlanPostDialog(btn.dataset.id);
       else if (btn.dataset.action === 'delete') deletePlanById(btn.dataset.id);
+    });
+    // 0.7.47: переключатель вида плана и выбор дня в календаре
+    $('planViewSeg').addEventListener('click', function (e) {
+      const btn = e.target.closest('button[data-pv]');
+      if (!btn) return;
+      const next = btn.dataset.pv === 'calendar' ? 'calendar' : 'list';
+      if (next === planView) return;
+      planView = next;
+      const st = getStorage();
+      if (st) { try { st.setItem(PLAN_VIEW_KEY, planView); } catch (e2) { /* не критично */ } }
+      renderPlans();
+    });
+    $('planCalGrid').addEventListener('click', function (e) {
+      const cell = e.target.closest('.plan-cal-cell');
+      if (!cell || !cell.dataset.date) return;
+      planCalSelected = cell.dataset.date;
+      renderPlans();
     });
     $('planForm').addEventListener('submit', savePlan);
     $('planCancelBtn').addEventListener('click', function () { closeDialog($('planDialog')); });

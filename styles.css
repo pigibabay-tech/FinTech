@@ -1732,6 +1732,43 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 .plan-item.is-done { opacity: .62; }
 .plan-item.is-done .plan-title { text-decoration: line-through; }
 
+/* 0.7.47: календарь плана на месяц */
+.plan-view { margin-bottom: 2px; }
+.plan-cal { display: flex; flex-direction: column; gap: 6px; }
+.plan-cal-head, .plan-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.plan-cal-head > span { text-align: center; font-size: .68rem; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.plan-cal-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-height: 46px;
+  padding: 5px 2px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+}
+.plan-cal-cell.is-blank { border-color: transparent; background: transparent; min-height: 0; }
+.plan-cal-cell.is-weekend .plan-cal-num { color: var(--muted); }
+.plan-cal-cell.is-today { border-color: var(--border-strong); }
+.plan-cal-cell.is-selected { border-color: var(--accent); background: var(--surface-3); }
+.plan-cal-num { font-size: .78rem; font-weight: 700; line-height: 1; }
+.plan-cal-dots { display: flex; align-items: center; justify-content: center; gap: 2px; flex-wrap: wrap; }
+.plan-cal-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+.plan-cal-dot.is-done { opacity: .35; }
+.plan-cal-more { font-size: .58rem; color: var(--muted); }
+.plan-cal-noday { margin: 0; font-size: .74rem; color: var(--muted); line-height: 1.4; }
+.plan-cal-day { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.plan-cal-day-title { font-size: .76rem; font-weight: 700; color: var(--muted); }
+.plan-cal-day-empty { font-size: .78rem; color: var(--muted); }
+.plan-cal-day-row { display: flex; align-items: center; gap: 8px; font-size: .84rem; }
+.plan-cal-day-row.is-done { opacity: .55; }
+.plan-cal-day-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-cal-day-amt { font-weight: 700; white-space: nowrap; }
+.plan-cal-day-amt.income { color: var(--income); }
+.plan-cal-day-amt.expense { color: var(--expense); }
+
 .report-body { display: flex; flex-direction: column; gap: 12px; }
 .report-period { margin: 0; font-size: 1.05rem; letter-spacing: -.01em; }
 .report-body .note { margin: 0; }
