@@ -912,6 +912,10 @@
   function removeBankPackage(pkg) {
     const k = String(pkg || '').trim().toLowerCase();
     bankPackages = bankPackages.filter(function (x) { return x !== k; });
+    // 0.7.55: кандидаты от убранного приложения больше не банковские — убираем из списка
+    bankCandidates = bankCandidates.filter(function (c) {
+      return c && M.isBankNotificationSource({ pkg: c.pkg || '' }, bankPackages);
+    });
     saveBankPackages();
     showBankPkgError('');
     renderBankPackages();
