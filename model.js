@@ -6655,8 +6655,10 @@
 
   // ===== 0.7.67: PDF-выписки — прототип извлечения текста и разбора строк (без внешних библиотек) =====
   // Умеет: PDF с текстовым слоем, потоки FlateDecode (zlib) через DecompressionStream, строки
-  // Tj/TJ/'/" в BT…ET, hex-строки через ToUnicode CMap (bfchar/bfrange). Не умеет: сканы,
-  // DCTDecode/ASCII85 и прочие фильтры, сложные вёрстки и несколько конфликтующих CMap.
+  // Tj/TJ/'/" в BT…ET, hex-строки через ToUnicode CMap (bfchar/bfrange), per-font CMap
+  // (/Font << /Имя N 0 R >> или /Font N 0 R, переключение по Tf). Не умеет: сканы,
+  // DCTDecode/ASCII85 и прочие фильтры, сложные вёрстки; имена шрифтов считаются уникальными
+  // в файле (одинаковый /F1 на разных страницах — берётся первый).
   // Разбор строк — эвристика (дата в начале строки, сумма с копейками/знаком/валютой).
 
   function pdfBytesToLatin1(bytes) {
@@ -6943,13 +6945,24 @@
     const contents = [];
     const cmapTexts = [];
     const streamTextByObj = Object.create(null);
-    // Словари объектов (без потоков и до stream) — для /ToUnicode и /Font << … >>.
+    // Словари объектов (без потоков и до stream) — для /ToUnicode и /Font. Поиск терминатора
+    // ограничен окном 8 КБ и линейным проходом: битый файл с тысячами «N 0 obj» без endobj не тормозит.
     const dicts = Object.create(null);
     try {
-      const objRe = /\b(\d+)\s+0\s+obj\b([\s\S]*?)(?=\bendobj\b|\bstream\b)/g;
+      const markRe = /(\d+)\s+0\s+obj\b/g;
       let dm;
       let guard = 0;
-      while ((dm = objRe.exec(raw)) && guard < 5000) { dicts[dm[1]] = dm[2]; guard++; }
+      while ((dm = markRe.exec(raw)) && guard < 5000) {
+        guard++;
+        const from = markRe.lastIndex;
+        const win = raw.slice(from, from + 8000);
+        const endObj = win.indexOf('endobj');
+        const endSt = win.indexOf('stream');
+        let cut = -1;
+        if (endObj !== -1 && (endSt === -1 || endObj < endSt)) cut = endObj;
+        else if (endSt !== -1) cut = endSt;
+        if (cut !== -1) dicts[dm[1]] = win.slice(0, cut);
+      }
     } catch (e) { /* словари не обязательны */ }
     let totalInflated = 0;
     let pos = 0;
@@ -6986,7 +6999,10 @@
       let dataBytes = rawBytes;
       if (filterM) {
         if (!/FlateDecode|\/Fl(?![A-Za-z])/i.test(filterM[1])) { pos = en + 9; continue; }
-        const inf = await pdfInflate(rawBytes, Math.min(PDF_MAX_STREAM_BYTES, PDF_MAX_TOTAL_BYTES - totalInflated));
+        // Суммарный лимит: если остаток исчерпан — сразу ошибка limit (не даём обнулить/подменить лимит).
+        const remaining = PDF_MAX_TOTAL_BYTES - totalInflated;
+        if (remaining <= 0) return { ok: false, error: 'limit' };
+        const inf = await pdfInflate(rawBytes, Math.min(PDF_MAX_STREAM_BYTES, remaining));
         if (!inf.ok) {
           if (inf.error === 'limit') return { ok: false, error: 'limit' };
           pos = en + 9; continue;
@@ -7012,14 +7028,16 @@
     });
     const fontMaps = Object.create(null);
     try {
-      const blockRe = /\/Font\s*<<([\s\S]*?)>>/g;
+      // /Font может быть прямым словарём << … >> или косвенной ссылкой N 0 R (словарь объекта N).
+      const blockRe = /\/Font\s*(<<[\s\S]{0,6000}?>>|(\d+)\s+0\s+R)/g;
       let fm;
       let guard2 = 0;
       while ((fm = blockRe.exec(raw)) && guard2 < 500) {
         guard2++;
+        const inner = fm[2] ? (dicts[fm[2]] || '') : fm[1];
         const refRe = /\/([A-Za-z0-9_.+-]+)\s+(\d+)\s+0\s+R/g;
         let rm;
-        while ((rm = refRe.exec(fm[1]))) {
+        while ((rm = refRe.exec(inner))) {
           const cmapObj = fontToCmapObj[rm[2]];
           if (cmapObj && streamTextByObj[cmapObj] && !fontMaps[rm[1]]) fontMaps[rm[1]] = pdfParseCMap(streamTextByObj[cmapObj]);
         }

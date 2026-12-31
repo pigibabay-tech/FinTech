@@ -11914,6 +11914,31 @@ test('0.7.67: PDF-выписка — извлечение текста (FlateDec
   assert.equal(rFonts.ok, true);
   assert.deepEqual(rFonts.lines, ['АБ']);
 
+  // косвенный /Font 7 0 R (словарь шрифтов отдельным объектом) — тот же результат
+  const partsI = [];
+  const pushI = (s) => partsI.push(Buffer.from(s, 'latin1'));
+  pushI('%PDF-1.4\n');
+  pushI('1 0 obj << /Type /Page /Resources << /Font 7 0 R >> >> endobj\n');
+  pushI('2 0 obj << /Type /Font /ToUnicode 3 0 R >> endobj\n');
+  pushI('3 0 obj << /Length ' + zA.length + ' /Filter /FlateDecode >> stream\n'); partsI.push(zA); pushI('\nendstream endobj\n');
+  pushI('4 0 obj << /Type /Font /ToUnicode 5 0 R >> endobj\n');
+  pushI('5 0 obj << /Length ' + zB.length + ' /Filter /FlateDecode >> stream\n'); partsI.push(zB); pushI('\nendstream endobj\n');
+  pushI('6 0 obj << /Length ' + zC.length + ' /Filter /FlateDecode >> stream\n'); partsI.push(zC); pushI('\nendstream endobj\n');
+  pushI('7 0 obj << /F1 2 0 R /F2 4 0 R >> endobj\n%%EOF\n');
+  const rIndirect = await F.extractPdfText(new Uint8Array(Buffer.concat(partsI)));
+  assert.equal(rIndirect.ok, true);
+  assert.deepEqual(rIndirect.lines, ['АБ']);
+
+  // суммарный лимит распаковки 4 МБ не обходится: три потока по ~1.5 МБ → limit на третьем
+  const chunk = 'BT ' + 'A'.repeat(Math.floor(1.5 * 1024 * 1024)) + ' Tj ET';
+  assert.deepEqual(await F.extractPdfText(buildPdf([{ text: chunk }, { text: chunk }, { text: chunk }])), { ok: false, error: 'limit' });
+
+  // битый «PDF» с 20 000 «1 0 obj» без endobj/stream — линейно и быстро (notext), без зависания
+  const junk = '%PDF-1.4\n' + '1 0 obj '.repeat(20000);
+  const t0 = Date.now();
+  assert.deepEqual(await F.extractPdfText(new Uint8Array(Buffer.from(junk, 'latin1'))), { ok: false, error: 'notext' });
+  assert.ok(Date.now() - t0 < 3000, 'битый PDF с 20000 маркеров обрабатывается быстро');
+
   // лимиты: вход > 5 МБ и zip-bomb (распаковка > 2 МБ) → error:'limit'
   const bigInput = new Uint8Array(5 * 1024 * 1024 + 1);
   bigInput.set(Buffer.from('%PDF-'), 0);
@@ -11991,10 +12016,10 @@ test('smoke 0.7.70: PDF-выписка в «Импорте выписки» (UI,
   const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
   const app = read('app.js'), html = read('index.html'), readme = read('README.md').replace(/\s+/g, ' '), dev = read('DEVELOPMENT.md');
   assert.ok(app.includes("const isPdf = /\\.pdf$/.test(lowerName) || /application\\/pdf/i.test(String(file.type || ''));"), 'app: определение PDF');
-  assert.ok(app.includes('parsed = await M.parsePdfTransactions(buf);'), 'app: разбор PDF');
+  assert.ok(app.includes('try { parsed = await M.parsePdfTransactions(buf); }') && app.includes("catch (e) { toast('Не удалось прочитать PDF: сохраните выписку как CSV или Excel', 'error'); return; }"), 'app: разбор PDF в try/catch');
   assert.ok(app.includes("parsed.error === 'norows'") && app.includes("parsed.error === 'notext'") && app.includes("parsed.error === 'limit'") && app.includes("parsed.error === 'unsupported'"), 'app: понятные ошибки PDF');
   assert.ok(html.includes('Импорт выписки (CSV, Excel, PDF)'), 'index: пункт меню');
-  assert.ok(html.includes('PDF-выписки с текстовым слоем (0.7.70'), 'index: подсказка про PDF');
+  assert.ok(html.includes('PDF-выписки с текстовым слоем (0.7.70') && html.includes('Сканы и скриншоты приложение не читает') && !html.includes('PDF и скриншоты приложение не читает'), 'index: подсказка про PDF без противоречия');
   assert.ok(readme.includes('Импорт выписки (CSV, Excel, PDF)') && readme.includes('### Импорт и экспорт CSV, Excel и PDF'), 'README: PDF в импорте');
   assert.ok(readme.includes('PDF-выписку с текстовым слоем'), 'README: PDF с текстовым слоем');
   assert.ok(dev.includes('## Версия 0.7.71'), 'DEVELOPMENT: раздел 0.7.70');

@@ -7728,7 +7728,8 @@
       let buf;
       try { buf = await file.arrayBuffer(); }
       catch (e) { toast('Не удалось прочитать файл', 'error'); return; }
-      parsed = await M.parsePdfTransactions(buf);
+      try { parsed = await M.parsePdfTransactions(buf); }
+      catch (e) { toast('Не удалось прочитать PDF: сохраните выписку как CSV или Excel', 'error'); return; }
       if (!parsed.ok) {
         if (parsed.error === 'limit') toast('PDF слишком большой или сложный (больше лимита) — сохраните выписку как CSV или Excel', 'error');
         else if (parsed.error === 'unsupported') toast('PDF-выписки на этом устройстве не поддерживаются — сохраните выписку как CSV или Excel', 'error');
