@@ -1843,11 +1843,19 @@
     return Object.prototype.hasOwnProperty.call(r.rates, code) ? r.rates[code] : null;
   }
 
+  function ratesAutoDefault() {
+    // 0.7.68: в приложении Windows/Android автообновление включено по умолчанию,
+    // в браузере — только по явному включению (без фоновых запросов без согласия).
+    return !!nativeRatesKind();
+  }
+
   function ratesAutoEnabled() {
-    // По умолчанию автообновление включено; выключается только явным '0'.
     const st = getStorage();
-    if (!st) return true;
-    try { return st.getItem(RATES_AUTO_KEY) !== '0'; } catch (e) { return true; }
+    if (!st) return ratesAutoDefault();
+    try {
+      const v = st.getItem(RATES_AUTO_KEY);
+      return v === null ? ratesAutoDefault() : v !== '0';
+    } catch (e) { return ratesAutoDefault(); }
   }
 
   function setRatesAuto(v) {
@@ -2070,7 +2078,8 @@
   }
 
   function maybeAutoUpdateRates() {
-    if (!ratesAutoEnabled() || !nativeRatesKind()) return;
+    // 0.7.68: работает и в браузере — если галочка автообновления включена (по умолчанию в браузере выключено).
+    if (!ratesAutoEnabled()) return;
     const now = Date.now();
     const plan = M.ratesAutoPlan(getRates(), now);
     if (!plan.needCbr && !plan.needCrypto) return;
@@ -2081,7 +2090,7 @@
           if (data !== 'superseded') setRatesProgress('cbr', '');
           return;
         }
-        const res = applyCbrXml(data, { now: Date.now() });
+        const res = ratesSourceKind() === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() });
         if (!res.ok) {
           setRatesProgress('cbr', '');
           return;
@@ -8860,13 +8869,8 @@
     $('ratesCryptoBtn').addEventListener('click', function () { refreshCryptoRates(true); });
     $('ratesAutoCheck').addEventListener('change', function (e) {
       setRatesAuto(!!e.target.checked);
-      if (e.target.checked) {
-        if (!nativeRatesKind()) {
-          toast('Автообновление работает в приложении для Windows и Android; в браузере — кнопки «Обновить из ЦБ РФ» и «Курсы крипты»');
-        } else {
-          maybeAutoUpdateRates();
-        }
-      }
+      // 0.7.68: автообновление работает и в браузере — при включении сразу проверяем курсы.
+      if (e.target.checked) maybeAutoUpdateRates();
     });
     $('ratesCurrencySelect').addEventListener('change', fillRateInputFromSaved);
     $('ratesSaveBtn').addEventListener('click', function () {

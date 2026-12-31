@@ -327,7 +327,7 @@
     <footer class="foot">
       <div>Данные хранятся только на этом устройстве. Для переноса и защиты — бэкап в меню «Данные».</div>
       <div id="backupHint" class="foot-hint" hidden></div>
-      <div>FinTech 0.7.67 · работает офлайн</div>
+      <div>FinTech 0.7.68 · работает офлайн</div>
     </footer>
   </div>
 
@@ -1401,11 +1401,11 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note">Базовые суммы — в рублях; операцию можно записать в другой валюте по курсу. Курсы хранятся только на этом устройстве. «Обновить из ЦБ РФ»: в браузере — загрузка курсов ЦБ РФ через cbr-xml-daily.ru (нужен интернет), в приложениях для Windows и Android — запрос напрямую к cbr.ru. «Курсы крипты» — курсы BTC, ETH, USDT, TON, SOL и BNB к рублю с CoinGecko (нужен интернет); криптовалюты есть в списках валют счетов, операций и долгов, курс можно также ввести вручную. Ручной курс криптовалюты сохраняется при автоматическом обновлении и при обновлении ЦБ РФ, а кнопка «Курсы крипты» обновляет все монеты, включая заданные вручную. В приложении для Windows и Android курсы криптовалют обновляются и автоматически вместе с курсами ЦБ РФ, если включено автообновление; ход и результат видно под кнопками.</p>
+      <p class="note">Базовые суммы — в рублях; операцию можно записать в другой валюте по курсу. Курсы хранятся только на этом устройстве. «Обновить из ЦБ РФ»: в браузере — загрузка курсов ЦБ РФ через cbr-xml-daily.ru (нужен интернет), в приложениях для Windows и Android — запрос напрямую к cbr.ru. «Курсы крипты» — курсы BTC, ETH, USDT, TON, SOL и BNB к рублю с CoinGecko (нужен интернет); криптовалюты есть в списках валют счетов, операций и долгов, курс можно также ввести вручную. Ручной курс криптовалюты сохраняется при автоматическом обновлении и при обновлении ЦБ РФ, а кнопка «Курсы крипты» обновляет все монеты, включая заданные вручную. Курсы криптовалют обновляются автоматически вместе с курсами ЦБ РФ, если включено автообновление (в приложении для Windows и Android — по умолчанию, в браузере — после включения галочки); ход и результат видно под кнопками.</p>
       <p class="note note-sm" id="ratesStatus">Курсы не заданы</p>
       <label class="check-row">
         <input type="checkbox" id="ratesAutoCheck">
-        <span>Автоматически обновлять при открытии и возврате в приложение курсы ЦБ РФ и криптовалют, если им больше 6 часов или они ещё не загружены (в приложении для Windows и Android, нужен интернет)</span>
+        <span>Автоматически обновлять при открытии и возврате в приложение курсы ЦБ РФ и криптовалют, если им больше 6 часов или они ещё не загружены (нужен интернет; в приложении для Windows и Android включено по умолчанию, в браузере — только после включения этой галочки)</span>
       </label>
       <div class="rates-actions">
         <button type="button" class="btn" id="ratesUpdateBtn">
@@ -1471,7 +1471,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
         </button>
       </div>
-      <p class="note" id="updateCurrent">Установлена версия 0.7.67.</p>
+      <p class="note" id="updateCurrent">Установлена версия 0.7.68.</p>
       <p class="note update-status" id="updateStatus">Проверяем обновления…</p>
       <div id="updateAvailable" hidden>
         <p class="update-available-title" id="updateAvailableTitle"></p>
@@ -1673,7 +1673,7 @@
               <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
               <span class="data-item-main">
                 <span class="data-item-title">Обновление приложения</span>
-                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.67 · проверить обновления</span>
+                <span class="data-item-sub" id="dataUpdateSub">Версия 0.7.68 · проверить обновления</span>
               </span>
             </button>
             <button type="button" class="data-btn danger" id="clearBtn">
@@ -1689,7 +1689,7 @@
       <input type="file" id="importInput" accept=".json,application/json" hidden>
       <input type="file" id="importCsvInput" accept=".csv,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
       <p class="note" id="lastBackupNote">Бэкап ещё не делали.</p>
-      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.67.</p>
+      <p class="note">Совет: держите файл бэкапа в облачной папке (Яндекс.Диск, OneDrive) — тогда его легко открыть на другом устройстве. Версия 0.7.68.</p>
     </div>
   </dialog>
 
