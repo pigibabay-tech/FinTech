@@ -11721,6 +11721,17 @@ test('0.7.65: исполняемые строки прогресса/ошибо�
   assert.equal(F.cryptoRatesDoneMessage(NaN, []), 'Курсы криптовалют не изменились');
   assert.equal(F.cryptoRatesDoneMessage(3, ['BTC', '', 'ETH']), 'Курсы криптовалют обновлены: 3 · ручные сохранены: BTC, ETH');
   assert.equal(F.cryptoRatesDoneMessage(6, 'BTC'), 'Курсы криптовалют обновлены: 6');
+  // краевые значения: дробные/отрицательные округляются/отбрасываются, пробельные элементы не выводятся
+  assert.equal(F.cryptoRatesDoneMessage(2.5), 'Курсы криптовалют обновлены: 2');
+  assert.equal(F.cryptoRatesDoneMessage(0.5), 'Курсы криптовалют не изменились');
+  assert.equal(F.cryptoRatesDoneMessage(-3), 'Курсы криптовалют не изменились');
+  assert.equal(F.cryptoRatesDoneMessage(Infinity), 'Курсы криптовалют не изменились');
+  assert.equal(F.cryptoRatesDoneMessage(3, [' ']), 'Курсы криптовалют обновлены: 3');
+  assert.equal(F.cryptoRatesDoneMessage(3, ['BTC', ' ', 'ETH']), 'Курсы криптовалют обновлены: 3 · ручные сохранены: BTC, ETH');
+  // все три ошибки сразу
+  assert.equal(F.ratesErrorText('ЦБ упал', 'Крипта упала', 'Неверный курс'), 'ЦБ упал Крипта упала Неверный курс');
+  // нестроковые сообщения прогресса отбрасываются
+  assert.equal(F.ratesProgressText({ cbrMsg: 123, cryptoMsg: null }), '');
 });
 
 test('0.7.66: догон старых регулярных шаблонов — лимит 1200 месяцев', () => {
@@ -11750,23 +11761,35 @@ test('smoke 0.7.64: совместимость CSS (фолбэки color-mix и 
   const css = read('styles.css'), readme = read('README.md').replace(/\s+/g, ' '), dev = read('DEVELOPMENT.md');
   assert.ok(css.includes('-webkit-backdrop-filter: blur(14px);') && css.includes('-webkit-backdrop-filter: blur(3px);'), 'backdrop-filter с -webkit-');
   const lines = css.split(/\r?\n/);
-  const colorLines = lines.map((l, i) => ({ l, i })).filter((x) => x.l.includes('color-mix'));
-  assert.ok(colorLines.length >= 9, 'color-mix на месте');
-  for (const { l, i } of colorLines) {
-    if (/border-color: var\(--(expense|income)\); border-color: color-mix/.test(l)) continue;
-    if (/background: var\(--expense-soft\); background: color-mix/.test(l)) continue;
-    const prop = l.trim().split(':')[0];
-    const prev = lines[i - 1] || '';
-    assert.ok(prev.trim().startsWith(prop + ':') && !prev.includes('color-mix'), 'фолбэк перед color-mix: ' + l.trim());
+  const tlines = lines.map((l) => l.trim());
+  // точные значения фолбэков перед color-mix (9 мест)
+  const colorPairs = [
+    ['background: var(--bg);', 'background: color-mix(in srgb, var(--bg) 82%, transparent);'],
+    ['border-color: var(--expense);', 'border-color: color-mix(in srgb, var(--expense) 35%, var(--border));'],
+    ['border: 1px solid var(--warn);', 'border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);'],
+    ['background: var(--accent-soft);', 'background: color-mix(in srgb, var(--accent) 18%, transparent);'],
+    ['background: var(--surface-2);', 'background: color-mix(in srgb, var(--muted) 18%, transparent);'],
+    ['border: 1px solid var(--expense);', 'border: 1px solid color-mix(in srgb, var(--expense) 40%, transparent);']
+  ];
+  for (const [fb, mx] of colorPairs) {
+    const i = tlines.indexOf(mx);
+    assert.ok(i > 0 && tlines[i - 1] === fb, 'фолбэк перед color-mix: ' + mx);
   }
-  const dvhLines = lines.map((l, i) => ({ l, i })).filter((x) => /\d+dvh/.test(x.l));
-  assert.ok(dvhLines.length >= 5, 'dvh на месте');
-  for (const { l, i } of dvhLines) {
-    if (/max-height: 46vh; max-height: 46dvh;/.test(l)) continue;
-    const prop = l.trim().split(':')[0];
-    const prev = lines[i - 1] || '';
-    assert.ok(prev.trim().startsWith(prop + ':') && /\d+vh/.test(prev), 'фолбэк vh перед: ' + l.trim());
+  for (const same of [
+    '.btn-danger:hover { background: var(--expense-soft); background: color-mix(in srgb, var(--expense) 18%, transparent); }',
+    '.toast-error { border-color: var(--expense); border-color: color-mix(in srgb, var(--expense) 55%, var(--border)); }',
+    '.toast-ok { border-color: var(--income); border-color: color-mix(in srgb, var(--income) 55%, var(--border)); }'
+  ]) assert.ok(tlines.includes(same), 'фолбэк в той же строке: ' + same);
+  // точные значения фолбэков перед dvh (5 мест)
+  for (const [fb, dv] of [['min-height: 100vh;', 'min-height: 100dvh;'], ['max-height: 46vh;', 'max-height: 46dvh;'], ['max-height: calc(100vh - 24px);', 'max-height: calc(100dvh - 24px);']]) {
+    let idx = -1, count = 0;
+    while ((idx = tlines.indexOf(dv, idx + 1)) !== -1) {
+      count += 1;
+      assert.equal(tlines[idx - 1], fb, 'фолбэк vh перед: ' + dv);
+    }
+    assert.ok(count >= 1, 'dvh есть: ' + dv);
   }
+  assert.ok(tlines.includes('.account-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; max-height: 46dvh; overflow-y: auto; padding: 2px; }'), 'фолбэк vh у account-list');
   assert.ok(readme.includes('нужен iOS 15.4+ и новее'), 'README: iPhone iOS 15.4+');
   assert.ok(readme.includes('пока приложение на экране — сразу, 0.7.63'), 'README: уведомления в реальном времени');
   assert.ok(readme.includes('В Firefox и на iPhone нет авто-бэкапа в файл'), 'README: ограничения браузеров');

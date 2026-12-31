@@ -530,7 +530,7 @@
     const n = Number.isFinite(applied) && applied > 0 ? Math.floor(applied) : 0;
     let msg = n > 0 ? 'Курсы криптовалют обновлены: ' + n : 'Курсы криптовалют не изменились';
     const list = Array.isArray(preserved)
-      ? preserved.filter(function (c) { return typeof c === 'string' && c !== ''; })
+      ? preserved.filter(function (c) { return typeof c === 'string' && c.trim() !== ''; })
       : [];
     if (list.length) msg += ' · ручные сохранены: ' + list.join(', ');
     return msg;
