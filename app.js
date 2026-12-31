@@ -1435,6 +1435,8 @@
   // ============================ Валюты и курсы (0.7.1) ============================
 
   const RATES_AUTO_KEY = 'fintech.rates.auto';
+  // 0.7.61: метка последней авто-попытки крипты — в хранилище, чтобы часовой троттлинг пережил перезапуск.
+  const CRYPTO_AUTO_ATTEMPT_KEY = 'fintech.rates.cryptoAttemptAt';
 
   let ratesCache = null;
   let ratesReqSeq = 0;
@@ -1445,7 +1447,23 @@
   let ratesErrorCbr = '';
   let ratesErrorCrypto = '';
   let ratesErrorForm = '';
-  let cryptoAutoAttemptAt = 0;
+  let cryptoAutoAttemptAt = loadCryptoAutoAttemptAt();
+
+  function loadCryptoAutoAttemptAt() {
+    try {
+      const st = getStorage();
+      const v = st ? Number(st.getItem(CRYPTO_AUTO_ATTEMPT_KEY)) : 0;
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch (e) { return 0; }
+  }
+
+  function markCryptoAutoAttempt(ts) {
+    cryptoAutoAttemptAt = ts;
+    try {
+      const st = getStorage();
+      if (st) st.setItem(CRYPTO_AUTO_ATTEMPT_KEY, String(ts));
+    } catch (e) { /* не критично: троттлинг останется в памяти */ }
+  }
 
   function getRates() {
     if (ratesCache === null) ratesCache = M.loadRates(getStorage());
@@ -2108,7 +2126,7 @@
     }
     cryptoPending = true;
     // Троттлинг касается только авто-попыток: ручная кнопка не должна откладывать автообновление.
-    if (auto) cryptoAutoAttemptAt = Date.now();
+    if (auto) markCryptoAutoAttempt(Date.now());
     syncRatesUpdateButton();
     if (manual === true) {
       setRatesError('crypto', '');
@@ -2166,11 +2184,12 @@
       renderRatesDialog();
       updateDataDialog();
       refreshAfterRatesChange();
-      // Авто-тост — только когда все монеты есть и автообновление не выключили, пока шёл запрос.
+      // Авто-тост — только когда курсы реально применены (applied > 0), все монеты есть
+      // и автообновление не выключили, пока шёл запрос.
       const allCrypto = M.CRYPTO_CURRENCIES.every(function (c) {
         return Object.prototype.hasOwnProperty.call(res.rates.rates, c.code);
       });
-      if (manual === true || (auto && ratesAutoEnabled() && allCrypto)) toast(doneMsg);
+      if (manual === true || (auto && ratesAutoEnabled() && allCrypto && appliedCount > 0)) toast(doneMsg);
     }).catch(function () {
       if (done) return;
       done = true;
