@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.65'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.66'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -3873,6 +3873,10 @@
    * делает, а удалённая пользователем операция не создаётся заново.
    * id операции = 'rec-<id шаблона>-<YYYY-MM-DD>'.
    */
+  // 0.7.66: предел догона пропущенных месяцев регулярного шаблона за один запуск (было 240 = 20 лет;
+  // 1200 = 100 лет — старый шаблон догоняется до сегодня за один запуск, итерации дешёвые).
+  const MAX_RECURRING_CATCHUP_MONTHS = 1200;
+
   function applyRecurring(data, today, opts) {
     opts = opts || {};
     const base = normalizeData(data);
@@ -3919,7 +3923,7 @@
           let y = start.getFullYear();
           let m = start.getMonth() + 1;
           let advanced = false;
-          for (let guard = 0; guard < 240; guard++) {
+          for (let guard = 0; guard < MAX_RECURRING_CATCHUP_MONTHS; guard++) {
             const date = y + '-' + pad2(m) + '-' + pad2(Math.min(tpl.day, daysInMonth(y, m)));
             if (date > t) break;
             if (date >= lower) {
@@ -7715,7 +7719,7 @@
     normalizeDataGroups, dataGroupHasVisible, planCalendarLayout, planCalendarSelected, bankClearAvailability, bankClearConfirmText, bankNoteProblem,
     planPrefillFromDate, bankClearDecision, bankUnparsedList, validBankPackage, normalizeBankPackages,
     addTransaction, editTransaction, removeTransaction,
-    firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, applyRecurring, recurringForecast,
+    firstRecurringDate, buildRecurring, addRecurring, editRecurring, removeRecurring, MAX_RECURRING_CATCHUP_MONTHS, applyRecurring, recurringForecast,
     buildBudget, addBudget, editBudget, removeBudget, budgetStatus,
     buildGoal, addGoal, editGoal, removeGoal, contributeGoal, goalStatus,
     parsePercentToBp, buildDebt, addDebt, editDebt, removeDebt, addDebtPayment, forgiveDebt, debtPaymentPreset, debtStatus, debtSummary,
