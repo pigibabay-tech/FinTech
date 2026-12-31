@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.60'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.61'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -416,10 +416,19 @@
     opts = opts || {};
     if (!parsed || parsed.ok !== true || !parsed.rates || typeof parsed.rates !== 'object') return { ok: false, error: 'format' };
     const now = opts.now !== undefined ? opts.now : Date.now();
+    const merged = {};
+    Object.keys(parsed.rates).forEach(function (k) { setOwnProp(merged, k, parsed.rates[k]); });
+    // 0.7.61: курсы ЦБ не стирают курсы криптовалют (они приходят из CoinGecko/вручную).
+    const keep = normalizeRates(opts.current);
+    if (keep) {
+      Object.keys(keep.rates).forEach(function (k) {
+        if (isCryptoCurrency(k) && !hasOwnProp(merged, k)) setOwnProp(merged, k, keep.rates[k]);
+      });
+    }
     const out = normalizeRates({
       version: 1, base: BASE_CURRENCY, source: 'cbr',
       date: typeof parsed.date === 'string' ? parsed.date : '',
-      fetchedAt: now, rates: parsed.rates
+      fetchedAt: now, rates: merged
     });
     if (!out) return { ok: false, error: 'empty' };
     return { ok: true, rates: out };

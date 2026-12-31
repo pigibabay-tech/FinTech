@@ -1580,6 +1580,7 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
 }
 .field::placeholder { color: var(--muted); }
 .field:focus { border-color: var(--accent); }
+.rates-progress { margin-top: -4px; color: var(--text); font-weight: 600; }
 textarea.field { height: auto; min-height: 76px; padding: 10px 12px; line-height: 1.35; resize: vertical; }
 
 .quick-dates { display: flex; flex-wrap: wrap; gap: 6px; margin-top: -6px; }
