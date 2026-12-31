@@ -7273,8 +7273,46 @@
   }
 
   /** Пересчитывает сводку CSV под выбранный в диалоге счёт (и блокирует «Добавить», если новых нет). */
+  /** 0.7.71: предпросмотр распознанных операций (CSV/Excel/PDF) — первые 8 строк до добавления. */
+  function renderCsvPreview(parsed) {
+    const el = $('csvPreview');
+    if (!el) return;
+    clear(el);
+    const list = parsed && Array.isArray(parsed.transactions) ? parsed.transactions : [];
+    if (!list.length) { el.hidden = true; return; }
+    const max = 8;
+    list.slice(0, max).forEach(function (it) {
+      if (!it) return;
+      const row = document.createElement('div');
+      row.className = 'csv-preview-row';
+      const d = document.createElement('span');
+      d.className = 'csv-preview-date';
+      d.textContent = dateLabelRu(it.date);
+      const desc = document.createElement('span');
+      desc.className = 'csv-preview-desc';
+      desc.textContent = (it.category ? it.category + ' · ' : '') + (it.comment || 'Без описания');
+      const sum = document.createElement('span');
+      sum.className = 'csv-preview-sum ' + (it.type === 'income' ? 'is-income' : (it.type === 'expense' ? 'is-expense' : ''));
+      const sign = it.type === 'expense' ? '−' : (it.type === 'income' ? '+' : '↔ ');
+      sum.textContent = sign + (typeof it.amount === 'number' ? fmt(it.amount) : '');
+      row.appendChild(d);
+      row.appendChild(desc);
+      row.appendChild(sum);
+      el.appendChild(row);
+    });
+    if (list.length > max) {
+      const more = document.createElement('div');
+      more.className = 'csv-preview-more';
+      const rest = list.length - max;
+      more.textContent = '… и ещё ' + rest + ' ' + plural(rest, ['операция', 'операции', 'операций']);
+      el.appendChild(more);
+    }
+    el.hidden = false;
+  }
+
   function updateCsvSummary() {
     const parsed = state.pendingCsv;
+    renderCsvPreview(parsed);
     if (!parsed) return null;
     const accId = $('csvAccountSelect').value || M.DEFAULT_ACCOUNT_ID;
     const preview = M.importCsvTransactions(state.data, parsed.transactions, {
