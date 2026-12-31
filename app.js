@@ -2158,7 +2158,9 @@
       finish();
       setRatesCache(res.rates);
       setRatesError('crypto', '');
-      let doneMsg = 'Курсы криптовалют обновлены: ' + parsed.count;
+      // В отчёте — сколько курсов реально применено (сохранённые ручные монеты не в счёт).
+      const appliedCount = typeof res.applied === 'number' ? res.applied : parsed.count;
+      let doneMsg = appliedCount > 0 ? 'Курсы криптовалют обновлены: ' + appliedCount : 'Курсы криптовалют не изменились';
       if (res.preserved && res.preserved.length) doneMsg += ' · ручные сохранены: ' + res.preserved.join(', ');
       setRatesProgress('crypto', doneMsg);
       renderRatesDialog();

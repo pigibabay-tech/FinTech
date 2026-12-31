@@ -11469,6 +11469,11 @@ test('0.7.61: обновление курсов ЦБ сохраняет курс
   assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: {} }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
   // ответ только с крипто-кодами — не курсы ЦБ РФ
   assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { BTC: 999 } }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
+  // в смешанном синтетическом ответе крипто-код игнорируется: курс крипты остаётся из current
+  const mixed = F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { USD: 8050000000, BTC: 999 } }, { now: 9000, current: withCrypto });
+  assert.equal(mixed.ok, true);
+  assert.equal(mixed.rates.rates.USD, 8050000000);
+  assert.equal(mixed.rates.rates.BTC, withCrypto.rates.BTC);
 });
 
 test('0.7.61: обновление ЦБ хранит ручные курсы крипты и раздельные метки свежести', () => {
@@ -11489,10 +11494,20 @@ test('0.7.61: обновление ЦБ хранит ручные курсы к�
   const legacy = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 3000, rates: { USD: 9000000000, BTC: 1 } } });
   assert.equal(legacy.rates.cryptoFetchedAt, 3000);
   // а если возраст крипты неизвестен (fetchedAt=0) — явный 0, обновление ЦБ не делает крипту свежей
-  const unknown = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 0, rates: { USD: 9000000000, BTC: 1 } } });
+  // (даже когда все 6 монет на месте: явный 0 не подменяется свежим общим fetchedAt)
+  const allCryptoFull = { BTC: 6500000000, ETH: 2500000000, USDT: 9550000000, TON: 50000000000, SOL: 1500000000000, BNB: 6000000000000 };
+  const unknown = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 0, rates: Object.assign({ USD: 9000000000 }, allCryptoFull) } });
   assert.equal(unknown.rates.cbrFetchedAt, 5000);
   assert.equal(unknown.rates.cryptoFetchedAt, 0);
+  assert.equal(F.ratesAutoPlan(unknown.rates, 5000).hasCrypto, true);
   assert.equal(F.ratesAutoPlan(unknown.rates, 5000).needCrypto, true);
+  // симметрично: неизвестная свежесть ЦБ после обновления крипты
+  const unknownCbr = F.applyCryptoRates({ ok: true, rates: { BTC: 6500000000 }, count: 1 }, { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 0, rates: Object.assign({ USD: 9000000000 }, allCryptoFull) }, { now: 6000 });
+  assert.equal(unknownCbr.ok, true);
+  assert.equal(unknownCbr.rates.cbrFetchedAt, 0);
+  assert.equal(unknownCbr.rates.cryptoFetchedAt, 6000);
+  assert.equal(F.ratesAutoPlan(unknownCbr.rates, 6000).hasCbr, true);
+  assert.equal(F.ratesAutoPlan(unknownCbr.rates, 6000).needCbr, true);
 });
 
 test('0.7.61: ручные курсы крипты сохраняются при автообновлении и заменяются кнопкой', () => {

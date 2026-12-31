@@ -441,7 +441,8 @@
     // Хотя бы один настоящий курс ЦБ (не крипто-код): ответ «только крипта» — не курсы ЦБ.
     if (!cbr || !Object.keys(cbr.rates).some(function (k) { return !isCryptoCurrency(k); })) return { ok: false, error: 'empty' };
     const merged = {};
-    Object.keys(cbr.rates).forEach(function (k) { setOwnProp(merged, k, cbr.rates[k]); });
+    // Крипто-коды из ответа ЦБ игнорируем: ЦБ их не публикует, а курс крипты — из CoinGecko/вручную.
+    Object.keys(cbr.rates).forEach(function (k) { if (!isCryptoCurrency(k)) setOwnProp(merged, k, cbr.rates[k]); });
     // 0.7.61: курсы ЦБ не стирают курсы криптовалют (они приходят из CoinGecko/вручную).
     const keep = normalizeRates(opts.current);
     let keptCrypto = false;
@@ -477,8 +478,10 @@
     const limit = Number.isFinite(staleMs) && staleMs > 0 ? staleMs : 6 * 3600 * 1000;
     const hasCrypto = !!cur && CRYPTO_CURRENCIES.every(function (c) { return hasOwnProp(cur.rates, c.code); });
     const hasCbr = !!cur && Object.keys(cur.rates).some(function (k) { return !isCryptoCurrency(k); });
-    const cbrAt = cur ? (cur.cbrFetchedAt || cur.fetchedAt || 0) : 0;
-    const cryptoAt = cur ? (cur.cryptoFetchedAt || cur.fetchedAt || 0) : 0;
+    // Явный 0 — «не обновлялось»: его нельзя подменять общим fetchedAt (он мог сдвинуться
+    // от обновления другого источника). На общий fetchedAt смотрим, только если метки нет.
+    const cbrAt = cur ? (cur.cbrFetchedAt !== undefined ? cur.cbrFetchedAt : (cur.fetchedAt || 0)) : 0;
+    const cryptoAt = cur ? (cur.cryptoFetchedAt !== undefined ? cur.cryptoFetchedAt : (cur.fetchedAt || 0)) : 0;
     const staleCbr = !cur || !cbrAt || (t - cbrAt) > limit;
     const staleCrypto = !cur || !cryptoAt || (t - cryptoAt) > limit;
     return {
