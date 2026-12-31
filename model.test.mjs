@@ -11467,6 +11467,8 @@ test('0.7.61: обновление курсов ЦБ сохраняет курс
   assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { ZZZ: 100 } }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
   assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { USD: -5, EUR: 'x' } }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
   assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: {} }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
+  // ответ только с крипто-кодами — не курсы ЦБ РФ
+  assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { BTC: 999 } }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
 });
 
 test('0.7.61: обновление ЦБ хранит ручные курсы крипты и раздельные метки свежести', () => {
@@ -11486,6 +11488,11 @@ test('0.7.61: обновление ЦБ хранит ручные курсы к�
   // старые данные без раздельных меток: крипта получает общий fetchedAt
   const legacy = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 3000, rates: { USD: 9000000000, BTC: 1 } } });
   assert.equal(legacy.rates.cryptoFetchedAt, 3000);
+  // а если возраст крипты неизвестен (fetchedAt=0) — явный 0, обновление ЦБ не делает крипту свежей
+  const unknown = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 0, rates: { USD: 9000000000, BTC: 1 } } });
+  assert.equal(unknown.rates.cbrFetchedAt, 5000);
+  assert.equal(unknown.rates.cryptoFetchedAt, 0);
+  assert.equal(F.ratesAutoPlan(unknown.rates, 5000).needCrypto, true);
 });
 
 test('0.7.61: ручные курсы крипты сохраняются при автообновлении и заменяются кнопкой', () => {
@@ -11494,7 +11501,7 @@ test('0.7.61: ручные курсы крипты сохраняются при
   const m0 = F.setManualRate(null, 'BTC', '6500000', { now: 1000 });
   assert.equal(m0.ok, true);
   assert.deepEqual(m0.rates.manualCrypto, ['BTC']);
-  assert.equal(m0.rates.cryptoFetchedAt, 1000);
+  assert.equal(m0.rates.cryptoFetchedAt, undefined);
   const m1 = F.setManualRate(m0.rates, 'USD', '80', { now: 1500 });
   assert.deepEqual(m1.rates.manualCrypto, ['BTC']);
   assert.equal(m1.rates.cbrFetchedAt, 1500);
@@ -11523,6 +11530,34 @@ test('0.7.61: ручные курсы крипты сохраняются при
   // битые/чужие коды в manualCrypto отбрасываются нормализацией
   const norm = F.normalizeRates({ base: 'RUB', source: 'manual', date: '', fetchedAt: 1, manualCrypto: ['btc', 'USD', 'XXX', 'BTC'], rates: { BTC: 5, USD: 80 } });
   assert.deepEqual(norm.manualCrypto, ['BTC']);
+});
+
+test('0.7.61: ручной ввод и частичный ответ не делают свежими остальные монеты крипты', () => {
+  const H = 3600 * 1000;
+  const allCrypto = { BTC: 6500000000, ETH: 2500000000, USDT: 9550000000, TON: 50000000000, SOL: 1500000000000, BNB: 6000000000000 };
+  const fresh = { version: 1, base: 'RUB', source: 'cbr', date: '2026-12-31', fetchedAt: 1000, cbrFetchedAt: 1000, cryptoFetchedAt: 1000, rates: Object.assign({ USD: 8050000000 }, allCrypto) };
+  // ручной ввод BTC поверх свежих курсов: метка набора не сдвигается, через 7 ч крипта снова устарела
+  const m = F.setManualRate(fresh, 'BTC', '7000000', { now: 2000 });
+  assert.equal(m.rates.rates.BTC, 7000000 * 1e8);
+  assert.deepEqual(m.rates.manualCrypto, ['BTC']);
+  assert.equal(m.rates.cryptoFetchedAt, 1000);
+  assert.equal(m.rates.cbrFetchedAt, 1000);
+  assert.equal(F.ratesAutoPlan(m.rates, 1000 + 7 * H).needCrypto, true);
+  // ответ CoinGecko, где только ручной BTC: ничего не применено — метка крипты остаётся прежней
+  const onlyManual = F.applyCryptoRates({ ok: true, rates: { BTC: 7100000 * 1e8 }, count: 1 }, m.rates, { now: 5000, preserveManual: true });
+  assert.equal(onlyManual.ok, true);
+  assert.equal(onlyManual.applied, 0);
+  assert.deepEqual(onlyManual.preserved, ['BTC']);
+  assert.equal(onlyManual.rates.rates.BTC, 7000000 * 1e8);
+  assert.equal(onlyManual.rates.cryptoFetchedAt, 1000);
+  assert.equal(F.ratesAutoPlan(onlyManual.rates, 1000 + 7 * H).needCrypto, true);
+  // а ответ с новыми монетами: применённые обновляют метку, ручной BTC сохранён
+  const partial = F.applyCryptoRates({ ok: true, rates: { BTC: 7100000 * 1e8, ETH: 2600000 * 1e8 }, count: 2 }, onlyManual.rates, { now: 6000, preserveManual: true });
+  assert.equal(partial.applied, 1);
+  assert.equal(partial.rates.rates.BTC, 7000000 * 1e8);
+  assert.equal(partial.rates.rates.ETH, 2600000 * 1e8);
+  assert.equal(partial.rates.cryptoFetchedAt, 6000);
+  assert.equal(partial.rates.cbrFetchedAt, 1000);
 });
 
 test('0.7.61: ratesAutoPlan — что обновлять автоматически', () => {
@@ -11577,6 +11612,8 @@ test('smoke 0.7.61: автообновление курсов крипты, ст
   assert.ok(app.includes('if (plan.needCbr && !ratesPending) {'), 'app: авто-ЦБ не вытесняет активный запрос');
   assert.ok(app.includes('if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates(\'auto\');'), 'app: автообновление крипты с троттлингом');
   assert.ok(app.includes('preserveManual: auto'), 'app: автообновление крипты сохраняет ручные курсы');
+  assert.ok(app.includes('if (auto) cryptoAutoAttemptAt = Date.now();'), 'app: троттлинг только у авто-попыток');
+  assert.ok(app.includes('function cbrRatesAt(r)') && app.includes("' · крипта: обновлено '"), 'app: раздельная свежесть в статусе');
   assert.ok(app.includes('parts.join(\' · \')'), 'app: раздельные результаты в строке хода');
   assert.ok(app.includes('let ratesErrorCrypto = \'\';') && app.includes("setRatesError('crypto', msg);") && app.includes("setRatesError('cbr', '');"), 'app: ошибки ЦБ и крипты раздельно');
   const flat = readme.replace(/\s+/g, ' ');

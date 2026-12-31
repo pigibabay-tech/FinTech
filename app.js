@@ -1792,7 +1792,8 @@
     }
     const src = r.source === 'cbr' ? 'ЦБ РФ' : 'Вручную';
     let line = src + (r.date ? ' на ' + dateLabelRu(r.date) : '');
-    if (r.fetchedAt) line += ' · обновлено ' + formatUpdatedAt(r.fetchedAt);
+    const freshAt = cbrRatesAt(r);
+    if (freshAt) line += ' · обновлено ' + formatUpdatedAt(freshAt);
     sub.textContent = line;
     const items = M.ratesHighlights(r, 3);
     items.forEach(function (it) {
@@ -1845,6 +1846,20 @@
     if (!ts) return '';
     const d = new Date(ts);
     return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  /** 0.7.61: свежесть курсов ЦБ РФ и криптовалют — раздельно; у старых данных общий fetchedAt. */
+  function cbrRatesAt(r) {
+    return r.cbrFetchedAt !== undefined ? r.cbrFetchedAt : r.fetchedAt;
+  }
+  function cryptoRatesAt(r) {
+    return r.cryptoFetchedAt !== undefined ? r.cryptoFetchedAt : r.fetchedAt;
+  }
+  function hasCbrRates(r) {
+    return Object.keys(r.rates).some(function (k) { return !M.isCryptoCurrency(k); });
+  }
+  function hasCryptoRates(r) {
+    return Object.keys(r.rates).some(function (k) { return M.isCryptoCurrency(k); });
   }
 
   function nativeRatesKind() {
@@ -2092,7 +2107,8 @@
       return;
     }
     cryptoPending = true;
-    cryptoAutoAttemptAt = Date.now();
+    // Троттлинг касается только авто-попыток: ручная кнопка не должна откладывать автообновление.
+    if (auto) cryptoAutoAttemptAt = Date.now();
     syncRatesUpdateButton();
     if (manual === true) {
       setRatesError('crypto', '');
@@ -2191,7 +2207,15 @@
       else {
         let s = (r.source === 'cbr' ? 'Курсы ЦБ РФ' : 'Ручные курсы');
         if (r.date) s += ' на ' + dateLabelRu(r.date);
-        if (r.fetchedAt) s += ' · обновлено ' + formatUpdatedAt(r.fetchedAt);
+        const cbrAt = cbrRatesAt(r);
+        const hasCbr = hasCbrRates(r);
+        const hasCrypto = hasCryptoRates(r);
+        if (hasCbr && cbrAt) s += ' · обновлено ' + formatUpdatedAt(cbrAt);
+        if (hasCrypto) {
+          const cryptoAt = cryptoRatesAt(r);
+          s += cryptoAt ? ' · крипта: обновлено ' + formatUpdatedAt(cryptoAt) : ' · крипта: не обновлялась';
+        }
+        if (!hasCbr && !hasCrypto && cbrAt) s += ' · обновлено ' + formatUpdatedAt(cbrAt);
         s += ' · валют: ' + Object.keys(r.rates).length;
         status.textContent = s;
       }
@@ -2241,8 +2265,9 @@
   function saveRatesSubText() {
     const r = getRates();
     if (!r) return ratesSourceKind() ? 'Ручной ввод или загрузка из ЦБ РФ' : 'Ручной ввод курсов';
+    const freshAt = cbrRatesAt(r);
     return (r.source === 'cbr' ? 'ЦБ РФ' : 'вручную') + (r.date ? ' на ' + dateLabelRu(r.date) : '') +
-      (r.fetchedAt ? ' · обновлено ' + formatUpdatedAt(r.fetchedAt) : '');
+      (freshAt ? ' · обновлено ' + formatUpdatedAt(freshAt) : '');
   }
 
   function normalizeFormCurrency(code) {

@@ -410,8 +410,9 @@
       rates: rates
     };
     // 0.7.61: раздельные метки свежести ЦБ РФ и криптовалют (если есть — старое хранилище без них).
-    if (Number.isSafeInteger(raw.cbrFetchedAt) && raw.cbrFetchedAt > 0) out.cbrFetchedAt = raw.cbrFetchedAt;
-    if (Number.isSafeInteger(raw.cryptoFetchedAt) && raw.cryptoFetchedAt > 0) out.cryptoFetchedAt = raw.cryptoFetchedAt;
+    // 0 — явная метка «не обновлялось» (чтобы обновление другого источника не делало набор свежим).
+    if (Number.isSafeInteger(raw.cbrFetchedAt) && raw.cbrFetchedAt >= 0) out.cbrFetchedAt = raw.cbrFetchedAt;
+    if (Number.isSafeInteger(raw.cryptoFetchedAt) && raw.cryptoFetchedAt >= 0) out.cryptoFetchedAt = raw.cryptoFetchedAt;
     // 0.7.61: коды криптовалют, курс которых задан вручную (их не трогает автообновление крипты).
     if (Array.isArray(raw.manualCrypto)) {
       const manual = [];
@@ -437,7 +438,8 @@
       version: 1, base: BASE_CURRENCY, source: 'cbr',
       date: date, fetchedAt: now, cbrFetchedAt: now, rates: parsed.rates
     });
-    if (!cbr) return { ok: false, error: 'empty' };
+    // Хотя бы один настоящий курс ЦБ (не крипто-код): ответ «только крипта» — не курсы ЦБ.
+    if (!cbr || !Object.keys(cbr.rates).some(function (k) { return !isCryptoCurrency(k); })) return { ok: false, error: 'empty' };
     const merged = {};
     Object.keys(cbr.rates).forEach(function (k) { setOwnProp(merged, k, cbr.rates[k]); });
     // 0.7.61: курсы ЦБ не стирают курсы криптовалют (они приходят из CoinGecko/вручную).
@@ -454,8 +456,8 @@
     };
     if (keep && keptCrypto) {
       // Свежесть и ручная пометка крипты остаются от прежних курсов — мы их не обновляли.
-      const cryptoAt = keep.cryptoFetchedAt || keep.fetchedAt;
-      if (cryptoAt) rawOut.cryptoFetchedAt = cryptoAt;
+      // Если прежней метки нет и общий fetchedAt неизвестен (0), явно пишем 0: крипта устарела.
+      rawOut.cryptoFetchedAt = keep.cryptoFetchedAt !== undefined ? keep.cryptoFetchedAt : (keep.fetchedAt || 0);
       if (keep.manualCrypto) rawOut.manualCrypto = keep.manualCrypto;
     }
     const out = normalizeRates(rawOut);
@@ -529,22 +531,29 @@
     if (base) Object.keys(base.rates).forEach(function (k) { setOwnProp(rates, k, base.rates[k]); });
     const preserved = [];
     const parsedKeys = Object.keys(parsed.rates);
+    let applied = 0;
     parsedKeys.forEach(function (k) {
       if (preserve && isCryptoCurrency(k) && manual.indexOf(k) !== -1 && hasOwnProp(rates, k)) {
         if (preserved.indexOf(k) === -1) preserved.push(k);
         return;
       }
       setOwnProp(rates, k, parsed.rates[k]);
+      applied += 1;
     });
+    const baseHasCrypto = !!base && Object.keys(base.rates).some(function (k) { return isCryptoCurrency(k); });
+    const baseHasCbr = !!base && Object.keys(base.rates).some(function (k) { return !isCryptoCurrency(k); });
     const rawOut = {
       version: 1, base: BASE_CURRENCY,
       source: base ? base.source : 'manual',
       date: base ? base.date : todayStr(now),
-      fetchedAt: now, cryptoFetchedAt: now, rates: rates
+      fetchedAt: now, rates: rates
     };
     // Свежесть курсов ЦБ РФ не меняется от обновления крипты.
-    if (base && base.cbrFetchedAt) rawOut.cbrFetchedAt = base.cbrFetchedAt;
-    else if (base && base.fetchedAt && Object.keys(base.rates).some(function (k) { return !isCryptoCurrency(k); })) rawOut.cbrFetchedAt = base.fetchedAt;
+    if (baseHasCbr) rawOut.cbrFetchedAt = base.cbrFetchedAt !== undefined ? base.cbrFetchedAt : (base.fetchedAt || 0);
+    // Свежесть крипты двигаем, только если ответ реально применил хотя бы один курс
+    // (ответ, где остались лишь сохранённые ручные монеты, ничего не обновил).
+    if (applied > 0) rawOut.cryptoFetchedAt = now;
+    else if (baseHasCrypto) rawOut.cryptoFetchedAt = base.cryptoFetchedAt !== undefined ? base.cryptoFetchedAt : (base.fetchedAt || 0);
     // Ручная пометка: сохранённая в авторежиме остаётся, перезаписанная ответом — снимается.
     const manualOut = manual.filter(function (c) {
       if (!hasOwnProp(rates, c)) return false;
@@ -554,7 +563,7 @@
     if (manualOut.length) rawOut.manualCrypto = manualOut;
     const out = normalizeRates(rawOut);
     if (!out) return { ok: false, error: 'empty' };
-    const res = { ok: true, rates: out };
+    const res = { ok: true, rates: out, applied: applied };
     if (preserved.length) res.preserved = preserved;
     return res;
   }
@@ -575,18 +584,20 @@
       version: 1, base: BASE_CURRENCY, source: 'manual', date: todayStr(now),
       fetchedAt: now, rates: rates
     };
+    const baseHasCrypto = !!base && Object.keys(base.rates).some(function (k) { return isCryptoCurrency(k); });
+    const baseHasCbr = !!base && Object.keys(base.rates).some(function (k) { return !isCryptoCurrency(k); });
     // 0.7.61: ручной курс крипты помечается, чтобы автообновление его не затирало.
+    // Свежесть набора крипты ручной ввод одной монеты не обновляет: остальные монеты
+    // остаются прежней свежести, а введённая вручную не перезаписывается (manualCrypto).
     if (isCryptoCurrency(c)) {
-      rawOut.cryptoFetchedAt = now;
       const prev = base && base.manualCrypto ? base.manualCrypto : [];
       rawOut.manualCrypto = prev.indexOf(c) === -1 ? prev.concat([c]) : prev;
-      if (base && base.cbrFetchedAt) rawOut.cbrFetchedAt = base.cbrFetchedAt;
-      else if (base && base.fetchedAt && Object.keys(base.rates).some(function (k) { return !isCryptoCurrency(k); })) rawOut.cbrFetchedAt = base.fetchedAt;
+      if (baseHasCrypto) rawOut.cryptoFetchedAt = base.cryptoFetchedAt !== undefined ? base.cryptoFetchedAt : (base.fetchedAt || 0);
+      if (baseHasCbr) rawOut.cbrFetchedAt = base.cbrFetchedAt !== undefined ? base.cbrFetchedAt : (base.fetchedAt || 0);
     } else {
       rawOut.cbrFetchedAt = now;
       if (base && base.manualCrypto) rawOut.manualCrypto = base.manualCrypto;
-      if (base && base.cryptoFetchedAt) rawOut.cryptoFetchedAt = base.cryptoFetchedAt;
-      else if (base && base.fetchedAt && Object.keys(base.rates).some(function (k) { return isCryptoCurrency(k); })) rawOut.cryptoFetchedAt = base.fetchedAt;
+      if (baseHasCrypto) rawOut.cryptoFetchedAt = base.cryptoFetchedAt !== undefined ? base.cryptoFetchedAt : (base.fetchedAt || 0);
     }
     const out = normalizeRates(rawOut);
     if (!out) return { ok: false, error: 'rate' };
