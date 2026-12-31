@@ -64,6 +64,7 @@ html {
 
 body {
   margin: 0;
+  min-height: 100vh;
   min-height: 100dvh;
   font-family: var(--font);
   font-size: 16px;
@@ -122,6 +123,7 @@ b { font-weight: 650; }
   margin: 0 calc(-1 * clamp(12px, 3vw, 24px));
   padding-left: clamp(12px, 3vw, 24px);
   padding-right: clamp(12px, 3vw, 24px);
+  background: var(--bg);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
@@ -191,9 +193,10 @@ b { font-weight: 650; }
 .btn-danger {
   color: var(--expense);
   background: var(--expense-soft);
+  border-color: var(--border);
   border-color: color-mix(in srgb, var(--expense) 35%, var(--border));
 }
-.btn-danger:hover { background: color-mix(in srgb, var(--expense) 18%, transparent); }
+.btn-danger:hover { background: var(--expense-soft); background: color-mix(in srgb, var(--expense) 18%, transparent); }
 
 .icon-btn {
   width: 44px;
@@ -228,6 +231,7 @@ b { font-weight: 650; }
   margin-bottom: 14px;
   padding: 11px 14px;
   border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
   border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
   background: var(--warn-soft);
   font-size: .84rem;
@@ -364,6 +368,7 @@ b { font-weight: 650; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-height: 46vh;
   max-height: 46dvh;
   overflow-y: auto;
   padding: 2px;
@@ -407,6 +412,7 @@ b { font-weight: 650; }
   margin-left: 6px;
   padding: 1px 7px;
   border-radius: 999px;
+  background: var(--accent-soft);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
   font-size: .68rem;
@@ -473,6 +479,7 @@ b { font-weight: 650; }
   display: inline-block;
   padding: 1px 6px;
   border-radius: 999px;
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--muted) 18%, transparent);
   color: var(--muted);
   font-size: .63rem;
@@ -480,7 +487,7 @@ b { font-weight: 650; }
   white-space: nowrap;
 }
 
-.account-list { display: flex; flex-direction: column; gap: 8px; max-height: 46dvh; overflow-y: auto; padding: 2px; }
+.account-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; max-height: 46dvh; overflow-y: auto; padding: 2px; }
 .account-row {
   display: flex;
   align-items: center;
@@ -1438,6 +1445,7 @@ b { font-weight: 650; }
 dialog.sheet {
   width: min(480px, calc(100vw - 24px));
   max-width: 100vw;
+  max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   margin: auto;
   padding: 0;
@@ -1475,6 +1483,7 @@ dialog.sheet[open] { animation: sheet-in .18s ease-out; }
   flex-direction: column;
   gap: 14px;
   width: 100%;
+  max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   padding: 18px 18px calc(18px + env(safe-area-inset-bottom));
@@ -1610,6 +1619,7 @@ textarea.field { height: auto; min-height: 76px; padding: 10px 12px; line-height
 .form-error {
   padding: 9px 12px;
   border-radius: 10px;
+  border: 1px solid var(--border);
   border: 1px solid color-mix(in srgb, var(--expense) 40%, transparent);
   background: var(--expense-soft);
   color: var(--text);
@@ -1862,8 +1872,8 @@ textarea.field { height: auto; min-height: 76px; padding: 10px 12px; line-height
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-.toast-error { border-color: color-mix(in srgb, var(--expense) 55%, var(--border)); }
-.toast-ok { border-color: color-mix(in srgb, var(--income) 55%, var(--border)); }
+.toast-error { border-color: var(--expense); border-color: color-mix(in srgb, var(--expense) 55%, var(--border)); }
+.toast-ok { border-color: var(--income); border-color: color-mix(in srgb, var(--income) 55%, var(--border)); }
 .toast-out { opacity: 0; transform: translateY(6px); }
 
 @keyframes toast-in {

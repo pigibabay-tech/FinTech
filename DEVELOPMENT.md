@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 334 теста: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 335 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -3261,6 +3261,30 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.63: `CACHE_NAME = 'fintech-v0.7.63'`, `manifest.version = 0.7.63`,
   `APP_VERSION = '0.7.63'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 763`).
+
+## Версия 0.7.64 (patch; совместимость с браузерами и PWA)
+
+- **Аудит Safari/iOS/Firefox:** JS-API (`structuredClone`, `Object.hasOwn`,
+  `crypto.randomUUID`, `.at`, `.replaceAll`) не используются; File System Access
+  (`showSaveFilePicker`, авто-бэкап) уже за гейтом `FSA_SUPPORTED`, в Firefox и
+  Safari его нет — работают `downloadBlob`/`<input type=file>`; `<dialog>` и
+  `:has()` (не используется) требуют Safari 15.4+/Firefox 98+, поэтому минимум
+  для сайта — iOS/Safari 15.4+. PWA-мета (`apple-mobile-web-app-capable`,
+  `apple-touch-icon`, `mobile-web-app-capable`, `theme-color`,
+  `viewport-fit=cover`) на месте.
+- **CSS-фолбэки (`styles.css`):** перед `color-mix(...)` (9 мест: шапка,
+  `.btn-danger`, предупреждение, бейджи, поле операции, тосты) — обычные
+  цвета/переменные; перед `dvh` (5 мест) — `vh`; `backdrop-filter` уже с
+  `-webkit-`.
+- **Документация:** README — «Установка как приложение» (iPhone: iOS 15.4+),
+  «Ограничения» (браузеры; Firefox/iPhone — без авто-бэкапа), уточнено
+  авто-добавление уведомлений (на экране — сразу, 0.7.63; свёрнуто — при
+  возврате).
+- **Тесты:** 335/335 (smoke 0.7.64: фолбэки перед `color-mix`/`dvh`,
+  `-webkit-backdrop-filter`, доки).
+- Версия 0.7.64: `CACHE_NAME = 'fintech-v0.7.64'`, `manifest.version = 0.7.64`,
+  `APP_VERSION = '0.7.64'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 764`).
 
 ## Бэклог после 0.7.63 (не блокирует релиз)
 
