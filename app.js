@@ -1440,7 +1440,12 @@
   let ratesReqSeq = 0;
   let ratesPending = null;
   let cryptoPending = false;
-  let ratesProgressMsg = '';
+  let ratesProgressCbr = '';
+  let ratesProgressCrypto = '';
+  let ratesErrorCbr = '';
+  let ratesErrorCrypto = '';
+  let ratesErrorForm = '';
+  let cryptoAutoAttemptAt = 0;
 
   function getRates() {
     if (ratesCache === null) ratesCache = M.loadRates(getStorage());
@@ -1869,15 +1874,25 @@
     if (!el) return;
     let msg = '';
     if (ratesPending && cryptoPending) msg = 'Запрашиваю курсы ЦБ РФ и криптовалют…';
-    else if (ratesPending) msg = 'Запрашиваю курсы ЦБ РФ…';
-    else if (cryptoPending) msg = 'Запрашиваю курсы криптовалют…';
-    else msg = ratesProgressMsg;
-    el.textContent = msg || '';
+    else {
+      // Результаты ЦБ РФ и криптовалют показываем раздельно: ошибка одного источника
+      // не стирает сообщение об успехе другого.
+      const parts = [];
+      if (ratesPending) parts.push('Запрашиваю курсы ЦБ РФ…');
+      else if (ratesProgressCbr) parts.push(ratesProgressCbr);
+      if (cryptoPending) parts.push('Запрашиваю курсы криптовалют…');
+      else if (ratesProgressCrypto) parts.push(ratesProgressCrypto);
+      msg = parts.join(' · ');
+    }
+    el.textContent = msg;
     el.hidden = !msg;
   }
 
-  function setRatesProgress(msg) {
-    ratesProgressMsg = msg || '';
+  /** source: 'cbr' | 'crypto' | '' (очистить оба сообщения). */
+  function setRatesProgress(source, msg) {
+    if (source === 'cbr') ratesProgressCbr = msg || '';
+    else if (source === 'crypto') ratesProgressCrypto = msg || '';
+    else { ratesProgressCbr = ''; ratesProgressCrypto = ''; }
     renderRatesProgress();
   }
 
@@ -1969,23 +1984,38 @@
     return { ok: true, rates: res.rates };
   }
 
-  function setRatesError(msg) {
+  /** 0.7.61: ошибки ЦБ, крипты и ручного ввода показываются раздельно — успех одного источника не стирает ошибку другого. */
+  function renderRatesError() {
     const el = $('ratesError');
     if (!el) return;
-    el.textContent = msg || '';
+    const parts = [];
+    if (ratesErrorCbr) parts.push(ratesErrorCbr);
+    if (ratesErrorCrypto) parts.push(ratesErrorCrypto);
+    if (ratesErrorForm) parts.push(ratesErrorForm);
+    const msg = parts.join(' ');
+    el.textContent = msg;
     el.hidden = !msg;
+  }
+
+  /** source: 'cbr' | 'crypto' | 'form' | '' (очистить все). */
+  function setRatesError(source, msg) {
+    if (source === 'cbr') ratesErrorCbr = msg || '';
+    else if (source === 'crypto') ratesErrorCrypto = msg || '';
+    else if (source === 'form') ratesErrorForm = msg || '';
+    else { ratesErrorCbr = ''; ratesErrorCrypto = ''; ratesErrorForm = ''; }
+    renderRatesError();
   }
 
   function refreshRatesFromCbr(manual) {
     const kind = ratesSourceKind();
     if (!kind) {
       if (manual) {
-        setRatesError('Не удалось загрузить курсы ЦБ РФ: браузер не поддерживает сетевой запрос. Введите курс вручную.');
+        setRatesError('cbr', 'Не удалось загрузить курсы ЦБ РФ: браузер не поддерживает сетевой запрос. Введите курс вручную.');
       }
       return;
     }
     if (manual) {
-      setRatesError('');
+      setRatesError('cbr', '');
       toast('Запрашиваю курсы ЦБ РФ…');
     }
     requestCbrRates(function (ok, data) {
@@ -1993,22 +2023,22 @@
       // если запрос вытеснен автообновлением, старый callback получает 'superseded'.
       if (!ok) {
         if (data === 'superseded') return;
-        setRatesProgress('');
+        setRatesProgress('cbr', '');
         if (manual) {
           const why = data === 'timeout' ? 'ЦБ РФ не ответил вовремя' : data === 'unavailable' ? 'нет доступа к сети' : 'ошибка сети';
-          setRatesError('Не удалось получить курсы ЦБ РФ: ' + why + '. Введите курс вручную или повторите позже.');
+          setRatesError('cbr', 'Не удалось получить курсы ЦБ РФ: ' + why + '. Введите курс вручную или повторите позже.');
         }
         return;
       }
       const res = kind === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() });
       if (!res.ok) {
-        setRatesProgress('');
-        if (manual) setRatesError('Ответ ЦБ РФ не распознан. Попробуйте позже или введите курс вручную.');
+        setRatesProgress('cbr', '');
+        if (manual) setRatesError('cbr', 'Ответ ЦБ РФ не распознан. Попробуйте позже или введите курс вручную.');
         return;
       }
-      if (manual) setRatesError('');
+      setRatesError('cbr', '');
       const doneMsg = 'Курсы ЦБ РФ обновлены' + (res.rates.date ? ' на ' + dateLabelRu(res.rates.date) : '');
-      setRatesProgress(doneMsg);
+      setRatesProgress('cbr', doneMsg);
       renderRatesDialog();
       updateDataDialog();
       refreshAfterRatesChange();
@@ -2018,35 +2048,34 @@
 
   function maybeAutoUpdateRates() {
     if (!ratesAutoEnabled() || !nativeRatesKind()) return;
-    const cur = getRates();
     const now = Date.now();
-    const stale = !cur || !cur.fetchedAt || (now - cur.fetchedAt) > 6 * 3600 * 1000;
-    const hasCrypto = !!cur && M.CRYPTO_CURRENCIES.every(function (c) {
-      return Object.prototype.hasOwnProperty.call(cur.rates, c.code);
-    });
-    const hasCbr = !!cur && Object.keys(cur.rates).some(function (k) { return !M.isCryptoCurrency(k); });
-    if (!stale && hasCrypto && hasCbr) return;
-    if (stale || !hasCbr) {
+    const plan = M.ratesAutoPlan(getRates(), now);
+    if (!plan.needCbr && !plan.needCrypto) return;
+    // 0.7.61: автообновление не вытесняет уже идущий запрос ЦБ РФ (ручной или авто).
+    if (plan.needCbr && !ratesPending) {
       requestCbrRates(function (ok, data) {
         if (!ok) {
-          if (data !== 'superseded') setRatesProgress('');
+          if (data !== 'superseded') setRatesProgress('cbr', '');
           return;
         }
         const res = applyCbrXml(data, { now: Date.now() });
         if (!res.ok) {
-          setRatesProgress('');
+          setRatesProgress('cbr', '');
           return;
         }
+        setRatesError('cbr', '');
         const doneMsg = 'Курсы ЦБ РФ обновлены' + (res.rates.date ? ' на ' + dateLabelRu(res.rates.date) : '');
-        setRatesProgress(doneMsg);
+        setRatesProgress('cbr', doneMsg);
         renderRatesDialog();
         updateDataDialog();
         refreshAfterRatesChange();
         if (ratesAutoEnabled()) toast(doneMsg);
       });
     }
-    // 0.7.61: курсы криптовалют обновляются автоматически вместе с ЦБ РФ.
-    if ((stale || !hasCrypto) && !cryptoPending) refreshCryptoRates('auto');
+    // 0.7.61: курсы криптовалют обновляются автоматически вместе с ЦБ РФ; повторные
+    // авто-попытки (например, при неполном ответе или сбое сети) — не чаще раза в час.
+    const cryptoRecent = cryptoAutoAttemptAt && (now - cryptoAutoAttemptAt) < 3600 * 1000;
+    if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates('auto');
   }
 
   /** 0.7.57: все валюты для списков выбора — валюты ЦБ и криптовалюты. */
@@ -2059,13 +2088,14 @@
     if (cryptoPending) return;
     const auto = manual === 'auto';
     if (typeof fetch !== 'function') {
-      if (manual === true) setRatesError('Не удалось загрузить курсы криптовалют: браузер не поддерживает сетевой запрос. Введите курс вручную.');
+      if (manual === true) setRatesError('crypto', 'Не удалось загрузить курсы криптовалют: браузер не поддерживает сетевой запрос. Введите курс вручную.');
       return;
     }
     cryptoPending = true;
+    cryptoAutoAttemptAt = Date.now();
     syncRatesUpdateButton();
     if (manual === true) {
-      setRatesError('');
+      setRatesError('crypto', '');
       toast('Запрашиваю курсы криптовалют…');
     }
     const finish = function () {
@@ -2079,8 +2109,8 @@
     let done = false;
     const fail = function (msg) {
       finish();
-      setRatesProgress('');
-      if (manual === true) setRatesError(msg);
+      setRatesProgress('crypto', '');
+      if (manual === true) setRatesError('crypto', msg);
     };
     const timer = setTimeout(function () {
       if (done) return;
@@ -2103,19 +2133,26 @@
         fail('Ответ сервиса курсов криптовалют не распознан. Попробуйте позже.');
         return;
       }
-      const res = M.applyCryptoRates(parsed, getRates(), { now: Date.now() });
+      // Автообновление не затирает ручные курсы криптовалют; ручная кнопка обновляет все монеты.
+      const res = M.applyCryptoRates(parsed, getRates(), { now: Date.now(), preserveManual: auto });
       if (!res.ok || !M.saveRates(getStorage(), res.rates)) {
         fail('Не удалось сохранить курсы криптовалют.');
         return;
       }
       finish();
       setRatesCache(res.rates);
-      if (manual === true) setRatesError('');
-      setRatesProgress('Курсы криптовалют обновлены: ' + parsed.count);
+      setRatesError('crypto', '');
+      let doneMsg = 'Курсы криптовалют обновлены: ' + parsed.count;
+      if (res.preserved && res.preserved.length) doneMsg += ' · ручные сохранены: ' + res.preserved.join(', ');
+      setRatesProgress('crypto', doneMsg);
       renderRatesDialog();
       updateDataDialog();
       refreshAfterRatesChange();
-      if (manual === true || auto) toast('Курсы криптовалют обновлены: ' + parsed.count);
+      // Авто-тост — только когда все монеты есть и автообновление не выключили, пока шёл запрос.
+      const allCrypto = M.CRYPTO_CURRENCIES.every(function (c) {
+        return Object.prototype.hasOwnProperty.call(res.rates.rates, c.code);
+      });
+      if (manual === true || (auto && ratesAutoEnabled() && allCrypto)) toast(doneMsg);
     }).catch(function () {
       if (done) return;
       done = true;
@@ -2195,8 +2232,8 @@
 
   function openRatesDialog() {
     fillRatesCurrencySelect();
-    setRatesError('');
-    setRatesProgress('');
+    setRatesError('', '');
+    setRatesProgress('', '');
     renderRatesDialog();
     openDialog($('ratesDialog'), $('ratesCloseBtn'));
   }
@@ -8801,16 +8838,16 @@
       const code = $('ratesCurrencySelect').value;
       const res = M.setManualRate(getRates(), code, $('ratesRateInput').value, { now: Date.now() });
       if (!res.ok) {
-        setRatesError(res.error === 'currency' ? 'Выберите валюту из списка.' : 'Укажите курс: рублей за 1 единицу валюты (больше 0, до 8 знаков после запятой).');
+        setRatesError('form', res.error === 'currency' ? 'Выберите валюту из списка.' : 'Укажите курс: рублей за 1 единицу валюты (больше 0, до 8 знаков после запятой).');
         try { $('ratesRateInput').focus(); } catch (e) { /* не критично */ }
         return;
       }
       if (!M.saveRates(getStorage(), res.rates)) {
-        setRatesError('Не удалось сохранить курс: хранилище браузера недоступно или переполнено.');
+        setRatesError('form', 'Не удалось сохранить курс: хранилище браузера недоступно или переполнено.');
         return;
       }
       setRatesCache(res.rates);
-      setRatesError('');
+      setRatesError('form', '');
       renderRatesDialog();
       updateDataDialog();
       refreshAfterRatesChange();

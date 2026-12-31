@@ -4660,7 +4660,7 @@ test('0.7.1: normalizeRates / applyCbrRates — только известные 
   assert.equal(applied.ok, true);
   const r = applied.rates;
   assert.deepEqual(r, {
-    version: 1, base: 'RUB', source: 'cbr', date: '2026-12-29', fetchedAt: 1000,
+    version: 1, base: 'RUB', source: 'cbr', date: '2026-12-29', fetchedAt: 1000, cbrFetchedAt: 1000,
     rates: { AUD: 5343790000, USD: 8197260000, KZT: 17947700, EUR: 8766970000, UAH: 182891000, UZS: 672090 }
   });
   assert.equal(F.applyCbrRates({ ok: false }, {}).error, 'format');
@@ -11035,7 +11035,7 @@ test('smoke 0.7.57: кнопка «Курсы крипты», списки ва�
   assert.ok(app.includes('function allCurrencies()') && app.includes('return M.CBR_CURRENCIES.concat(M.CRYPTO_CURRENCIES);'), 'app: общий список валют');
   assert.ok((app.match(/allCurrencies\(\)\.forEach/g) || []).length >= 5, 'app: списки валют включают крипту');
   assert.ok(!app.includes('M.CBR_CURRENCIES.forEach'), 'app: старых списков только ЦБ не осталось');
-  assert.ok(app.includes('function refreshCryptoRates(manual)') && app.includes('fetch(M.CRYPTO_RATES_URL, opts)') && app.includes('M.applyCryptoRates(parsed, getRates(), { now: Date.now() })'), 'app: загрузка курсов крипты');
+  assert.ok(app.includes('function refreshCryptoRates(manual)') && app.includes('fetch(M.CRYPTO_RATES_URL, opts)') && app.includes('M.applyCryptoRates(parsed, getRates(), { now: Date.now(), preserveManual: auto })'), 'app: загрузка курсов крипты');
   assert.ok(app.includes("$('ratesCryptoBtn').addEventListener('click', function () { refreshCryptoRates(true); });"), 'app: обработчик кнопки');
   const flat = readme.replace(/\s+/g, ' ');
   assert.ok(flat.includes('Криптовалюты (0.7.57)') && flat.includes('CoinGecko'), 'README: криптовалюты');
@@ -11462,6 +11462,102 @@ test('0.7.61: обновление курсов ЦБ сохраняет курс
   const overlap = F.applyCbrRates(parsed, { now: 8000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 1, rates: { USD: 111, BTC: 222 } } });
   assert.equal(overlap.rates.rates.USD, 8000000000);
   assert.equal(overlap.rates.rates.BTC, 222);
+  // пустой или битый ответ ЦБ — ошибка, даже если в current есть сохранённая крипта
+  const withCrypto = { version: 1, base: 'RUB', source: 'cbr', date: '2026-12-30', fetchedAt: 1, rates: { USD: 9000000000, BTC: 6500000000 } };
+  assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { ZZZ: 100 } }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
+  assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: { USD: -5, EUR: 'x' } }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
+  assert.deepEqual(F.applyCbrRates({ ok: true, date: '2026-12-31', rates: {} }, { now: 9000, current: withCrypto }), { ok: false, error: 'empty' });
+});
+
+test('0.7.61: обновление ЦБ хранит ручные курсы крипты и раздельные метки свежести', () => {
+  const parsed = { ok: true, date: '2026-12-31', rates: { USD: 8050000000 } };
+  const current = { version: 1, base: 'RUB', source: 'manual', date: '2026-12-29', fetchedAt: 1000, cbrFetchedAt: 1000, cryptoFetchedAt: 2000, manualCrypto: ['BTC'], rates: { BTC: 6500000000, ETH: 2500000000 } };
+  const res = F.applyCbrRates(parsed, { now: 5000, current });
+  assert.equal(res.ok, true);
+  assert.equal(res.rates.cbrFetchedAt, 5000);
+  assert.equal(res.rates.cryptoFetchedAt, 2000);
+  assert.deepEqual(res.rates.manualCrypto, ['BTC']);
+  assert.deepEqual(res.rates.rates, { USD: 8050000000, BTC: 6500000000, ETH: 2500000000 });
+  // без крипты в current — метка крипты и ручные курсы не появляются
+  const noCrypto = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 1000, rates: { USD: 9000000000 } } });
+  assert.equal(noCrypto.rates.cbrFetchedAt, 5000);
+  assert.equal(noCrypto.rates.cryptoFetchedAt, undefined);
+  assert.equal(noCrypto.rates.manualCrypto, undefined);
+  // старые данные без раздельных меток: крипта получает общий fetchedAt
+  const legacy = F.applyCbrRates(parsed, { now: 5000, current: { version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 3000, rates: { USD: 9000000000, BTC: 1 } } });
+  assert.equal(legacy.rates.cryptoFetchedAt, 3000);
+});
+
+test('0.7.61: ручные курсы крипты сохраняются при автообновлении и заменяются кнопкой', () => {
+  const parsed = { ok: true, rates: { BTC: 7000000000, ETH: 3000000000 }, count: 2 };
+  // ручной ввод BTC помечает код; ручной ввод фиата пометку не снимает
+  const m0 = F.setManualRate(null, 'BTC', '6500000', { now: 1000 });
+  assert.equal(m0.ok, true);
+  assert.deepEqual(m0.rates.manualCrypto, ['BTC']);
+  assert.equal(m0.rates.cryptoFetchedAt, 1000);
+  const m1 = F.setManualRate(m0.rates, 'USD', '80', { now: 1500 });
+  assert.deepEqual(m1.rates.manualCrypto, ['BTC']);
+  assert.equal(m1.rates.cbrFetchedAt, 1500);
+  // автообновление: BTC сохранён, ETH обновлён, ЦБ-курс и его метка на месте
+  const auto = F.applyCryptoRates(parsed, m1.rates, { now: 5000, preserveManual: true });
+  assert.equal(auto.ok, true);
+  assert.equal(auto.rates.rates.BTC, m0.rates.rates.BTC);
+  assert.equal(auto.rates.rates.ETH, 3000000000);
+  assert.equal(auto.rates.rates.USD, m1.rates.rates.USD);
+  assert.deepEqual(auto.preserved, ['BTC']);
+  assert.deepEqual(auto.rates.manualCrypto, ['BTC']);
+  assert.equal(auto.rates.cryptoFetchedAt, 5000);
+  assert.equal(auto.rates.cbrFetchedAt, 1500);
+  // ручная кнопка: BTC перезаписан и пометка снята
+  const manual = F.applyCryptoRates(parsed, auto.rates, { now: 6000 });
+  assert.equal(manual.ok, true);
+  assert.equal(manual.rates.rates.BTC, 7000000000);
+  assert.equal(manual.preserved, undefined);
+  assert.equal(manual.rates.manualCrypto, undefined);
+  // ручная монета, которой нет в ответе, остаётся ручной и при кнопке
+  const m2 = F.setManualRate(null, 'BTC', '6500000', { now: 1000 });
+  const auto2 = F.applyCryptoRates(parsed, m2.rates, { now: 2000, preserveManual: true });
+  const btn = F.applyCryptoRates({ ok: true, rates: { ETH: 3100000000 }, count: 1 }, auto2.rates, { now: 3000 });
+  assert.equal(btn.rates.rates.BTC, m2.rates.rates.BTC);
+  assert.deepEqual(btn.rates.manualCrypto, ['BTC']);
+  // битые/чужие коды в manualCrypto отбрасываются нормализацией
+  const norm = F.normalizeRates({ base: 'RUB', source: 'manual', date: '', fetchedAt: 1, manualCrypto: ['btc', 'USD', 'XXX', 'BTC'], rates: { BTC: 5, USD: 80 } });
+  assert.deepEqual(norm.manualCrypto, ['BTC']);
+});
+
+test('0.7.61: ratesAutoPlan — что обновлять автоматически', () => {
+  const H = 3600 * 1000;
+  const now = 100 * H;
+  const allCrypto = { BTC: 1, ETH: 1, USDT: 1, TON: 1, SOL: 1, BNB: 1 };
+  // нет курсов вовсе → оба
+  let p = F.ratesAutoPlan(null, now);
+  assert.deepEqual(p, { hasCbr: false, hasCrypto: false, staleCbr: true, staleCrypto: true, needCbr: true, needCrypto: true });
+  // всё свежее и полное → ничего
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - H, rates: { USD: 1, ...allCrypto } }, now);
+  assert.equal(p.needCbr, false); assert.equal(p.needCrypto, false);
+  // устарели (> 6 ч) → оба
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - 7 * H, rates: { USD: 1, ...allCrypto } }, now);
+  assert.equal(p.staleCbr, true); assert.equal(p.staleCrypto, true); assert.equal(p.needCbr, true); assert.equal(p.needCrypto, true);
+  // ровно 6 ч — ещё не устарели
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - 6 * H, rates: { USD: 1, ...allCrypto } }, now);
+  assert.equal(p.needCbr, false); assert.equal(p.needCrypto, false);
+  // свежий ЦБ, нет крипты → только крипта
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - H, rates: { USD: 1 } }, now);
+  assert.equal(p.hasCbr, true); assert.equal(p.hasCrypto, false); assert.equal(p.needCbr, false); assert.equal(p.needCrypto, true);
+  // свежая полная крипта, нет ЦБ → только ЦБ
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'manual', date: '', fetchedAt: now - H, rates: { ...allCrypto } }, now);
+  assert.equal(p.hasCbr, false); assert.equal(p.hasCrypto, true); assert.equal(p.needCbr, true); assert.equal(p.needCrypto, false);
+  // частичная крипта (5 из 6) → крипта нужна
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - H, rates: { USD: 1, BTC: 1, ETH: 1, USDT: 1, TON: 1, SOL: 1 } }, now);
+  assert.equal(p.needCrypto, true);
+  // раздельные метки: свежая крипта не делает свежим старый ЦБ и наоборот
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - 10 * H, cbrFetchedAt: now - 10 * H, cryptoFetchedAt: now - H, rates: { USD: 1, ...allCrypto } }, now);
+  assert.equal(p.needCbr, true); assert.equal(p.needCrypto, false);
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: now - 10 * H, cbrFetchedAt: now - H, cryptoFetchedAt: now - 10 * H, rates: { USD: 1, ...allCrypto } }, now);
+  assert.equal(p.needCbr, false); assert.equal(p.needCrypto, true);
+  // нет метки времени (fetchedAt=0) → считается устаревшим
+  p = F.ratesAutoPlan({ version: 1, base: 'RUB', source: 'cbr', date: '', fetchedAt: 0, rates: { USD: 1, ...allCrypto } }, now);
+  assert.equal(p.needCbr, true); assert.equal(p.needCrypto, true);
 });
 
 test('smoke 0.7.61: автообновление курсов крипты, строка хода, сохранение крипты при ЦБ, доки', () => {
@@ -11472,15 +11568,24 @@ test('smoke 0.7.61: автообновление курсов крипты, ст
   assert.ok(html.includes('курсы ЦБ РФ и криптовалют'), 'разметка: галочка автообновления упоминает криптовалюты');
   assert.ok(styles.includes('.rates-progress {'), 'стили: строка хода');
   assert.ok(app.includes('let cryptoPending = false;') && app.includes('function renderRatesProgress()'), 'app: состояние и отрисовка хода');
+  assert.ok(app.includes('let ratesProgressCbr = '), 'app: раздельные результаты ЦБ и крипты');
   assert.ok(app.includes("'Запрашиваю курсы ЦБ РФ и криптовалют…'") && app.includes("'Запрашиваю курсы криптовалют…'"), 'app: тексты процесса');
-  assert.ok(app.includes("setRatesProgress('Курсы криптовалют обновлены: ' + parsed.count)"), 'app: результат крипты в строке хода');
+  assert.ok(app.includes("setRatesProgress('crypto', doneMsg)"), 'app: результат крипты в строке хода');
+  assert.ok(app.includes("' · ручные сохранены: '"), 'app: пометка о сохранённых ручных курсах');
   assert.ok(app.includes('if (opts.current === undefined) opts.current = getRates();'), 'app: обновление ЦБ передаёт текущие курсы');
-  assert.ok(app.includes("if ((stale || !hasCrypto) && !cryptoPending) refreshCryptoRates('auto');"), 'app: автообновление крипты');
-  assert.ok(app.includes('M.CRYPTO_CURRENCIES.every(function (c)'), 'app: проверка наличия курсов крипты');
+  assert.ok(app.includes('const plan = M.ratesAutoPlan(getRates(), now);'), 'app: план автообновления из модели');
+  assert.ok(app.includes('if (plan.needCbr && !ratesPending) {'), 'app: авто-ЦБ не вытесняет активный запрос');
+  assert.ok(app.includes('if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates(\'auto\');'), 'app: автообновление крипты с троттлингом');
+  assert.ok(app.includes('preserveManual: auto'), 'app: автообновление крипты сохраняет ручные курсы');
+  assert.ok(app.includes('parts.join(\' · \')'), 'app: раздельные результаты в строке хода');
+  assert.ok(app.includes('let ratesErrorCrypto = \'\';') && app.includes("setRatesError('crypto', msg);") && app.includes("setRatesError('cbr', '');"), 'app: ошибки ЦБ и крипты раздельно');
   const flat = readme.replace(/\s+/g, ' ');
   assert.ok(flat.includes('курсы криптовалют обновляются и автоматически вместе с курсами ЦБ РФ'), 'README: автообновление крипты');
   assert.ok(flat.includes('Обновление курсов ЦБ РФ не стирает курсы криптовалют (0.7.61)'), 'README: сохранение крипты при ЦБ');
-  assert.ok(dev.includes('## Версия 0.7.61'), 'DEVELOPMENT: раздел 0.7.61');
+  assert.ok(flat.includes('Ручной курс криптовалюты автообновление не затирает'), 'README: ручные курсы крипты при автообновлении');
+  assert.ok(flat.includes('Свежесть курсов ЦБ РФ и криптовалют считается отдельно'), 'README: раздельная свежесть');
+  assert.ok(dev.includes('## Версия 0.7.61') && dev.includes('ratesAutoPlan'), 'DEVELOPMENT: раздел 0.7.61');
+  assert.ok(dev.includes('`manualCrypto`') && dev.includes('preserveManual'), 'DEVELOPMENT: ручные курсы крипты');
 });
 
 function indexText(html) {

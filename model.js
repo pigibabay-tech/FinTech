@@ -401,7 +401,7 @@
       count += 1;
     });
     if (!count) return null;
-    return {
+    const out = {
       version: 1,
       base: BASE_CURRENCY,
       source: raw.source === 'cbr' ? 'cbr' : 'manual',
@@ -409,6 +409,20 @@
       fetchedAt: Number.isSafeInteger(raw.fetchedAt) && raw.fetchedAt > 0 ? raw.fetchedAt : 0,
       rates: rates
     };
+    // 0.7.61: раздельные метки свежести ЦБ РФ и криптовалют (если есть — старое хранилище без них).
+    if (Number.isSafeInteger(raw.cbrFetchedAt) && raw.cbrFetchedAt > 0) out.cbrFetchedAt = raw.cbrFetchedAt;
+    if (Number.isSafeInteger(raw.cryptoFetchedAt) && raw.cryptoFetchedAt > 0) out.cryptoFetchedAt = raw.cryptoFetchedAt;
+    // 0.7.61: коды криптовалют, курс которых задан вручную (их не трогает автообновление крипты).
+    if (Array.isArray(raw.manualCrypto)) {
+      const manual = [];
+      raw.manualCrypto.forEach(function (c) {
+        const code = typeof c === 'string' ? c.trim().toUpperCase() : '';
+        if (!isCryptoCurrency(code) || !hasOwnProp(rates, code) || manual.indexOf(code) !== -1) return;
+        manual.push(code);
+      });
+      if (manual.length) out.manualCrypto = manual;
+    }
+    return out;
   }
 
   /** Курсы из разобранного ответа ЦБ → нормализованный объект для сохранения. */
@@ -416,22 +430,60 @@
     opts = opts || {};
     if (!parsed || parsed.ok !== true || !parsed.rates || typeof parsed.rates !== 'object') return { ok: false, error: 'format' };
     const now = opts.now !== undefined ? opts.now : Date.now();
+    const date = typeof parsed.date === 'string' ? parsed.date : '';
+    // Сначала проверяем сами курсы ЦБ: пустой/битый ответ не должен считаться успешным
+    // (даже если в текущих курсах есть крипта, которую мы сохраняем).
+    const cbr = normalizeRates({
+      version: 1, base: BASE_CURRENCY, source: 'cbr',
+      date: date, fetchedAt: now, cbrFetchedAt: now, rates: parsed.rates
+    });
+    if (!cbr) return { ok: false, error: 'empty' };
     const merged = {};
-    Object.keys(parsed.rates).forEach(function (k) { setOwnProp(merged, k, parsed.rates[k]); });
+    Object.keys(cbr.rates).forEach(function (k) { setOwnProp(merged, k, cbr.rates[k]); });
     // 0.7.61: курсы ЦБ не стирают курсы криптовалют (они приходят из CoinGecko/вручную).
     const keep = normalizeRates(opts.current);
+    let keptCrypto = false;
     if (keep) {
       Object.keys(keep.rates).forEach(function (k) {
-        if (isCryptoCurrency(k) && !hasOwnProp(merged, k)) setOwnProp(merged, k, keep.rates[k]);
+        if (isCryptoCurrency(k) && !hasOwnProp(merged, k)) { setOwnProp(merged, k, keep.rates[k]); keptCrypto = true; }
       });
     }
-    const out = normalizeRates({
+    const rawOut = {
       version: 1, base: BASE_CURRENCY, source: 'cbr',
-      date: typeof parsed.date === 'string' ? parsed.date : '',
-      fetchedAt: now, rates: merged
-    });
+      date: date, fetchedAt: now, cbrFetchedAt: now, rates: merged
+    };
+    if (keep && keptCrypto) {
+      // Свежесть и ручная пометка крипты остаются от прежних курсов — мы их не обновляли.
+      const cryptoAt = keep.cryptoFetchedAt || keep.fetchedAt;
+      if (cryptoAt) rawOut.cryptoFetchedAt = cryptoAt;
+      if (keep.manualCrypto) rawOut.manualCrypto = keep.manualCrypto;
+    }
+    const out = normalizeRates(rawOut);
     if (!out) return { ok: false, error: 'empty' };
     return { ok: true, rates: out };
+  }
+
+  /**
+   * 0.7.61: что обновлять автоматически — курсы ЦБ РФ и/или криптовалют.
+   * Курсы старше staleMs (по умолчанию 6 ч) считаются устаревшими; если какого-то
+   * набора нет вовсе — его тоже нужно загрузить. У старых данных без раздельных
+   * меток свежесть берётся из общего fetchedAt.
+   */
+  function ratesAutoPlan(current, now, staleMs) {
+    const cur = normalizeRates(current);
+    const t = Number.isFinite(now) ? now : Date.now();
+    const limit = Number.isFinite(staleMs) && staleMs > 0 ? staleMs : 6 * 3600 * 1000;
+    const hasCrypto = !!cur && CRYPTO_CURRENCIES.every(function (c) { return hasOwnProp(cur.rates, c.code); });
+    const hasCbr = !!cur && Object.keys(cur.rates).some(function (k) { return !isCryptoCurrency(k); });
+    const cbrAt = cur ? (cur.cbrFetchedAt || cur.fetchedAt || 0) : 0;
+    const cryptoAt = cur ? (cur.cryptoFetchedAt || cur.fetchedAt || 0) : 0;
+    const staleCbr = !cur || !cbrAt || (t - cbrAt) > limit;
+    const staleCrypto = !cur || !cryptoAt || (t - cryptoAt) > limit;
+    return {
+      hasCbr: hasCbr, hasCrypto: hasCrypto,
+      staleCbr: staleCbr, staleCrypto: staleCrypto,
+      needCbr: staleCbr || !hasCbr, needCrypto: staleCrypto || !hasCrypto
+    };
   }
 
   /**
@@ -460,23 +512,51 @@
     return { ok: true, rates: rates, count: count };
   }
 
-  /** 0.7.57: влить курсы криптовалют в текущие курсы (остальные валюты и источник сохраняются). */
+  /**
+   * 0.7.57: влить курсы криптовалют в текущие курсы (остальные валюты и источник сохраняются).
+   * 0.7.61: opts.preserveManual — не трогать курсы монет, заданные вручную (автообновление);
+   * без него ручные монеты перезаписываются ответом и снимаются с ручной пометки.
+   * Возвращает { ok, rates, preserved?: коды сохранённых ручных монет }.
+   */
   function applyCryptoRates(parsed, current, opts) {
     opts = opts || {};
     if (!parsed || parsed.ok !== true || !parsed.rates || typeof parsed.rates !== 'object') return { ok: false, error: 'format' };
     const now = opts.now !== undefined ? opts.now : Date.now();
     const base = normalizeRates(current);
+    const manual = base && base.manualCrypto ? base.manualCrypto : [];
+    const preserve = opts.preserveManual === true;
     const rates = {};
     if (base) Object.keys(base.rates).forEach(function (k) { setOwnProp(rates, k, base.rates[k]); });
-    Object.keys(parsed.rates).forEach(function (k) { setOwnProp(rates, k, parsed.rates[k]); });
-    const out = normalizeRates({
+    const preserved = [];
+    const parsedKeys = Object.keys(parsed.rates);
+    parsedKeys.forEach(function (k) {
+      if (preserve && isCryptoCurrency(k) && manual.indexOf(k) !== -1 && hasOwnProp(rates, k)) {
+        if (preserved.indexOf(k) === -1) preserved.push(k);
+        return;
+      }
+      setOwnProp(rates, k, parsed.rates[k]);
+    });
+    const rawOut = {
       version: 1, base: BASE_CURRENCY,
       source: base ? base.source : 'manual',
       date: base ? base.date : todayStr(now),
-      fetchedAt: now, rates: rates
+      fetchedAt: now, cryptoFetchedAt: now, rates: rates
+    };
+    // Свежесть курсов ЦБ РФ не меняется от обновления крипты.
+    if (base && base.cbrFetchedAt) rawOut.cbrFetchedAt = base.cbrFetchedAt;
+    else if (base && base.fetchedAt && Object.keys(base.rates).some(function (k) { return !isCryptoCurrency(k); })) rawOut.cbrFetchedAt = base.fetchedAt;
+    // Ручная пометка: сохранённая в авторежиме остаётся, перезаписанная ответом — снимается.
+    const manualOut = manual.filter(function (c) {
+      if (!hasOwnProp(rates, c)) return false;
+      if (preserve && preserved.indexOf(c) !== -1) return true;
+      return parsedKeys.indexOf(c) === -1;
     });
+    if (manualOut.length) rawOut.manualCrypto = manualOut;
+    const out = normalizeRates(rawOut);
     if (!out) return { ok: false, error: 'empty' };
-    return { ok: true, rates: out };
+    const res = { ok: true, rates: out };
+    if (preserved.length) res.preserved = preserved;
+    return res;
   }
 
   /** Ручной ввод курса валюты (добавляет/заменяет одну валюту, остальные сохраняет). */
@@ -491,10 +571,24 @@
     if (base) Object.keys(base.rates).forEach(function (k) { setOwnProp(rates, k, base.rates[k]); });
     setOwnProp(rates, c, pr.rate);
     const now = opts.now !== undefined ? opts.now : Date.now();
-    const out = normalizeRates({
+    const rawOut = {
       version: 1, base: BASE_CURRENCY, source: 'manual', date: todayStr(now),
       fetchedAt: now, rates: rates
-    });
+    };
+    // 0.7.61: ручной курс крипты помечается, чтобы автообновление его не затирало.
+    if (isCryptoCurrency(c)) {
+      rawOut.cryptoFetchedAt = now;
+      const prev = base && base.manualCrypto ? base.manualCrypto : [];
+      rawOut.manualCrypto = prev.indexOf(c) === -1 ? prev.concat([c]) : prev;
+      if (base && base.cbrFetchedAt) rawOut.cbrFetchedAt = base.cbrFetchedAt;
+      else if (base && base.fetchedAt && Object.keys(base.rates).some(function (k) { return !isCryptoCurrency(k); })) rawOut.cbrFetchedAt = base.fetchedAt;
+    } else {
+      rawOut.cbrFetchedAt = now;
+      if (base && base.manualCrypto) rawOut.manualCrypto = base.manualCrypto;
+      if (base && base.cryptoFetchedAt) rawOut.cryptoFetchedAt = base.cryptoFetchedAt;
+      else if (base && base.fetchedAt && Object.keys(base.rates).some(function (k) { return isCryptoCurrency(k); })) rawOut.cryptoFetchedAt = base.fetchedAt;
+    }
+    const out = normalizeRates(rawOut);
     if (!out) return { ok: false, error: 'rate' };
     return { ok: true, rates: out, code: c, rate: pr.rate };
   }
@@ -7532,7 +7626,7 @@
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
-    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates,
+    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
