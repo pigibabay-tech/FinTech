@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.69'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.70'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -7096,8 +7096,25 @@
   }
 
   /**
-   * 0.7.67: PDF-выписка → текст → строки операций (прототип).
-   * → { ok:true, items, count, text, cmapSize } | { ok:false, error, text?, cmapSize? }.
+   * 0.7.70: строки PDF → кандидаты импорта в формате CSV-выписки (минус — расход, плюс — доход;
+   * категория пустая — подберётся при импорте). Нулевые/битые строки пропускаются.
+   */
+  function pdfItemsToCsvTransactions(items) {
+    const list = [];
+    (Array.isArray(items) ? items : []).forEach(function (it) {
+      if (!it || typeof it.date !== 'string' || !Number.isSafeInteger(it.amount) || it.amount === 0) return;
+      const type = it.amount < 0 ? 'expense' : 'income';
+      const comment = String(it.comment || '').slice(0, MAX_COMMENT_LEN);
+      // Категория подбирается по описанию, как при импорте CSV (suggestCategory).
+      list.push({ type: type, date: it.date, amount: Math.abs(it.amount), category: suggestCategory(type, '', comment), comment: comment });
+    });
+    return list;
+  }
+
+  /**
+   * 0.7.67: PDF-выписка → текст → строки операций (прототип). 0.7.70: transactions — в формате
+   * CSV-выписки (для importCsvTransactions / предпросмотра в UI).
+   * → { ok:true, items, count, transactions, text, cmapSize } | { ok:false, error, text?, cmapSize? }.
    * Текст извлечён, но строк-операций нет → error:'norows' (чтобы не выглядело как «0 импортировано»).
    */
   async function parsePdfTransactions(input) {
@@ -7105,7 +7122,7 @@
     if (!res.ok) return { ok: false, error: res.error };
     const items = parsePdfStatementLines(res.text);
     if (!items.length) return { ok: false, error: 'norows', text: res.text, cmapSize: res.cmapSize };
-    return { ok: true, items: items, count: items.length, text: res.text, cmapSize: res.cmapSize };
+    return { ok: true, items: items, count: items.length, transactions: pdfItemsToCsvTransactions(items), text: res.text, cmapSize: res.cmapSize };
   }
 
   // ============================ Экспорт / импорт / хранилище ============================
@@ -8161,7 +8178,7 @@
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan, parseCryptoAutoAttempt, cryptoAutoAttemptRecent,
   ratesProgressText, ratesErrorText, cryptoRatesDoneMessage, ratesAutoSetting,
-  extractPdfText, parsePdfStatementLines, parsePdfTransactions,
+  extractPdfText, parsePdfStatementLines, parsePdfTransactions, pdfItemsToCsvTransactions,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,

@@ -7681,9 +7681,25 @@
     input.value = '';
     if (!file) return;
     const lowerName = String(file.name || '').toLowerCase();
+    const isPdf = /\.pdf$/.test(lowerName) || /application\/pdf/i.test(String(file.type || ''));
     const isXlsx = /\.xlsx$/.test(lowerName) || /spreadsheetml/i.test(String(file.type || ''));
     let parsed;
-    if (isXlsx) {
+    if (isPdf) {
+      // 0.7.70: PDF-выписка с текстовым слоем (прототип): текст → строки операций → тот же предпросмотр.
+      if (file.size > 5 * 1024 * 1024) { toast('Файл PDF больше 5 МБ — уменьшите или сохраните выписку как CSV', 'error'); return; }
+      let buf;
+      try { buf = await file.arrayBuffer(); }
+      catch (e) { toast('Не удалось прочитать файл', 'error'); return; }
+      parsed = await M.parsePdfTransactions(buf);
+      if (!parsed.ok) {
+        if (parsed.error === 'limit') toast('PDF слишком большой или сложный (больше лимита) — сохраните выписку как CSV или Excel', 'error');
+        else if (parsed.error === 'unsupported') toast('PDF-выписки на этом устройстве не поддерживаются — сохраните выписку как CSV или Excel', 'error');
+        else if (parsed.error === 'norows') toast('Текст в PDF прочитан, но строк операций не найдено — сохраните выписку как CSV или Excel', 'error');
+        else if (parsed.error === 'notext') toast('В PDF не найден текст (возможно, это скан или картинка) — сохраните выписку как CSV или Excel', 'error');
+        else toast('Не удалось прочитать PDF: сохраните выписку как CSV или Excel', 'error');
+        return;
+      }
+    } else if (isXlsx) {
       // 0.7.13: таблица Excel .xlsx (zip + XML, без внешних библиотек).
       if (file.size > 5 * 1024 * 1024) { toast('Файл Excel больше 5 МБ — уменьшите лист или сохраните CSV', 'error'); return; }
       let buf;
