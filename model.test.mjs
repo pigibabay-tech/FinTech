@@ -12080,6 +12080,70 @@ test('smoke 0.7.73: UX главной — итоги без дубля, комп
   assert.ok(dev.includes('## Версия 0.7.74'), 'DEVELOPMENT: раздел 0.7.73');
 });
 
+test('0.7.74: PDF-уточнения — минусы-тире, англ. тысячи, даты, лимит потоков, preview и границы', async () => {
+  // Unicode-минус и тире — расход, плюс — доход; пробел после знака допустим
+  const items = F.parsePdfStatementLines([
+    '01.12.2026 −1 250,00 Пятёрочка',
+    '02.12.2026 –300,00 Кафе',
+    '03.12.2026 —50,00 Такси',
+    '04.12.2026 +500,00 Возврат',
+    '05.12.2026 − 200,00 Пробел после минуса'
+  ].join('\n'));
+  assert.equal(items.length, 5);
+  assert.equal(items[0].amount, -125000);
+  assert.equal(items[0].comment, 'Пятёрочка');
+  assert.equal(items[1].amount, -30000);
+  assert.equal(items[1].comment, 'Кафе');
+  assert.equal(items[2].amount, -5000);
+  assert.equal(items[2].comment, 'Такси');
+  assert.equal(items[3].amount, 50000);
+  assert.equal(items[3].comment, 'Возврат');
+  assert.equal(items[4].amount, -20000);
+  assert.equal(items[4].comment, 'Пробел после минуса');
+  // «1,250.00» (запятая — тысячи, точка — копейки) не режется в 1,25
+  const en = F.parsePdfStatementLines('05.12.2026 -1,250.00 Coffee\n06.12.2026 1,250.50 Big\n07.12.2026 1,250,000.00 Mega');
+  assert.equal(en[0].amount, -125000);
+  assert.equal(en[0].comment, 'Coffee');
+  assert.equal(en[1].amount, 125050);
+  assert.equal(en[2].amount, 125000000);
+  // граница слова в служебных строках: «Остаточный платёж» не отсекается, «Остаток…» отсекается
+  const sw = F.parsePdfStatementLines('08.12.2026 100,00 Остаточный платёж\n09.12.2026 100,00 Остаток на конец дня');
+  assert.equal(sw.length, 1);
+  assert.equal(sw[0].comment, 'Остаточный платёж');
+  // pdfItemsToCsvTransactions: невалидные даты пропускаются, комментарий обрезается до 200 символов
+  const cv = F.pdfItemsToCsvTransactions([
+    { date: '2026-02-30', amount: -100, comment: 'Битая дата' },
+    { date: 'abc', amount: -100, comment: 'Битая дата 2' },
+    { date: '2026-12-01', amount: -100, comment: 'Икс'.repeat(150) }
+  ]);
+  assert.equal(cv.length, 1);
+  assert.equal(cv[0].date, '2026-12-01');
+  assert.equal(cv[0].comment.length, 200);
+  // csvPreviewRows: первые 8 и «ещё N»
+  assert.deepEqual(F.csvPreviewRows(Array.from({ length: 10 }, (_, i) => i), 8), { rows: [0, 1, 2, 3, 4, 5, 6, 7], more: 2, total: 10 });
+  assert.deepEqual(F.csvPreviewRows([1, 2, 3], 8), { rows: [1, 2, 3], more: 0, total: 3 });
+  assert.deepEqual(F.csvPreviewRows(null, 8), { rows: [], more: 0, total: 0 });
+  assert.equal(F.csvPreviewRows(Array.from({ length: 12 }, (_, i) => i), NaN).rows.length, 8);
+  // TJ-кернинг: -120 — пробел, -119 — без пробела
+  const pdfWith = (content, n) => {
+    const streams = [];
+    for (let i = 0; i < n; i++) {
+      const z = zlib.deflateSync(Buffer.from(i === 0 ? content : 'BT (x) Tj ET', 'latin1'));
+      streams.push(Buffer.from((i + 1) + ' 0 obj << /Length ' + z.length + ' /Filter /FlateDecode >> stream\n', 'latin1'), z, Buffer.from('\nendstream endobj\n', 'latin1'));
+    }
+    return new Uint8Array(Buffer.concat([Buffer.from('%PDF-1.4\n', 'latin1'), ...streams, Buffer.from('%%EOF\n', 'latin1')]));
+  };
+  const r120 = await F.extractPdfText(pdfWith('BT [(01.12.2026) -120 (100,00)] TJ ET', 1));
+  assert.deepEqual(r120.lines, ['01.12.2026 100,00']);
+  const r119 = await F.extractPdfText(pdfWith('BT [(01.12.2026) -119 (100,00)] TJ ET', 1));
+  assert.deepEqual(r119.lines, ['01.12.2026100,00']);
+  // >40 потоков контента — явная ошибка limit (без молчаливой потери страниц); ровно 40 — ок
+  assert.deepEqual(await F.extractPdfText(pdfWith('BT (x) Tj ET', 41)), { ok: false, error: 'limit' });
+  const r40 = await F.extractPdfText(pdfWith('BT (x) Tj ET', 40));
+  assert.equal(r40.ok, true);
+  assert.equal(r40.lines.length, 40);
+});
+
 test('smoke 0.7.74: тексты и мелочи — «Подробнее» в курсах и плане долгов, отчёт, поиск, период', () => {
   const base = new URL('./', import.meta.url);
   const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
@@ -12091,6 +12155,9 @@ test('smoke 0.7.74: тексты и мелочи — «Подробнее» в �
   assert.ok(html.includes('Автоматически обновлять курсы ЦБ РФ и криптовалют при открытии и возврате (если им больше 6 часов;'), 'index: короткая подпись галочки');
   assert.ok(html.includes('placeholder="Поиск: категория, комментарий, тег"'), 'index: короткий placeholder поиска');
   assert.ok(app.includes("fmt(Math.abs(delta)).replace(' ₽', '\\u00a0₽')"), 'app: «₽» не отрывается в отчёте');
+  assert.ok(app.includes('const pv = M.csvPreviewRows(list, 8);') && app.includes('if (pv.more > 0) {'), 'app: окно предпросмотра считается в модели');
+  assert.ok(app.includes('return st.getItem(RATES_AUTO_KEY) === val;'), 'app: setRatesAuto возвращает успех по факту записи');
+  assert.ok(html.includes('Выписка банка CSV, Excel (.xlsx) или PDF с текстовым слоем'), 'index: подпись пункта импорта упоминает PDF');
   assert.ok(css.includes('.period-top { display: flex; align-items: center; gap: 8px; max-width: 560px;'), 'styles: стрелки периода ближе к заголовку');
   assert.ok(css.includes('.note-fold > summary {'), 'styles: «Подробнее»');
   assert.ok(dev.includes('## Версия 0.7.74'), 'DEVELOPMENT: раздел 0.7.74');

@@ -1856,7 +1856,12 @@
   function setRatesAuto(v) {
     const st = getStorage();
     if (!st) return false;
-    try { st.setItem(RATES_AUTO_KEY, v ? '1' : '0'); return true; } catch (e) { return false; }
+    const val = v ? '1' : '0';
+    try {
+      st.setItem(RATES_AUTO_KEY, val);
+      // 0.7.74: успех — только если значение действительно записалось (при сбое хранилища — false).
+      return st.getItem(RATES_AUTO_KEY) === val;
+    } catch (e) { return false; }
   }
 
   function dateLabelRu(iso) {
@@ -7311,8 +7316,9 @@
     clear(el);
     const list = parsed && Array.isArray(parsed.transactions) ? parsed.transactions : [];
     if (!list.length) { el.hidden = true; return; }
-    const max = 8;
-    list.slice(0, max).forEach(function (it) {
+    // 0.7.74: окно предпросмотра (первые 8 + «и ещё N») считается в модели — csvPreviewRows.
+    const pv = M.csvPreviewRows(list, 8);
+    pv.rows.forEach(function (it) {
       if (!it) return;
       const row = document.createElement('div');
       row.className = 'csv-preview-row';
@@ -7331,11 +7337,10 @@
       row.appendChild(sum);
       el.appendChild(row);
     });
-    if (list.length > max) {
+    if (pv.more > 0) {
       const more = document.createElement('div');
       more.className = 'csv-preview-more';
-      const rest = list.length - max;
-      more.textContent = '… и ещё ' + rest + ' ' + plural(rest, ['операция', 'операции', 'операций']);
+      more.textContent = '… и ещё ' + pv.more + ' ' + plural(pv.more, ['операция', 'операции', 'операций']);
       el.appendChild(more);
     }
     el.hidden = false;

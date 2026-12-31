@@ -7025,10 +7025,13 @@
       }
       const text = pdfBytesToLatin1(dataBytes);
       if (/begincmap|beginbfchar|beginbfrange/.test(text)) {
-        if (cmapTexts.length < 32) cmapTexts.push(text);
+        // 0.7.74: больше 32 CMap или 40 потоков контента — явная ошибка limit (без молчаливой потери страниц).
+        if (cmapTexts.length >= 32) return { ok: false, error: 'limit' };
+        cmapTexts.push(text);
         if (objNum !== null && !streamTextByObj[objNum]) streamTextByObj[objNum] = text;
       } else if (/\bBT\b/.test(text) && /\bET\b/.test(text)) {
-        if (contents.length < 40) contents.push(text);
+        if (contents.length >= 40) return { ok: false, error: 'limit' };
+        contents.push(text);
       }
       pos = en + 9;
     }
@@ -7097,8 +7100,13 @@
       const date = String(y) + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
       if (!isValidDateStr(date)) continue;
       // Время (12:30) из остатка убираем, чтобы не принять его за сумму.
-      const rest = line.slice(dm[0].length).trim().replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ');
-      const reAmt = /([+-])?\s*(\d{1,3}(?:[ .]\d{3})+|\d+)(?:[.,](\d{2}))?(?:\s*(?:₽|руб\.?|RUB))?/g;
+      const rest = line.slice(dm[0].length).trim()
+        .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
+        // 0.7.74: «1,250.00» (запятая — тысячи, точка — копейки) → «1 250.00», чтобы не резать в «1,25».
+        .replace(/(\d),(?=\d{3}\b)/g, '$1 ');
+      // Знак суммы: обычный +/-, а также Unicode-минус/тире − – — (в PDF часто «−1 250,00»).
+      const reAmt = /([+\-\u2212\u2013\u2014])?\s*(\d{1,3}(?:[ .]\d{3})+|\d+)(?:[.,](\d{2}))?(?:\s*(?:₽|руб\.?|RUB))?/g;
+      const isMinus = function (sign) { return !!sign && sign !== '+'; };
       let best = null, m;
       while ((m = reAmt.exec(rest))) {
         const frac = m[3];
@@ -7108,14 +7116,14 @@
         const intPart = parseInt(m[2].replace(/[ .]/g, ''), 10);
         const total = intPart * 100 + parseInt(frac || '0', 10);
         if (!Number.isSafeInteger(total) || total <= 0) continue;
-        best = { amount: m[1] === '-' ? -total : total, raw: m[0].trim(), index: m.index, length: m[0].length };
+        best = { amount: isMinus(m[1]) ? -total : total, raw: m[0].trim(), index: m.index, length: m[0].length };
         break;
       }
       if (best && best.pending) {
         const m2 = best.m;
         const intPart = parseInt(m2[2].replace(/[ .]/g, ''), 10);
         const total = intPart * 100;
-        best = Number.isSafeInteger(total) && total > 0 ? { amount: m2[1] === '-' ? -total : total, raw: m2[0].trim(), index: m2.index, length: m2[0].length } : null;
+        best = Number.isSafeInteger(total) && total > 0 ? { amount: isMinus(m2[1]) ? -total : total, raw: m2[0].trim(), index: m2.index, length: m2[0].length } : null;
       }
       if (!best) continue;
       let comment = (rest.slice(0, best.index) + ' ' + rest.slice(best.index + best.length)).replace(/\s+/g, ' ').trim();
@@ -7133,13 +7141,21 @@
   function pdfItemsToCsvTransactions(items) {
     const list = [];
     (Array.isArray(items) ? items : []).forEach(function (it) {
-      if (!it || typeof it.date !== 'string' || !Number.isSafeInteger(it.amount) || it.amount === 0) return;
+      // 0.7.74: битые/несуществующие даты (2026-02-30, 'abc') в кандидаты не попадают.
+      if (!it || typeof it.date !== 'string' || !isValidDateStr(it.date) || !Number.isSafeInteger(it.amount) || it.amount === 0) return;
       const type = it.amount < 0 ? 'expense' : 'income';
       const comment = String(it.comment || '').slice(0, MAX_COMMENT_LEN);
       // Категория подбирается по описанию, как при импорте CSV (suggestCategory).
       list.push({ type: type, date: it.date, amount: Math.abs(it.amount), category: suggestCategory(type, '', comment), comment: comment });
     });
     return list;
+  }
+
+  /** 0.7.74: первые N операций для предпросмотра импорта и сколько ещё осталось. */
+  function csvPreviewRows(list, max) {
+    const arr = Array.isArray(list) ? list : [];
+    const m = Number.isFinite(max) && max > 0 ? Math.floor(max) : 8;
+    return { rows: arr.slice(0, m), more: Math.max(0, arr.length - m), total: arr.length };
   }
 
   /**
@@ -8209,7 +8225,7 @@
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan, parseCryptoAutoAttempt, cryptoAutoAttemptRecent,
   ratesProgressText, ratesErrorText, cryptoRatesDoneMessage, ratesAutoSetting, listWindow,
-  extractPdfText, parsePdfStatementLines, parsePdfTransactions, pdfItemsToCsvTransactions,
+  extractPdfText, parsePdfStatementLines, parsePdfTransactions, pdfItemsToCsvTransactions, csvPreviewRows,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
