@@ -6509,7 +6509,7 @@ test('smoke 0.7.5: уведомления банка — активные уве
   for (const needle of [
     'function androidBankInfo', 'function bankNotesEmptyText',
     "bankNotesAppSettingsBtn').addEventListener", 'openAppSettings',
-    "v === null ? ratesAutoDefault() : v !== '0'",
+    "M.ratesAutoSetting(raw, !!nativeRatesKind())",
     'Служба уведомлений ещё не подключилась', 'Разрешить ограниченные настройки'
   ]) {
     assert.ok(app.includes(needle), 'в app.js нет ' + needle);
@@ -11036,7 +11036,7 @@ test('smoke 0.7.57: кнопка «Курсы крипты», списки ва�
   assert.ok(app.includes('function allCurrencies()') && app.includes('return M.CBR_CURRENCIES.concat(M.CRYPTO_CURRENCIES);'), 'app: общий список валют');
   assert.ok((app.match(/allCurrencies\(\)\.forEach/g) || []).length >= 5, 'app: списки валют включают крипту');
   assert.ok(!app.includes('M.CBR_CURRENCIES.forEach'), 'app: старых списков только ЦБ не осталось');
-  assert.ok(app.includes('function refreshCryptoRates(manual)') && app.includes('fetch(M.CRYPTO_RATES_URL, opts)') && app.includes('M.applyCryptoRates(parsed, getRates(), { now: Date.now(), preserveManual: auto })'), 'app: загрузка курсов крипты');
+  assert.ok(app.includes('function refreshCryptoRates(manual, runOpts)') && app.includes('fetch(M.CRYPTO_RATES_URL, opts)') && app.includes('M.applyCryptoRates(parsed, getRates(), { now: Date.now(), preserveManual: auto })'), 'app: загрузка курсов крипты');
   assert.ok(app.includes("$('ratesCryptoBtn').addEventListener('click', function () { refreshCryptoRates(true); });"), 'app: обработчик кнопки');
   const flat = readme.replace(/\s+/g, ' ');
   assert.ok(flat.includes('Криптовалюты (0.7.57)') && flat.includes('CoinGecko'), 'README: криптовалюты');
@@ -11626,7 +11626,7 @@ test('smoke 0.7.61: автообновление курсов крипты, ст
   assert.ok(app.includes('if (opts.current === undefined) opts.current = getRates();'), 'app: обновление ЦБ передаёт текущие курсы');
   assert.ok(app.includes('const plan = M.ratesAutoPlan(getRates(), now);'), 'app: план автообновления из модели');
   assert.ok(app.includes('if (plan.needCbr && !ratesPending) {'), 'app: авто-ЦБ не вытесняет активный запрос');
-  assert.ok(app.includes('if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates(\'auto\');'), 'app: автообновление крипты с троттлингом');
+  assert.ok(app.includes('if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates(\'auto\', announce ? { announceErrors: true } : undefined);'), 'app: автообновление крипты с троттлингом');
   assert.ok(app.includes('preserveManual: auto'), 'app: автообновление крипты сохраняет ручные курсы');
   assert.ok(app.includes('if (auto) markCryptoAutoAttempt(Date.now());'), 'app: троттлинг только у авто-попыток');
   assert.ok(app.includes("const CRYPTO_AUTO_ATTEMPT_KEY = 'fintech.rates.cryptoAttemptAt';") && app.includes('function loadCryptoAutoAttemptAt()'), 'app: метка троттлинга в хранилище');
@@ -11766,10 +11766,14 @@ test('0.7.67: PDF-выписка — извлечение текста (FlateDec
     'Остаток на 31.12.2026 10 000,00',
     '05.12.2026 Описание без суммы',
     '06.12.2026 250,00 Остаток на конец дня',
-    '32.13.2026 100,00 Некорректная дата'
+    '32.13.2026 100,00 Некорректная дата',
+    '31.02.2026 100,00 Несуществующая дата',
+    '07.12.2026 1.250,00 Точка-тысячи',
+    '08.12.2026 5000 Целая сумма',
+    '09.12.2026 100,00 12:30 Время'
   ].join('\n');
   const items = F.parsePdfStatementLines(lines);
-  assert.equal(items.length, 3);
+  assert.equal(items.length, 7);
   assert.equal(items[0].date, '2026-12-01');
   assert.equal(items[0].amount, -125000);
   assert.equal(items[0].comment, 'Покупка Продукты');
@@ -11779,6 +11783,21 @@ test('0.7.67: PDF-выписка — извлечение текста (FlateDec
   assert.equal(items[2].date, '2026-12-03');
   assert.equal(items[2].amount, 100050);
   assert.equal(items[2].comment, 'Покупка Одежда');
+  // легитимный дубль (та же дата/сумма/описание) не теряется: id с порядковым номером
+  assert.equal(items[3].date, '2026-12-03');
+  assert.equal(items[3].amount, 100050);
+  assert.equal(items[3].comment, 'Покупка Одежда');
+  assert.notEqual(items[2].id, items[3].id);
+  // «1.250,00» — точка разделитель тысяч, запятая — копейки; целое без копеек — рубли; время не сумма
+  assert.equal(items[4].date, '2026-12-07');
+  assert.equal(items[4].amount, 125000);
+  assert.equal(items[4].comment, 'Точка-тысячи');
+  assert.equal(items[5].date, '2026-12-08');
+  assert.equal(items[5].amount, 500000);
+  assert.equal(items[5].comment, 'Целая сумма');
+  assert.equal(items[6].date, '2026-12-09');
+  assert.equal(items[6].amount, 10000);
+  assert.equal(items[6].comment, 'Время');
   assert.ok(items[0].id.startsWith('pdf-'));
 
   // --- синтетический PDF: FlateDecode-поток + ToUnicode CMap + hex-строки ---
@@ -11833,17 +11852,83 @@ test('0.7.67: PDF-выписка — извлечение текста (FlateDec
   const blank = new Uint8Array(Buffer.from('%PDF-1.4\n1 0 obj << /Length 4 >> stream\nabcd\nendstream endobj\n%%EOF\n', 'latin1'));
   assert.deepEqual(await F.extractPdfText(blank), { ok: false, error: 'notext' });
   assert.deepEqual(await F.parsePdfTransactions(new Uint8Array([1, 2, 3])), { ok: false, error: 'format' });
+
+  // словарь потока с вложенным DecodeParms после /Filter не скрывает FlateDecode
+  const buildPdf = (streams) => {
+    const out = [];
+    const push = (s) => out.push(Buffer.from(s, 'latin1'));
+    push('%PDF-1.4\n');
+    streams.forEach((st, idx) => {
+      const z = zlib.deflateSync(Buffer.from(st.text, 'latin1'));
+      push((idx + 1) + ' 0 obj << /Length ' + z.length + (st.filter === false ? '' : ' /Filter /FlateDecode' + (st.extraDict || '')) + ' >> stream\n');
+      out.push(z);
+      push('\nendstream endobj\n');
+    });
+    push('%%EOF\n');
+    return new Uint8Array(Buffer.concat(out));
+  };
+  const pdfDict = buildPdf([{ text: 'BT (01.12.2026 100,00 Shop) Tj ET', extraDict: ' /DecodeParms << /Predictor 1 >>' }]);
+  const rDict = await F.parsePdfTransactions(pdfDict);
+  assert.equal(rDict.ok, true);
+  assert.equal(rDict.count, 1);
+  assert.equal(rDict.items[0].amount, 10000);
+  assert.equal(rDict.items[0].comment, 'Shop');
+
+  // таблица: ячейки тремя Tm на одном Y → одна строка с пробелами
+  const pdfTable = buildPdf([{ text: 'BT /F1 9 Tf 1 0 0 1 20 700 Tm (01.12.2026) Tj 1 0 0 1 90 700 Tm (100,00) Tj 1 0 0 1 150 700 Tm (Shop) Tj ET' }]);
+  const rTable = await F.extractPdfText(pdfTable);
+  assert.deepEqual(rTable.lines, ['01.12.2026 100,00 Shop']);
+  const rTableTx = await F.parsePdfTransactions(pdfTable);
+  assert.equal(rTableTx.ok, true);
+  assert.equal(rTableTx.items[0].amount, 10000);
+
+  // текст есть, а строк-операций нет → ошибка norows, не молчаливый «0»
+  const pdfNoRows = buildPdf([{ text: 'BT (Hello) Tj ET' }]);
+  const rNoRows = await F.parsePdfTransactions(pdfNoRows);
+  assert.equal(rNoRows.ok, false);
+  assert.equal(rNoRows.error, 'norows');
+  assert.equal(rNoRows.text, 'Hello');
+
+  // 1-байтовый CMap применяется и к literal-строкам (A → А)
+  const cmap1 = 'begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0410> endbfchar endcmap';
+  const pdfLit = buildPdf([{ text: cmap1 }, { text: 'BT (01.12.2026 100,00 A) Tj ET' }]);
+  const rLit = await F.extractPdfText(pdfLit);
+  assert.deepEqual(rLit.lines, ['01.12.2026 100,00 А']);
+
+  // лимиты: вход > 5 МБ и zip-bomb (распаковка > 2 МБ) → error:'limit'
+  const bigInput = new Uint8Array(5 * 1024 * 1024 + 1);
+  bigInput.set(Buffer.from('%PDF-'), 0);
+  assert.deepEqual(await F.extractPdfText(bigInput), { ok: false, error: 'limit' });
+  const bombText = 'BT ' + 'A'.repeat(3 * 1024 * 1024) + ' Tj ET';
+  const zb = zlib.deflateSync(Buffer.from(bombText, 'latin1'));
+  const bombPdf = Buffer.concat([Buffer.from('%PDF-1.4\n1 0 obj << /Length ' + zb.length + ' /Filter /FlateDecode >> stream\n', 'latin1'), zb, Buffer.from('\nendstream endobj\n%%EOF\n', 'latin1')]);
+  assert.deepEqual(await F.extractPdfText(new Uint8Array(bombPdf)), { ok: false, error: 'limit' });
+});
+
+test('0.7.68: ratesAutoSetting — семантика значения автообновления', () => {
+  assert.equal(F.ratesAutoSetting('1', false), true);
+  assert.equal(F.ratesAutoSetting('1', true), true);
+  assert.equal(F.ratesAutoSetting('0', false), false);
+  assert.equal(F.ratesAutoSetting('0', true), false);
+  assert.equal(F.ratesAutoSetting(null, false), false);
+  assert.equal(F.ratesAutoSetting(null, true), true);
+  assert.equal(F.ratesAutoSetting('', false), false);
+  assert.equal(F.ratesAutoSetting('garbage', false), false);
+  assert.equal(F.ratesAutoSetting('garbage', true), true);
+  assert.equal(F.ratesAutoSetting(undefined, false), false);
 });
 
 test('smoke 0.7.68: автообновление курсов в браузере по галочке', () => {
   const base = new URL('./', import.meta.url);
   const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
   const app = read('app.js'), html = read('index.html'), readme = read('README.md').replace(/\s+/g, ' '), dev = read('DEVELOPMENT.md');
-  assert.ok(app.includes('function ratesAutoDefault()') && app.includes('return !!nativeRatesKind();'), 'app: значение по умолчанию зависит от платформы');
-  assert.ok(app.includes("return v === null ? ratesAutoDefault() : v !== '0';"), 'app: явное значение уважается');
+  assert.ok(app.includes('M.ratesAutoSetting(raw, !!nativeRatesKind())') && !app.includes('function ratesAutoDefault()'), 'app: значение по умолчанию — через модель (по платформе)');
   assert.ok(app.includes('if (!ratesAutoEnabled()) return;') && !app.includes('if (!ratesAutoEnabled() || !nativeRatesKind()) return;'), 'app: автообновление не требует нативного моста');
-  assert.ok(app.includes("ratesSourceKind() === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() })"), 'app: авто-ЦБ разбирает JSON в браузере');
-  assert.ok(app.includes('if (e.target.checked) maybeAutoUpdateRates();'), 'app: включение галочки сразу проверяет курсы');
+  const mb = (() => { const a = app.indexOf('function maybeAutoUpdateRates('); const b = app.indexOf('\n  function ', a + 30); return app.slice(a, b === -1 ? app.length : b); })();
+  assert.ok(mb.includes("ratesSourceKind() === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() })") && !mb.includes('nativeRatesKind()'), 'app: авто-ЦБ в браузере разбирает JSON, без гейта nativeRatesKind');
+  assert.ok(app.includes('if (e.target.checked) maybeAutoUpdateRates({ announceErrors: true });'), 'app: включение галочки сразу проверяет курсы и показывает ошибки');
+  assert.ok(app.includes('const announce = !!(opts && opts.announceErrors);') && app.includes("refreshCryptoRates('auto', announce ? { announceErrors: true } : undefined)"), 'app: ошибки авто при явном включении видны');
+  assert.ok(app.includes('if (!setRatesAuto(!!e.target.checked)) {') && app.includes('e.target.checked = ratesAutoEnabled();'), 'app: ошибка записи настройки не оставляет галочку включённой');
   assert.ok(!app.includes('Автообновление работает в приложении для Windows и Android'), 'app: старый тост убран');
   assert.ok(html.includes('в браузере — только после включения этой галочки') && html.includes('в браузере — после включения галочки'), 'index: подпись и примечание');
   assert.ok(readme.includes('автообновление в браузере включается флажком') && readme.includes('в браузере — по умолчанию выключен'), 'README: автообновление в браузере');

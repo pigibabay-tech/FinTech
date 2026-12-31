@@ -518,6 +518,13 @@
     return parts.join(' · ');
   }
 
+  /** 0.7.68: автообновление курсов: '1' — включено, '0' — выключено, иначе (нет/мусор) — по платформе. */
+  function ratesAutoSetting(raw, isNative) {
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    return !!isNative;
+  }
+
   /** 0.7.65: текст ошибок курсов из раздельных источников (ЦБ, крипта, ручной ввод). */
   function ratesErrorText(cbrMsg, cryptoMsg, formMsg) {
     return [cbrMsg, cryptoMsg, formMsg]
@@ -6667,20 +6674,43 @@
     return out;
   }
 
-  /** zlib-распаковка (PDF FlateDecode) через DecompressionStream (браузер/Node 18+). */
-  async function pdfInflate(bytes) {
-    if (typeof DecompressionStream !== 'function' || typeof Blob !== 'function' || typeof Response !== 'function') return null;
+  // 0.7.68: лимиты разбора PDF (недоверенный вход): вход 5 МБ, поток 2 МБ, всего текста 4 МБ.
+  const PDF_MAX_INPUT_BYTES = 5 * 1024 * 1024;
+  const PDF_MAX_STREAM_BYTES = 2 * 1024 * 1024;
+  const PDF_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
+
+  /** zlib-распаковка (PDF FlateDecode) через DecompressionStream с ограничением размера. */
+  async function pdfInflate(bytes, maxBytes) {
+    if (typeof DecompressionStream !== 'function' || typeof Blob !== 'function' || typeof Response !== 'function') return { ok: false, error: 'unsupported' };
+    const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : PDF_MAX_STREAM_BYTES;
     try {
       const ds = new DecompressionStream('deflate');
-      const stream = new Blob([bytes]).stream().pipeThrough(ds);
-      return new Uint8Array(await new Response(stream).arrayBuffer());
-    } catch (e) { return null; }
+      const reader = new Blob([bytes]).stream().pipeThrough(ds).getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const r = await reader.read();
+        if (r.done) break;
+        total += r.value.length;
+        if (total > limit) {
+          try { await reader.cancel(); } catch (e) { /* уже закрыт */ }
+          return { ok: false, error: 'limit' };
+        }
+        chunks.push(r.value);
+      }
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (let k = 0; k < chunks.length; k++) { out.set(chunks[k], off); off += chunks[k].length; }
+      return { ok: true, bytes: out };
+    } catch (e) { return { ok: false, error: 'inflate' }; }
   }
 
-  /** Разбор CMap (ToUnicode): beginbfchar/beginbfrange → Map код → строка. */
+  /** Разбор CMap (ToUnicode): beginbfchar/beginbfrange → { map: Map код → строка, width: 1|2 }. */
   function pdfParseCMap(text) {
     const map = new Map();
+    // Назначение может быть 2 hex (1 байт) или 4+ hex (UTF-16BE, в т.ч. суррогаты).
     const hexToStr = function (hex) {
+      if (hex.length <= 4) return String.fromCharCode(parseInt(hex, 16));
       let s = '';
       for (let i = 0; i + 4 <= hex.length; i += 4) s += String.fromCharCode(parseInt(hex.substr(i, 4), 16));
       return s;
@@ -6712,23 +6742,42 @@
         }
       }
     }
-    return map;
+    // Ширина кода — из begincodespacerange (<0000> <FFFF> → 2 байта; по умолчанию 1).
+    let width = 1;
+    const cs = /begincodespacerange([\s\S]*?)endcodespacerange/.exec(text);
+    if (cs) {
+      const m = /<([0-9A-Fa-f]+)>/.exec(cs[1]);
+      if (m) width = m[1].length > 2 ? 2 : 1;
+    }
+    return { map: map, width: width };
   }
 
+  /** Декодирование hex-строки через CMap (или Latin-1 без CMap): width — 1 или 2 байта на код. */
   function pdfDecodeHex(bytes, cmap) {
     let s = '';
-    if (cmap && cmap.size) {
-      let maxCode = 0;
-      cmap.forEach(function (v, k) { if (k > maxCode) maxCode = k; });
-      const width = maxCode > 255 ? 2 : 1;
+    const map = cmap && cmap.map;
+    if (map && map.size) {
+      const width = cmap.width === 2 ? 2 : 1;
       for (let i = 0; i + width <= bytes.length; i += width) {
         const code = width === 2 ? ((bytes[i] << 8) | bytes[i + 1]) : bytes[i];
-        if (cmap.has(code)) s += cmap.get(code);
+        if (map.has(code)) s += map.get(code);
         else if (width === 1) s += String.fromCharCode(code);
       }
       return s;
     }
     for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    return s;
+  }
+
+  /** Декодирование literal-строки: для 1-байтового CMap — по карте, иначе Latin-1. */
+  function pdfDecodeLiteral(str, cmap) {
+    const map = cmap && cmap.map;
+    if (!map || !map.size || cmap.width !== 1) return str;
+    let s = '';
+    for (let i = 0; i < str.length; i++) {
+      const code = str.charCodeAt(i) & 0xff;
+      s += map.has(code) ? map.get(code) : String.fromCharCode(code);
+    }
     return s;
   }
 
@@ -6817,34 +6866,53 @@
     return tokens;
   }
 
-  /** Контент страницы (BT…ET) → текст: строки разделяются на Td, TD, T*, Tm, ET. */
+  /**
+   * Контент страницы (BT…ET) → текст. Новая строка — при смене Y (Td/TD с dy≠0, Tm с новым f,
+   * T*, ET/BT, '); при сдвиге по X на том же Y (ячейки таблицы) — пробел. TJ: кернинг ≤ -120 — пробел.
+   */
   function pdfContentText(src, cmap) {
     const tokens = pdfTokenizeContent(src);
     const stack = [];
     let text = '';
     let line = '';
+    let lastY = null;
     const newline = function () { if (line.trim()) text += line + '\n'; line = ''; };
+    const space = function () { if (line && !/\s$/.test(line)) line += ' '; };
     const decode = function (tk) {
-      if (tk.t === 'str') return tk.v;
+      if (tk.t === 'str') return pdfDecodeLiteral(tk.v, cmap);
       if (tk.t === 'hex') return pdfDecodeHex(tk.v, cmap);
       return '';
+    };
+    const lastNum = function (back) {
+      for (let q = stack.length - 1 - (back || 0); q >= 0; q--) if (stack[q].t === 'num') return stack[q].v;
+      return null;
     };
     for (let k = 0; k < tokens.length; k++) {
       const tk = tokens[k];
       if (tk.t !== 'op') { stack.push(tk); continue; }
       const op = tk.v;
       if (op === 'Tj' || op === "'" || op === '"') {
-        if (op !== 'Tj') newline();
+        if (op !== 'Tj') { newline(); lastY = null; }
         if (stack.length) line += decode(stack[stack.length - 1]);
       } else if (op === 'TJ') {
         const arr = stack.length && stack[stack.length - 1].t === 'arr' ? stack[stack.length - 1].v : [];
         for (let q = 0; q < arr.length; q++) {
           const el = arr[q];
-          if (el.t === 'num') { if (el.v <= -120) line += ' '; }
+          if (el.t === 'num') { if (el.v <= -120) space(); }
           else line += decode(el);
         }
-      } else if (op === 'Td' || op === 'TD' || op === 'T*' || op === 'Tm' || op === 'ET' || op === 'BT') {
+      } else if (op === 'Td' || op === 'TD') {
+        const ty = lastNum(0), tx = lastNum(1);
+        if (ty !== null && ty !== 0) { newline(); lastY = null; }
+        else if (tx !== null && tx !== 0) space();
+      } else if (op === 'Tm') {
+        const y = lastNum(0);
+        if (y !== null && lastY !== null && Math.abs(y - lastY) < 0.5) space();
+        else newline();
+        if (y !== null) lastY = y;
+      } else if (op === 'T*' || op === 'ET' || op === 'BT') {
         newline();
+        lastY = null;
       }
       stack.length = 0;
     }
@@ -6854,17 +6922,19 @@
 
   /**
    * 0.7.67: извлечь текст из PDF с текстовым слоем.
-   * → { ok:true, lines, text, cmapSize } | { ok:false, error:'empty'|'format'|'unsupported'|'notext' }
+   * → { ok:true, lines, text, cmapSize } | { ok:false, error:'empty'|'format'|'unsupported'|'limit'|'notext' }
    */
   async function extractPdfText(input) {
     let bytes;
     try { bytes = input instanceof Uint8Array ? input : new Uint8Array(input || []); } catch (e) { return { ok: false, error: 'empty' }; }
     if (!bytes.length) return { ok: false, error: 'empty' };
+    if (bytes.length > PDF_MAX_INPUT_BYTES) return { ok: false, error: 'limit' };
     if (pdfBytesToLatin1(bytes.subarray(0, 5)) !== '%PDF-') return { ok: false, error: 'format' };
     if (typeof DecompressionStream !== 'function' || typeof Blob !== 'function' || typeof Response !== 'function') return { ok: false, error: 'unsupported' };
     const raw = pdfBytesToLatin1(bytes);
     const contents = [];
     const cmapTexts = [];
+    let totalInflated = 0;
     let pos = 0;
     while (true) {
       const st = raw.indexOf('stream', pos);
@@ -6879,85 +6949,113 @@
       let dataEnd = en;
       if (dataEnd > dataStart && raw[dataEnd - 1] === '\n') dataEnd--;
       if (dataEnd > dataStart && raw[dataEnd - 1] === '\r') dataEnd--;
+      // Словарь потока — от начала объекта (prev obj) до stream: вложенный DecodeParms после
+      // /Filter не должен скрывать фильтр. Запасной вариант — от последнего <<.
+      const objPos = raw.lastIndexOf('obj', st);
       const dictStart = raw.lastIndexOf('<<', st);
-      const dict = dictStart !== -1 && st - dictStart < 4000 ? raw.slice(dictStart, st) : '';
+      let dict = '';
+      if (objPos !== -1 && st - objPos < 8000) dict = raw.slice(objPos, st);
+      else if (dictStart !== -1 && st - dictStart < 4000) dict = raw.slice(dictStart, st);
       const rawBytes = pdfLatin1ToBytes(raw.slice(dataStart, dataEnd));
       const filterM = /\/Filter\s*(\[[^\]]*\]|\/\w+)/.exec(dict);
       let dataBytes = rawBytes;
       if (filterM) {
-        if (!/FlateDecode/i.test(filterM[1])) { pos = en + 9; continue; }
-        const inf = await pdfInflate(rawBytes);
-        if (!inf) { pos = en + 9; continue; }
-        dataBytes = inf;
+        if (!/FlateDecode|\/Fl(?![A-Za-z])/i.test(filterM[1])) { pos = en + 9; continue; }
+        const inf = await pdfInflate(rawBytes, Math.min(PDF_MAX_STREAM_BYTES, PDF_MAX_TOTAL_BYTES - totalInflated));
+        if (!inf.ok) {
+          if (inf.error === 'limit') return { ok: false, error: 'limit' };
+          pos = en + 9; continue;
+        }
+        totalInflated += inf.bytes.length;
+        dataBytes = inf.bytes;
       }
       const text = pdfBytesToLatin1(dataBytes);
-      if (/begincmap|beginbfchar|beginbfrange/.test(text)) cmapTexts.push(text);
-      else if (/\bBT\b/.test(text) && /\bET\b/.test(text)) contents.push(text);
+      if (/begincmap|beginbfchar|beginbfrange/.test(text)) {
+        if (cmapTexts.length < 32) cmapTexts.push(text);
+      } else if (/\bBT\b/.test(text) && /\bET\b/.test(text)) {
+        if (contents.length < 40) contents.push(text);
+      }
       pos = en + 9;
     }
     if (!contents.length) return { ok: false, error: 'notext' };
-    const cmap = new Map();
+    // Объединённый CMap (ширина — 2 байта, если хоть один CMap 2-байтовый); per-font CMap не поддержан.
+    const cmap = { map: new Map(), width: 1 };
     cmapTexts.forEach(function (t) {
-      pdfParseCMap(t).forEach(function (v, k) { if (!cmap.has(k)) cmap.set(k, v); });
+      const parsed = pdfParseCMap(t);
+      if (parsed.width === 2) cmap.width = 2;
+      parsed.map.forEach(function (v, k) { if (!cmap.map.has(k)) cmap.map.set(k, v); });
     });
     let out = '';
     contents.forEach(function (c) { out += pdfContentText(c, cmap); });
     const lines = out.split(/\r?\n/)
-      .map(function (l) { return l.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim(); })
+      .map(function (l) { return l.replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim(); })
       .filter(function (l) { return l.length > 0; });
     if (!lines.length) return { ok: false, error: 'notext' };
-    return { ok: true, lines: lines, text: lines.join('\n'), cmapSize: cmap.size };
+    return { ok: true, lines: lines, text: lines.join('\n'), cmapSize: cmap.map.size };
   }
 
   /**
-   * 0.7.67: эвристический разбор строк выписки: дата в начале строки + первая сумма с копейками,
-   * знаком или валютой; описание — остальной текст. Служебные строки (остаток/баланс/итого) пропускаются.
+   * 0.7.67: эвристический разбор строк выписки: дата в начале строки + первая сумма; описание —
+   * остальной текст. Сумма: копейки через , или .; «1.250,00»/«1 250,00» — тысячи разделителем,
+   * копейки после запятой; целое число без копеек — рубли. Дата проверяется календарно
+   * (isValidDateStr). Служебные строки (остаток/баланс/итого/…) пропускаются. Дубли не
+   * отбрасываются: id — с порядковым номером (идентичность решает импорт/предпросмотр).
    * → массив { id, date:'YYYY-MM-DD', amount (копейки, минус — списание), comment }.
    */
   function parsePdfStatementLines(text) {
     const lines = String(text || '').split(/\r?\n/);
     const items = [];
-    const seen = Object.create(null);
     // \b в JS не работает с кириллицей — границу слова проверяем явно (пробел/конец/двоеточие).
     const skipRe = /^(остаток|баланс|итого|всего|доступно|лимит|задолженность|страница|стр\.|выписка|дата операции|период)(?:\s|$|:)/i;
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+      const line = lines[i].replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim();
       if (!line) continue;
       const dm = /^(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})(?:\s|$)/.exec(line);
       if (!dm) continue;
       const d = Number(dm[1]), mo = Number(dm[2]), y = Number(dm[3]);
       if (d < 1 || d > 31 || mo < 1 || mo > 12 || y < 1990 || y > 2100) continue;
-      const rest = line.slice(dm[0].length).trim();
-      const reAmt = /([+-])?\s*(\d{1,3}(?: \d{3})+|\d+)(?:[.,](\d{2}))?(?:\s*(?:₽|руб\.?|RUB))?/g;
+      const date = String(y) + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
+      if (!isValidDateStr(date)) continue;
+      // Время (12:30) из остатка убираем, чтобы не принять его за сумму.
+      const rest = line.slice(dm[0].length).trim().replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ');
+      const reAmt = /([+-])?\s*(\d{1,3}(?:[ .]\d{3})+|\d+)(?:[.,](\d{2}))?(?:\s*(?:₽|руб\.?|RUB))?/g;
       let best = null, m;
       while ((m = reAmt.exec(rest))) {
-        if (!m[3] && !(m[1] || /₽|руб|RUB/i.test(m[0]))) continue;
-        const total = parseInt(m[2].replace(/ /g, ''), 10) * 100 + parseInt(m[3] || '0', 10);
+        const frac = m[3];
+        const hasCurrency = /₽|руб|RUB/i.test(m[0]);
+        // Целые числа без копеек/знака/валюты принимаем только как запасной вариант.
+        if (!frac && !(m[1] || hasCurrency)) { if (!best) best = { pending: true, m: m }; continue; }
+        const intPart = parseInt(m[2].replace(/[ .]/g, ''), 10);
+        const total = intPart * 100 + parseInt(frac || '0', 10);
         if (!Number.isSafeInteger(total) || total <= 0) continue;
         best = { amount: m[1] === '-' ? -total : total, raw: m[0].trim(), index: m.index, length: m[0].length };
         break;
+      }
+      if (best && best.pending) {
+        const m2 = best.m;
+        const intPart = parseInt(m2[2].replace(/[ .]/g, ''), 10);
+        const total = intPart * 100;
+        best = Number.isSafeInteger(total) && total > 0 ? { amount: m2[1] === '-' ? -total : total, raw: m2[0].trim(), index: m2.index, length: m2[0].length } : null;
       }
       if (!best) continue;
       let comment = (rest.slice(0, best.index) + ' ' + rest.slice(best.index + best.length)).replace(/\s+/g, ' ').trim();
       if (!comment || comment.length > 200) continue;
       if (skipRe.test(comment)) continue;
-      const date = String(y) + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
-      const id = 'pdf-' + date + '-' + best.amount + '-' + comment.toLowerCase().replace(/[^a-zа-яё0-9]+/gi, '').slice(0, 24);
-      if (seen[id]) continue;
-      seen[id] = true;
-      items.push({ id: id, date: date, amount: best.amount, comment: comment });
+      items.push({ id: 'pdf-' + date + '-' + best.amount + '-' + (items.length + 1), date: date, amount: best.amount, comment: comment });
     }
     return items;
   }
 
   /**
    * 0.7.67: PDF-выписка → текст → строки операций (прототип).
-   * → { ok:true, items, count, text, cmapSize } | { ok:false, error }.
+   * → { ok:true, items, count, text, cmapSize } | { ok:false, error, text?, cmapSize? }.
+   * Текст извлечён, но строк-операций нет → error:'norows' (чтобы не выглядело как «0 импортировано»).
    */
   async function parsePdfTransactions(input) {
     const res = await extractPdfText(input);
     if (!res.ok) return { ok: false, error: res.error };
     const items = parsePdfStatementLines(res.text);
+    if (!items.length) return { ok: false, error: 'norows', text: res.text, cmapSize: res.cmapSize };
     return { ok: true, items: items, count: items.length, text: res.text, cmapSize: res.cmapSize };
   }
 
@@ -8013,7 +8111,7 @@
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan, parseCryptoAutoAttempt, cryptoAutoAttemptRecent,
-  ratesProgressText, ratesErrorText, cryptoRatesDoneMessage,
+  ratesProgressText, ratesErrorText, cryptoRatesDoneMessage, ratesAutoSetting,
   extractPdfText, parsePdfStatementLines, parsePdfTransactions,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,

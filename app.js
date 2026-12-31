@@ -1843,24 +1843,18 @@
     return Object.prototype.hasOwnProperty.call(r.rates, code) ? r.rates[code] : null;
   }
 
-  function ratesAutoDefault() {
-    // 0.7.68: в приложении Windows/Android автообновление включено по умолчанию,
-    // в браузере — только по явному включению (без фоновых запросов без согласия).
-    return !!nativeRatesKind();
-  }
-
   function ratesAutoEnabled() {
     const st = getStorage();
-    if (!st) return ratesAutoDefault();
-    try {
-      const v = st.getItem(RATES_AUTO_KEY);
-      return v === null ? ratesAutoDefault() : v !== '0';
-    } catch (e) { return ratesAutoDefault(); }
+    let raw = null;
+    try { raw = st ? st.getItem(RATES_AUTO_KEY) : null; } catch (e) { raw = null; }
+    // 0.7.68: '1' — включено, '0' — выключено, иначе (нет/мусор) — по платформе (разбор — в модели).
+    return M.ratesAutoSetting(raw, !!nativeRatesKind());
   }
 
   function setRatesAuto(v) {
     const st = getStorage();
-    try { if (st) st.setItem(RATES_AUTO_KEY, v ? '1' : '0'); } catch (e) { /* не критично */ }
+    if (!st) return false;
+    try { st.setItem(RATES_AUTO_KEY, v ? '1' : '0'); return true; } catch (e) { return false; }
   }
 
   function dateLabelRu(iso) {
@@ -2077,9 +2071,11 @@
     });
   }
 
-  function maybeAutoUpdateRates() {
+  function maybeAutoUpdateRates(opts) {
     // 0.7.68: работает и в браузере — если галочка автообновления включена (по умолчанию в браузере выключено).
     if (!ratesAutoEnabled()) return;
+    // opts.announceErrors — запуск по явному включению галочки: ошибки показываем, как у ручной кнопки.
+    const announce = !!(opts && opts.announceErrors);
     const now = Date.now();
     const plan = M.ratesAutoPlan(getRates(), now);
     if (!plan.needCbr && !plan.needCrypto) return;
@@ -2088,11 +2084,16 @@
       requestCbrRates(function (ok, data) {
         if (!ok) {
           if (data !== 'superseded') setRatesProgress('cbr', '');
+          if (announce && data !== 'superseded') {
+            const why = data === 'timeout' ? 'ЦБ РФ не ответил вовремя' : data === 'unavailable' ? 'нет доступа к сети' : 'ошибка сети';
+            setRatesError('cbr', 'Не удалось получить курсы ЦБ РФ: ' + why + '. Введите курс вручную или повторите позже.');
+          }
           return;
         }
         const res = ratesSourceKind() === 'browser' ? applyCbrJson(data, { now: Date.now() }) : applyCbrXml(data, { now: Date.now() });
         if (!res.ok) {
           setRatesProgress('cbr', '');
+          if (announce) setRatesError('cbr', 'Ответ ЦБ РФ не распознан. Попробуйте позже или введите курс вручную.');
           return;
         }
         setRatesError('cbr', '');
@@ -2107,7 +2108,7 @@
     // 0.7.61: курсы криптовалют обновляются автоматически вместе с ЦБ РФ; повторные
     // авто-попытки (например, при неполном ответе или сбое сети) — не чаще раза в час.
     const cryptoRecent = M.cryptoAutoAttemptRecent(cryptoAutoAttemptAt, now);
-    if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates('auto');
+    if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates('auto', announce ? { announceErrors: true } : undefined);
   }
 
   /** 0.7.57: все валюты для списков выбора — валюты ЦБ и криптовалюты. */
@@ -2116,11 +2117,12 @@
   }
 
   /** 0.7.57: загрузка курсов криптовалют (CoinGecko, рубли) и вливание в сохранённые курсы. 0.7.61: авторежим ('auto') и строка хода. */
-  function refreshCryptoRates(manual) {
+  function refreshCryptoRates(manual, runOpts) {
     if (cryptoPending) return;
     const auto = manual === 'auto';
+    const announceErr = manual === true || !!(runOpts && runOpts.announceErrors);
     if (typeof fetch !== 'function') {
-      if (manual === true) setRatesError('crypto', 'Не удалось загрузить курсы криптовалют: браузер не поддерживает сетевой запрос. Введите курс вручную.');
+      if (announceErr) setRatesError('crypto', 'Не удалось загрузить курсы криптовалют: браузер не поддерживает сетевой запрос. Введите курс вручную.');
       return;
     }
     cryptoPending = true;
@@ -2143,7 +2145,7 @@
     const fail = function (msg) {
       finish();
       setRatesProgress('crypto', '');
-      if (manual === true) setRatesError('crypto', msg);
+      if (announceErr) setRatesError('crypto', msg);
     };
     const timer = setTimeout(function () {
       if (done) return;
@@ -8868,9 +8870,13 @@
     // 0.7.57: курсы криптовалют с CoinGecko
     $('ratesCryptoBtn').addEventListener('click', function () { refreshCryptoRates(true); });
     $('ratesAutoCheck').addEventListener('change', function (e) {
-      setRatesAuto(!!e.target.checked);
-      // 0.7.68: автообновление работает и в браузере — при включении сразу проверяем курсы.
-      if (e.target.checked) maybeAutoUpdateRates();
+      if (!setRatesAuto(!!e.target.checked)) {
+        e.target.checked = ratesAutoEnabled();
+        toast('Не удалось сохранить настройку: хранилище браузера недоступно', 'error');
+        return;
+      }
+      // 0.7.68: автообновление работает и в браузере — при включении сразу проверяем курсы (ошибки видны).
+      if (e.target.checked) maybeAutoUpdateRates({ announceErrors: true });
     });
     $('ratesCurrencySelect').addEventListener('change', fillRateInputFromSaved);
     $('ratesSaveBtn').addEventListener('click', function () {
