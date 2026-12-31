@@ -2180,8 +2180,8 @@ textarea.field { height: auto; min-height: 76px; padding: 10px 12px; line-height
 /* 0.7.72: порционный список операций — «Показать ещё» */
 .list-more-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0 4px; }
 .list-more-note { color: var(--muted); font-size: .8rem; }
-/* 0.7.73: кнопки формы всегда видны — липкая нижняя панель внутри прокручиваемого диалога */
-.sheet-inner > .sheet-actions { position: sticky; bottom: 0; z-index: 3; margin: 0 -18px calc(-18px - env(safe-area-inset-bottom)); padding: 10px 18px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border); }
+/* 0.7.73: кнопки формы всегда видны — липкая нижняя панель внутри прокручиваемого диалога; no-sticky — для панелей, кроме нижней (профили) */
+.sheet-inner > .sheet-actions:not(.no-sticky) { position: sticky; bottom: 0; z-index: 3; margin: 0 -18px calc(-18px - env(safe-area-inset-bottom)); padding: 10px 18px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--border); }
 
 /* 0.7.73: пустые «Долги» и «План» — компактная строка вместо заглушки на полэкрана */
 .debt-section > .empty, .plan-section > .empty { padding: 8px 2px 2px; text-align: left; font-size: .82rem; }

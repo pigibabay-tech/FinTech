@@ -2267,7 +2267,7 @@
         list.appendChild(item);
       });
       const re = $('ratesEmpty');
-    if (re) re.hidden = codes.length > 0;
+      if (re) re.hidden = codes.length > 0;
     }
     const btn = $('ratesUpdateBtn');
     if (btn) {
@@ -3990,8 +3990,8 @@
 
   function renderList() {
     renderTagFilter();
-    // При смене периода/фильтра/поиска/счёта/тега порция сбрасывается к первой странице.
-    const filterKey = JSON.stringify([state.view.mode, state.view.anchor, state.filter, state.query, state.accountFilter, state.tagFilter]);
+    // При смене профиля/начала месяца/периода/фильтра/поиска/счёта/тега порция сбрасывается к первой странице.
+    const filterKey = JSON.stringify([state.profile ? state.profile.id : '', monthStartValue(), state.view.mode, state.view.anchor, state.filter, state.query, state.accountFilter, state.tagFilter]);
     if (filterKey !== state.listKey) { state.listKey = filterKey; state.listLimit = LIST_PAGE_SIZE; }
     const page = M.listTransactions(state.data, {
       view: state.view,
@@ -4130,6 +4130,7 @@
       wrap.className = 'list-more-wrap';
       const note = document.createElement('span');
       note.className = 'list-more-note';
+      note.setAttribute('aria-live', 'polite');
       note.textContent = 'Показано ' + win.shown + ' из ' + page.length;
       const moreBtn = document.createElement('button');
       moreBtn.type = 'button';
@@ -8489,6 +8490,9 @@
       if (e.target.closest && e.target.closest('#listMoreBtn')) {
         state.listLimit += LIST_PAGE_SIZE;
         renderList();
+        // 0.7.74: после перерисовки возвращаем фокус на новую кнопку «Показать ещё» (клавиатура/AT).
+        const nb = $('listMoreBtn');
+        if (nb) { try { nb.focus(); } catch (e2) { /* фокус не критичен */ } }
         return;
       }
       const btn = e.target.closest('.tx');

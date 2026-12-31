@@ -12056,8 +12056,9 @@ test('smoke 0.7.72: порционный список операций и deboun
   const app = read('app.js'), css = read('styles.css'), dev = read('DEVELOPMENT.md');
   assert.ok(app.includes('const LIST_PAGE_SIZE = 200;'), 'app: размер порции');
   assert.ok(app.includes('state.listLimit += LIST_PAGE_SIZE;') && app.includes("closest('#listMoreBtn')"), 'app: «Показать ещё»');
+  assert.ok(app.includes("const nb = $('listMoreBtn');") && app.includes('if (nb) { try { nb.focus(); } catch (e2)') && app.includes("note.setAttribute('aria-live', 'polite');"), 'app: фокус на кнопке и aria-live после «Показать ещё»');
   assert.ok(app.includes('const win = M.listWindow(page.length, state.listLimit, LIST_PAGE_SIZE);') && app.includes('page.slice(0, win.shown).forEach'), 'app: рендер только порции');
-  assert.ok(app.includes('if (filterKey !== state.listKey) { state.listKey = filterKey; state.listLimit = LIST_PAGE_SIZE; }'), 'app: сброс порции при смене фильтра');
+  assert.ok(app.includes('const filterKey = JSON.stringify([state.profile ? state.profile.id : \'\', monthStartValue(), state.view.mode, state.view.anchor, state.filter, state.query, state.accountFilter, state.tagFilter]);') && app.includes('if (filterKey !== state.listKey) { state.listKey = filterKey; state.listLimit = LIST_PAGE_SIZE; }'), 'app: сброс порции при смене профиля/начала месяца/фильтра');
   assert.ok(app.includes("searchTimer = setTimeout(function () { searchTimer = null; renderList(); }, 200);"), 'app: debounce поиска');
   assert.ok(css.includes('.list-more-wrap {') && css.includes('.list-more-note {'), 'styles: «Показать ещё»');
   assert.ok(dev.includes('## Версия 0.7.74'), 'DEVELOPMENT: раздел 0.7.72');
@@ -12071,7 +12072,10 @@ test('smoke 0.7.73: UX главной — итоги без дубля, комп
   assert.ok(app.includes("if (f.upcomingNet) text += ' · регулярные до конца периода: '") && app.includes("if (f.plannedNet) text += ' · план: '"), 'app: нулевые части freeLine не выводятся');
   assert.ok(html.includes('Пока пусто — добавьте долг, кредит или рассрочку.') && html.includes('Пока пусто — запланируйте доход или расход на месяц.'), 'index: короткие заглушки');
   assert.ok(!html.includes('Кредиты, рассрочки и долги знакомым'), 'index: старая длинная заглушка убрана');
-  assert.ok(css.includes('.sheet-inner > .sheet-actions { position: sticky;'), 'styles: липкие кнопки формы');
+  assert.ok(css.includes('.sheet-inner > .sheet-actions:not(.no-sticky) { position: sticky;'), 'styles: липкие кнопки формы (кроме no-sticky)');
+  assert.ok(html.includes('<div class="sheet-actions no-sticky">') && html.includes('id="profilesCreateBtn"'), 'index: в «Профилях» панели без sticky');
+  const prof = (html.match(/<dialog id="profilesDialog"[\s\S]*?<\/dialog>/) || [''])[0];
+  assert.equal((prof.match(/class="sheet-actions"/g) || []).length, 0, 'index: в «Профилях» нет липких панелей (две панели не перекрываются)');
   assert.ok(css.includes('.debt-section > .empty, .plan-section > .empty {'), 'styles: компактные пустые секции');
   assert.ok(dev.includes('## Версия 0.7.74'), 'DEVELOPMENT: раздел 0.7.73');
 });
