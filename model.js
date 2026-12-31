@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.68'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.69'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -6823,6 +6823,7 @@
       return bytes;
     }
     function wordToken(w) {
+      if (w.charAt(0) === '/') return { t: 'name', v: w };
       return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(w) ? { t: 'num', v: parseFloat(w) } : { t: 'op', v: w };
     }
     const tokens = [];
@@ -6869,18 +6870,20 @@
   /**
    * Контент страницы (BT…ET) → текст. Новая строка — при смене Y (Td/TD с dy≠0, Tm с новым f,
    * T*, ET/BT, '); при сдвиге по X на том же Y (ячейки таблицы) — пробел. TJ: кернинг ≤ -120 — пробел.
+   * 0.7.69: Tf /Имя выбирает CMap шрифта из fontMaps (per-font), иначе — общий cmap.
    */
-  function pdfContentText(src, cmap) {
+  function pdfContentText(src, cmap, fontMaps) {
     const tokens = pdfTokenizeContent(src);
     const stack = [];
     let text = '';
     let line = '';
     let lastY = null;
+    let cur = cmap;
     const newline = function () { if (line.trim()) text += line + '\n'; line = ''; };
     const space = function () { if (line && !/\s$/.test(line)) line += ' '; };
     const decode = function (tk) {
-      if (tk.t === 'str') return pdfDecodeLiteral(tk.v, cmap);
-      if (tk.t === 'hex') return pdfDecodeHex(tk.v, cmap);
+      if (tk.t === 'str') return pdfDecodeLiteral(tk.v, cur);
+      if (tk.t === 'hex') return pdfDecodeHex(tk.v, cur);
       return '';
     };
     const lastNum = function (back) {
@@ -6910,6 +6913,11 @@
         if (y !== null && lastY !== null && Math.abs(y - lastY) < 0.5) space();
         else newline();
         if (y !== null) lastY = y;
+      } else if (op === 'Tf') {
+        let nm = '';
+        for (let q = stack.length - 1; q >= 0; q--) { if (stack[q].t === 'name') { nm = stack[q].v; break; } }
+        const key = nm.charAt(0) === '/' ? nm.slice(1) : nm;
+        cur = (fontMaps && key && fontMaps[key]) || cmap;
       } else if (op === 'T*' || op === 'ET' || op === 'BT') {
         newline();
         lastY = null;
@@ -6934,6 +6942,15 @@
     const raw = pdfBytesToLatin1(bytes);
     const contents = [];
     const cmapTexts = [];
+    const streamTextByObj = Object.create(null);
+    // Словари объектов (без потоков и до stream) — для /ToUnicode и /Font << … >>.
+    const dicts = Object.create(null);
+    try {
+      const objRe = /\b(\d+)\s+0\s+obj\b([\s\S]*?)(?=\bendobj\b|\bstream\b)/g;
+      let dm;
+      let guard = 0;
+      while ((dm = objRe.exec(raw)) && guard < 5000) { dicts[dm[1]] = dm[2]; guard++; }
+    } catch (e) { /* словари не обязательны */ }
     let totalInflated = 0;
     let pos = 0;
     while (true) {
@@ -6946,6 +6963,14 @@
       if (raw[dataStart] === '\n') dataStart++;
       const en = raw.indexOf('endstream', dataStart);
       if (en === -1) break;
+      // Номер объекта этого потока (последний «N 0 obj» перед stream) — для /ToUnicode N 0 R.
+      let objNum = null;
+      const tail = raw.slice(Math.max(0, st - 4000), st);
+      const om = tail.match(/(\d+)\s+0\s+obj\b/g);
+      if (om) {
+        const numM = /(\d+)/.exec(om[om.length - 1]);
+        if (numM) objNum = numM[1];
+      }
       let dataEnd = en;
       if (dataEnd > dataStart && raw[dataEnd - 1] === '\n') dataEnd--;
       if (dataEnd > dataStart && raw[dataEnd - 1] === '\r') dataEnd--;
@@ -6972,13 +6997,35 @@
       const text = pdfBytesToLatin1(dataBytes);
       if (/begincmap|beginbfchar|beginbfrange/.test(text)) {
         if (cmapTexts.length < 32) cmapTexts.push(text);
+        if (objNum !== null && !streamTextByObj[objNum]) streamTextByObj[objNum] = text;
       } else if (/\bBT\b/.test(text) && /\bET\b/.test(text)) {
         if (contents.length < 40) contents.push(text);
       }
       pos = en + 9;
     }
     if (!contents.length) return { ok: false, error: 'notext' };
-    // Объединённый CMap (ширина — 2 байта, если хоть один CMap 2-байтовый); per-font CMap не поддержан.
+    // 0.7.69: per-font CMap — /Font << /Имя N 0 R >> → N /ToUnicode M 0 R → поток CMap M.
+    const fontToCmapObj = Object.create(null);
+    Object.keys(dicts).forEach(function (k) {
+      const tu = /\/ToUnicode\s+(\d+)\s+0\s+R/.exec(dicts[k]);
+      if (tu) fontToCmapObj[k] = tu[1];
+    });
+    const fontMaps = Object.create(null);
+    try {
+      const blockRe = /\/Font\s*<<([\s\S]*?)>>/g;
+      let fm;
+      let guard2 = 0;
+      while ((fm = blockRe.exec(raw)) && guard2 < 500) {
+        guard2++;
+        const refRe = /\/([A-Za-z0-9_.+-]+)\s+(\d+)\s+0\s+R/g;
+        let rm;
+        while ((rm = refRe.exec(fm[1]))) {
+          const cmapObj = fontToCmapObj[rm[2]];
+          if (cmapObj && streamTextByObj[cmapObj] && !fontMaps[rm[1]]) fontMaps[rm[1]] = pdfParseCMap(streamTextByObj[cmapObj]);
+        }
+      }
+    } catch (e) { /* без per-font остаётся общий CMap */ }
+    // Общий (fallback) CMap: ширина 2 байта, если хоть один CMap 2-байтовый.
     const cmap = { map: new Map(), width: 1 };
     cmapTexts.forEach(function (t) {
       const parsed = pdfParseCMap(t);
@@ -6986,12 +7033,14 @@
       parsed.map.forEach(function (v, k) { if (!cmap.map.has(k)) cmap.map.set(k, v); });
     });
     let out = '';
-    contents.forEach(function (c) { out += pdfContentText(c, cmap); });
+    contents.forEach(function (c) { out += pdfContentText(c, cmap, fontMaps); });
     const lines = out.split(/\r?\n/)
       .map(function (l) { return l.replace(/[\u00a0\u202f]/g, ' ').replace(/\s+/g, ' ').trim(); })
       .filter(function (l) { return l.length > 0; });
     if (!lines.length) return { ok: false, error: 'notext' };
-    return { ok: true, lines: lines, text: lines.join('\n'), cmapSize: cmap.map.size };
+    let cmapSize = cmap.map.size;
+    Object.keys(fontMaps).forEach(function (k) { cmapSize += fontMaps[k].map.size; });
+    return { ok: true, lines: lines, text: lines.join('\n'), cmapSize: cmapSize };
   }
 
   /**
