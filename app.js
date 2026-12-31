@@ -2266,7 +2266,8 @@
         item.appendChild(valEl);
         list.appendChild(item);
       });
-      $('ratesEmpty').hidden = codes.length > 0;
+      const re = $('ratesEmpty');
+    if (re) re.hidden = codes.length > 0;
     }
     const btn = $('ratesUpdateBtn');
     if (btn) {
@@ -3077,6 +3078,9 @@
     const txs = M.listTransactions(state.data, { view: state.view });
     const adv = M.budgetAdvice(txs, state.view, today, monthStartValue());
     if (adv.active) {
+      // 0.7.73: без дубля — если строка «свободно / можно тратить в день» уже есть в freeLine,
+      // второй раз её не показываем (остаётся только предупреждение о перерасходе).
+      if (!adv.over && M.freeMoney(state.data, today, state.view, getRates()).active) return;
       el.hidden = false;
       el.classList.toggle('is-over', adv.over);
       el.classList.toggle('is-good', !adv.over);
@@ -3124,11 +3128,12 @@
     let text = 'На счетах: ' + fmt(f.balance) +
       (f.complete === false && f.missingRates && f.missingRates.length
         ? ' (без курса: ' + f.missingRates.join(', ') + ')'
-        : '') +
-      ' · регулярные до конца периода: ' + signed(f.upcomingNet) +
-      // 0.7.29: оставшаяся часть плана на месяц.
-      (f.plannedNet ? ' · план: ' + signed(f.plannedNet) : '') +
-      ' · свободно до конца периода: ' + fmt(f.free);
+        : '');
+    // 0.7.73: нулевые части не показываем — строка короче и без «регулярные: +0,00 ₽».
+    if (f.upcomingNet) text += ' · регулярные до конца периода: ' + signed(f.upcomingNet);
+    // 0.7.29: оставшаяся часть плана на месяц.
+    if (f.plannedNet) text += ' · план: ' + signed(f.plannedNet);
+    text += ' · свободно до конца периода: ' + fmt(f.free);
     if (f.over) text += ' (не хватает)';
     else text += ' · можно тратить в день: ' + fmt(f.perDay) +
       ' (осталось ' + f.daysLeft + ' ' + plural(f.daysLeft, ['день', 'дня', 'дней']) + ')';
@@ -3618,7 +3623,8 @@
   function formatDeltaKopecks(delta, prev) {
     if (delta === 0) return 'без изменений';
     const word = delta > 0 ? 'больше' : 'меньше';
-    let s = word + ' на ' + fmt(Math.abs(delta));
+    // 0.7.74: «₽» не отрывается от суммы при переносе в узкой карточке отчёта.
+    let s = word + ' на ' + fmt(Math.abs(delta)).replace(' ₽', '\u00a0₽');
     if (prev > 0) s += ' (' + (Math.abs(delta) / prev * 100).toFixed(1).replace('.', ',') + '%)';
     return s;
   }
