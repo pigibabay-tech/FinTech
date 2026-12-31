@@ -11642,20 +11642,59 @@ test('smoke 0.7.61: автообновление курсов крипты, ст
   assert.ok(dev.includes('`manualCrypto`') && dev.includes('preserveManual'), 'DEVELOPMENT: ручные курсы крипты');
 });
 
+test('0.7.63: метка авто-попытки крипты — разбор, будущее, мусор, час', () => {
+  const H = 3600 * 1000;
+  const now = 10 * H;
+  assert.equal(F.parseCryptoAutoAttempt(null, now), 0);
+  assert.equal(F.parseCryptoAutoAttempt(undefined, now), 0);
+  assert.equal(F.parseCryptoAutoAttempt('', now), 0);
+  assert.equal(F.parseCryptoAutoAttempt('  ', now), 0);
+  assert.equal(F.parseCryptoAutoAttempt('abc', now), 0);
+  assert.equal(F.parseCryptoAutoAttempt('0', now), 0);
+  assert.equal(F.parseCryptoAutoAttempt(-5, now), 0);
+  assert.equal(F.parseCryptoAutoAttempt(Infinity, now), 0);
+  // метка из будущего (сбились часы / повреждено хранилище) не блокирует автообновление
+  assert.equal(F.parseCryptoAutoAttempt(now + 30 * 24 * H, now), 0);
+  assert.equal(F.cryptoAutoAttemptRecent(now + H, now), false);
+  // нормальная метка разбирается и живёт час
+  assert.equal(F.parseCryptoAutoAttempt(now - 5 * 60 * 1000, now), now - 5 * 60 * 1000);
+  assert.equal(F.parseCryptoAutoAttempt(String(now - 1000), now), now - 1000);
+  assert.equal(F.cryptoAutoAttemptRecent(now - 59 * 60 * 1000, now), true);
+  assert.equal(F.cryptoAutoAttemptRecent(now - 60 * 60 * 1000, now), false);
+  assert.equal(F.cryptoAutoAttemptRecent(now - 2 * H, now), false);
+  assert.equal(F.cryptoAutoAttemptRecent(0, now), false);
+  assert.equal(F.cryptoAutoAttemptRecent(null, now), false);
+  // ровно на границе часа с явным окном
+  assert.equal(F.cryptoAutoAttemptRecent(now - 1000, now, 1000), false);
+  assert.equal(F.cryptoAutoAttemptRecent(now - 999, now, 1000), true);
+});
+
 test('smoke 0.7.63: уведомления банка в реальном времени (Android)', () => {
   const base = new URL('./', import.meta.url);
   const read = (rel) => readFileSync(new URL(rel, base), 'utf8');
   const app = read('app.js');
   const svc = read('android/src/ru/pigibabay/fintech/BankNotificationService.java');
   const act = read('android/src/ru/pigibabay/fintech/MainActivity.java');
+  const slice = (src, from, to) => { const a = src.indexOf(from); if (a === -1) return ''; const b = to ? src.indexOf(to, a + from.length) : -1; return src.slice(a, b === -1 ? src.length : b); };
   assert.ok(app.includes('window.__finTechBankNotes = function () {') && app.includes('pullBankNotifications();'), 'app: точка входа для сигнала о новом уведомлении');
+  assert.ok(app.includes('M.parseCryptoAutoAttempt(raw, Date.now())') && app.includes('M.cryptoAutoAttemptRecent(cryptoAutoAttemptAt, now)'), 'app: разбор и проверка метки через модель');
+  assert.ok(app.includes("if (e.key === CRYPTO_AUTO_ATTEMPT_KEY || e.key === null) cryptoAutoAttemptAt = loadCryptoAutoAttemptAt();"), 'app: перечитывание метки между вкладками');
   assert.ok(svc.includes('public static final String ACTION_NEW_NOTE = "ru.pigibabay.fintech.action.BANK_NOTE";'), 'служба: action локального сигнала');
-  assert.ok(svc.includes('notifyApp();') && svc.includes('i.setPackage(getPackageName());') && svc.includes('sendBroadcast(i);'), 'служба: broadcast только внутри пакета после сохранения');
-  assert.ok(act.includes('registerBankNotesReceiver()') && act.includes('Context.RECEIVER_NOT_EXPORTED'), 'активность: приёмник с безопасным флагом (Android 13+)');
-  assert.ok(act.includes('unregisterBankNotesReceiver();') && act.includes('protected void onPause()'), 'активность: снятие приёмника в onPause');
-  assert.ok(act.includes('window.__finTechBankNotes && window.__finTechBankNotes()'), 'активность: вызов JS при новом уведомлении');
+  assert.ok(svc.includes('i.setPackage(getPackageName());') && svc.includes('sendBroadcast(i);'), 'служба: broadcast только внутри пакета');
+  const handleBody = slice(svc, 'private void handle(', 'private void notifyApp(');
+  const savePos = handleBody.indexOf('.putLong(KEY_LAST_SAVE_AT, now)');
+  const notifyPos = handleBody.indexOf('notifyApp();');
+  assert.ok(savePos !== -1 && notifyPos > savePos, 'служба: broadcast после сохранения нового уведомления');
+  const regBody = slice(act, 'private void registerBankNotesReceiver()', 'private void unregisterBankNotesReceiver()');
+  assert.ok(regBody.indexOf('Build.VERSION.SDK_INT >= 33') !== -1 && regBody.indexOf('Build.VERSION.SDK_INT >= 33') < regBody.indexOf('Context.RECEIVER_NOT_EXPORTED'), 'активность: guard SDK_INT до флага, приёмник с RECEIVER_NOT_EXPORTED');
+  const onResumeBody = slice(act, 'protected void onResume()', 'protected void onPause()');
+  assert.ok(onResumeBody.includes('registerBankNotesReceiver();'), 'активность: регистрация в onResume');
+  const onPauseBody = slice(act, 'protected void onPause()', 'protected void onDestroy()');
+  assert.ok(onPauseBody.includes('unregisterBankNotesReceiver();'), 'активность: снятие в onPause');
+  const onReceiveBody = slice(regBody, 'new BroadcastReceiver()', '};');
+  assert.ok(onReceiveBody.includes('if (web == null) return;') && onReceiveBody.includes('window.__finTechBankNotes && window.__finTechBankNotes()'), 'активность: guard web и вызов JS');
   const readme = read('README.md').replace(/\s+/g, ' ');
-  assert.ok(readme.includes('Пока приложение открыто, новые уведомления банка подхватываются сразу'), 'README: реальное время');
+  assert.ok(readme.includes('Пока приложение на экране, новые уведомления банка подхватываются сразу'), 'README: реальное время, пока приложение на экране');
 });
 
 function indexText(html) {

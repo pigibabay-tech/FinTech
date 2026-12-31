@@ -1452,8 +1452,8 @@
   function loadCryptoAutoAttemptAt() {
     try {
       const st = getStorage();
-      const v = st ? Number(st.getItem(CRYPTO_AUTO_ATTEMPT_KEY)) : 0;
-      return Number.isFinite(v) && v > 0 ? v : 0;
+      const raw = st ? st.getItem(CRYPTO_AUTO_ATTEMPT_KEY) : '';
+      return M.parseCryptoAutoAttempt(raw, Date.now());
     } catch (e) { return 0; }
   }
 
@@ -2107,7 +2107,7 @@
     }
     // 0.7.61: курсы криптовалют обновляются автоматически вместе с ЦБ РФ; повторные
     // авто-попытки (например, при неполном ответе или сбое сети) — не чаще раза в час.
-    const cryptoRecent = cryptoAutoAttemptAt && (now - cryptoAutoAttemptAt) < 3600 * 1000;
+    const cryptoRecent = M.cryptoAutoAttemptRecent(cryptoAutoAttemptAt, now);
     if (plan.needCrypto && !cryptoPending && !cryptoRecent) refreshCryptoRates('auto');
   }
 
@@ -9055,6 +9055,8 @@
         updateDataDialog();
         refreshAfterRatesChange();
       }
+      // 0.7.63: авто-попытка крипты в другой вкладке — перечитываем метку троттлинга.
+      if (e.key === CRYPTO_AUTO_ATTEMPT_KEY || e.key === null) cryptoAutoAttemptAt = loadCryptoAutoAttemptAt();
       if (e.key === null || e.key === M.STORAGE_KEY || e.key === M.LEGACY_STORAGE_KEY ||
         e.key === M.PROFILES_KEY || (e.key && e.key.indexOf(M.PROFILE_KEY_PREFIX) === 0)) reloadFromStorage();
     });

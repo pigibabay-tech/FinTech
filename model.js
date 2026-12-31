@@ -492,6 +492,25 @@
   }
 
   /**
+   * 0.7.63: метка последней авто-попытки крипты из хранилища → число (0 — нет/мусор/из будущего).
+   * Метка из будущего (сбились часы, повреждено хранилище) не должна блокировать автообновление навсегда.
+   */
+  function parseCryptoAutoAttempt(raw, now) {
+    const v = typeof raw === 'number' ? raw : (typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN);
+    const t = Number.isFinite(now) ? now : Date.now();
+    if (!Number.isFinite(v) || v <= 0 || v > t) return 0;
+    return Math.floor(v);
+  }
+
+  /** 0.7.63: была ли авто-попытка крипты менее часа назад (метка из будущего не считается недавней). */
+  function cryptoAutoAttemptRecent(at, now, windowMs) {
+    const t = Number.isFinite(now) ? now : Date.now();
+    const w = Number.isFinite(windowMs) && windowMs > 0 ? windowMs : 3600 * 1000;
+    const a = parseCryptoAutoAttempt(at, t);
+    return a > 0 && (t - a) < w;
+  }
+
+  /**
    * 0.7.57: разбор ответа CoinGecko simple/price (рубли за монету) →
    * { ok:true, rates: { BTC: курс×RATE_SCALE, ... }, count } | { ok:false, error:'format' }.
    */
@@ -7640,7 +7659,7 @@
     MAX_TAGS, MAX_TAG_LEN, MAX_SUBCATEGORY_LEN, MAX_SUBCATEGORIES_PER_CAT, MAX_CATEGORY_STYLES, MAX_TEMPLATES, MAX_SPLITS, CATEGORY_ICONS,
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
-    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan,
+    convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan, parseCryptoAutoAttempt, cryptoAutoAttemptRecent,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,
