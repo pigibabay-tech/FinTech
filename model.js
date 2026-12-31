@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.71'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.72'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -523,6 +523,19 @@
     if (raw === '1') return true;
     if (raw === '0') return false;
     return !!isNative;
+  }
+
+  /**
+   * 0.7.72: окно порционного списка операций: сколько показать сейчас (не меньше страницы),
+   * сколько осталось и какой лимит при «Показать ещё». total/limit/pageSize → {shown, more, nextLimit}.
+   */
+  function listWindow(total, limit, pageSize) {
+    const t = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+    const ps = Number.isFinite(pageSize) && pageSize > 0 ? Math.floor(pageSize) : 200;
+    let lim = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : ps;
+    if (lim < ps) lim = ps;
+    const shown = Math.min(t, lim);
+    return { shown: shown, more: t - shown, nextLimit: lim + ps };
   }
 
   /** 0.7.65: текст ошибок курсов из раздельных источников (ЦБ, крипта, ручной ввод). */
@@ -8195,7 +8208,7 @@
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan, parseCryptoAutoAttempt, cryptoAutoAttemptRecent,
-  ratesProgressText, ratesErrorText, cryptoRatesDoneMessage, ratesAutoSetting,
+  ratesProgressText, ratesErrorText, cryptoRatesDoneMessage, ratesAutoSetting, listWindow,
   extractPdfText, parsePdfStatementLines, parsePdfTransactions, pdfItemsToCsvTransactions,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,

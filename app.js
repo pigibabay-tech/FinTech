@@ -63,6 +63,8 @@
     catDialogFrom: null,
     catManage: null,
     tagFilter: 'all',
+    listLimit: 200,
+    listKey: '',
     profile: null,
     profiles: [],
     onStart: true,
@@ -3978,8 +3980,13 @@
     wrap.hidden = tags.length === 0;
   }
 
+  const LIST_PAGE_SIZE = 200; // 0.7.72: порция списка операций (не все операции периода в DOM)
+
   function renderList() {
     renderTagFilter();
+    // При смене периода/фильтра/поиска/счёта/тега порция сбрасывается к первой странице.
+    const filterKey = JSON.stringify([state.view.mode, state.view.anchor, state.filter, state.query, state.accountFilter, state.tagFilter]);
+    if (filterKey !== state.listKey) { state.listKey = filterKey; state.listLimit = LIST_PAGE_SIZE; }
     const page = M.listTransactions(state.data, {
       view: state.view,
       type: state.filter,
@@ -3987,6 +3994,7 @@
       accountId: state.accountFilter,
       tag: state.tagFilter === 'all' ? '' : state.tagFilter
     });
+    const win = M.listWindow(page.length, state.listLimit, LIST_PAGE_SIZE);
     const accounts = accountsNow();
     const accName = function (id) {
       const a = accounts.find(function (x) { return x.id === (id || M.DEFAULT_ACCOUNT_ID); });
@@ -4014,7 +4022,7 @@
 
     let curDate = null;
     let ops = null;
-    page.forEach(function (t) {
+    page.slice(0, win.shown).forEach(function (t) {
       if (t.date !== curDate) {
         curDate = t.date;
         const meta = dayMeta(t.date);
@@ -4111,6 +4119,22 @@
       btn.appendChild(amt);
       ops.appendChild(btn);
     });
+    if (win.more > 0) {
+      const wrap = document.createElement('div');
+      wrap.className = 'list-more-wrap';
+      const note = document.createElement('span');
+      note.className = 'list-more-note';
+      note.textContent = 'Показано ' + win.shown + ' из ' + page.length;
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'btn';
+      moreBtn.id = 'listMoreBtn';
+      const step = Math.min(LIST_PAGE_SIZE, win.more);
+      moreBtn.textContent = 'Показать ещё ' + step + ' ' + plural(step, ['операцию', 'операции', 'операций']);
+      wrap.appendChild(note);
+      wrap.appendChild(moreBtn);
+      list.appendChild(wrap);
+    }
   }
 
   // ============================ Регулярные платежи ============================
@@ -8443,9 +8467,12 @@
       renderList();
     });
 
+    let searchTimer = null;
     $('searchInput').addEventListener('input', function (e) {
       state.query = e.target.value || '';
-      renderList();
+      // 0.7.72: поиск с паузой 200 мс — при большом списке не перерисовываем на каждый символ.
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () { searchTimer = null; renderList(); }, 200);
     });
     $('tagFilter').addEventListener('change', function (e) {
       state.tagFilter = e.target.value || 'all';
@@ -8453,6 +8480,11 @@
     });
 
     $('txList').addEventListener('click', function (e) {
+      if (e.target.closest && e.target.closest('#listMoreBtn')) {
+        state.listLimit += LIST_PAGE_SIZE;
+        renderList();
+        return;
+      }
       const btn = e.target.closest('.tx');
       if (btn && btn.dataset.id) openEditDialog(btn.dataset.id);
     });
