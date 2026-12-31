@@ -1905,18 +1905,12 @@
   function renderRatesProgress() {
     const el = $('ratesProgress');
     if (!el) return;
-    let msg = '';
-    if (ratesPending && cryptoPending) msg = 'Запрашиваю курсы ЦБ РФ и криптовалют…';
-    else {
-      // Результаты ЦБ РФ и криптовалют показываем раздельно: ошибка одного источника
-      // не стирает сообщение об успехе другого.
-      const parts = [];
-      if (ratesPending) parts.push('Запрашиваю курсы ЦБ РФ…');
-      else if (ratesProgressCbr) parts.push(ratesProgressCbr);
-      if (cryptoPending) parts.push('Запрашиваю курсы криптовалют…');
-      else if (ratesProgressCrypto) parts.push(ratesProgressCrypto);
-      msg = parts.join(' · ');
-    }
+    // Результаты ЦБ РФ и криптовалют показываем раздельно: ошибка одного источника
+    // не стирает сообщение об успехе другого (сборка строки — в модели, 0.7.65).
+    const msg = M.ratesProgressText({
+      cbrPending: !!ratesPending, cryptoPending: cryptoPending,
+      cbrMsg: ratesProgressCbr, cryptoMsg: ratesProgressCrypto
+    });
     el.textContent = msg;
     el.hidden = !msg;
   }
@@ -2021,11 +2015,7 @@
   function renderRatesError() {
     const el = $('ratesError');
     if (!el) return;
-    const parts = [];
-    if (ratesErrorCbr) parts.push(ratesErrorCbr);
-    if (ratesErrorCrypto) parts.push(ratesErrorCrypto);
-    if (ratesErrorForm) parts.push(ratesErrorForm);
-    const msg = parts.join(' ');
+    const msg = M.ratesErrorText(ratesErrorCbr, ratesErrorCrypto, ratesErrorForm);
     el.textContent = msg;
     el.hidden = !msg;
   }
@@ -2178,8 +2168,7 @@
       setRatesError('crypto', '');
       // В отчёте — сколько курсов реально применено (сохранённые ручные монеты не в счёт).
       const appliedCount = typeof res.applied === 'number' ? res.applied : parsed.count;
-      let doneMsg = appliedCount > 0 ? 'Курсы криптовалют обновлены: ' + appliedCount : 'Курсы криптовалют не изменились';
-      if (res.preserved && res.preserved.length) doneMsg += ' · ручные сохранены: ' + res.preserved.join(', ');
+      const doneMsg = M.cryptoRatesDoneMessage(appliedCount, res.preserved);
       setRatesProgress('crypto', doneMsg);
       renderRatesDialog();
       updateDataDialog();

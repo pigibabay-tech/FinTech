@@ -16,7 +16,7 @@
   'use strict';
 
   const DATA_VERSION = 1;
-  const APP_VERSION = '0.7.64'; // версия приложения для проверки обновлений (совпадает с manifest.json)
+  const APP_VERSION = '0.7.65'; // версия приложения для проверки обновлений (совпадает с manifest.json)
   const APP_ID = 'fintech';
   const STORAGE_KEY = 'fintech.data.v1';
   const LEGACY_STORAGE_KEY = 'finspa.transactions.v1';
@@ -500,6 +500,40 @@
     const t = Number.isFinite(now) ? now : Date.now();
     if (!Number.isFinite(v) || v <= 0 || v > t) return 0;
     return Math.floor(v);
+  }
+
+  /** 0.7.65: строка хода/результата обновления курсов из состояний ЦБ и крипты (чистая, для тестов). */
+  function ratesProgressText(state) {
+    const s = state || {};
+    const cbrPending = !!s.cbrPending;
+    const cryptoPending = !!s.cryptoPending;
+    const cbrMsg = typeof s.cbrMsg === 'string' ? s.cbrMsg : '';
+    const cryptoMsg = typeof s.cryptoMsg === 'string' ? s.cryptoMsg : '';
+    if (cbrPending && cryptoPending) return 'Запрашиваю курсы ЦБ РФ и криптовалют…';
+    const parts = [];
+    if (cbrPending) parts.push('Запрашиваю курсы ЦБ РФ…');
+    else if (cbrMsg) parts.push(cbrMsg);
+    if (cryptoPending) parts.push('Запрашиваю курсы криптовалют…');
+    else if (cryptoMsg) parts.push(cryptoMsg);
+    return parts.join(' · ');
+  }
+
+  /** 0.7.65: текст ошибок курсов из раздельных источников (ЦБ, крипта, ручной ввод). */
+  function ratesErrorText(cbrMsg, cryptoMsg, formMsg) {
+    return [cbrMsg, cryptoMsg, formMsg]
+      .filter(function (x) { return typeof x === 'string' && x.trim() !== ''; })
+      .join(' ');
+  }
+
+  /** 0.7.65: итоговое сообщение обновления крипты (сколько применено, ручные сохранены). */
+  function cryptoRatesDoneMessage(applied, preserved) {
+    const n = Number.isFinite(applied) && applied > 0 ? Math.floor(applied) : 0;
+    let msg = n > 0 ? 'Курсы криптовалют обновлены: ' + n : 'Курсы криптовалют не изменились';
+    const list = Array.isArray(preserved)
+      ? preserved.filter(function (c) { return typeof c === 'string' && c !== ''; })
+      : [];
+    if (list.length) msg += ' · ручные сохранены: ' + list.join(', ');
+    return msg;
   }
 
   /** 0.7.63: была ли авто-попытка крипты менее часа назад (метка из будущего не считается недавней). */
@@ -7660,6 +7694,7 @@
     BASE_CURRENCY, RATES_KEY, RATE_SCALE, MAX_RATE, CBR_CURRENCIES, CRYPTO_CURRENCIES, CRYPTO_RATES_URL,
     isCryptoCurrency, parseCryptoRates, applyCryptoRates, currencyName, isKnownCurrency,
     convertFx, parseRateInput, formatRate, formatForeign, ratesHighlights, parseCbrRates, parseCbrDailyJson, CBR_DAILY_JSON_URL, normalizeRates, applyCbrRates, ratesAutoPlan, parseCryptoAutoAttempt, cryptoAutoAttemptRecent,
+  ratesProgressText, ratesErrorText, cryptoRatesDoneMessage,
     setManualRate, loadRates, saveRates,
     DISPLAY_CURRENCY_KEY, normalizeDisplayCurrency, loadDisplayCurrency, saveDisplayCurrency, convertRubToCurrency, formatDisplayMoney,
     DEFAULT_ACCOUNT_ID, DEFAULT_ACCOUNT_NAME, MAX_ACCOUNTS, MAX_ACCOUNT_NAME_LEN, MAX_ACCOUNT_GROUP_LEN, ACCOUNT_KINDS,

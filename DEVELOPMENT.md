@@ -38,7 +38,7 @@ python -m http.server 8080
 регистрируется (нужен `https://` или `localhost`/`127.0.0.1`).
 
 ```bash
-node --test model.test.mjs   # 335 тестов: деньги, даты/периоды, валидация,
+node --test model.test.mjs   # 336 тестов: деньги, даты/периоды, валидация,
                              # нормализация/миграция, импорт/экспорт, хранилище,
                              # совет «сколько можно тратить», регулярные платежи
                              # (nextDate), CSV-импорт/экспорт, бюджеты,
@@ -3261,6 +3261,23 @@ Payments и напоминания о сроках (платёж создаёт 
 - Версия 0.7.63: `CACHE_NAME = 'fintech-v0.7.63'`, `manifest.version = 0.7.63`,
   `APP_VERSION = '0.7.63'`, подписи в UI/README; exe/APK пересобраны
   (`versionCode 763`).
+
+## Версия 0.7.65 (patch; тестируемая glue-логика курсов)
+
+- **Модель (`model.js`):** `ratesProgressText({cbrPending, cryptoPending,
+  cbrMsg, cryptoMsg})` — строка хода/результата (оба pending → «Запрашиваю
+  курсы ЦБ РФ и криптовалют…», иначе части через « · »); `ratesErrorText(cbr,
+  crypto, form)` — склейка раздельных ошибок без пустых; `cryptoRatesDoneMessage
+  (applied, preserved)` — «Курсы криптовалют обновлены: N» / «не изменились»
+  плюс «· ручные сохранены: …».
+- **Интерфейс (`app.js`):** `renderRatesProgress`, `renderRatesError` и
+  `refreshCryptoRates` используют эти функции — сборка строк покрыта
+  исполняемыми тестами модели (без DOM).
+- **Тесты:** 336/336 (0.7.65: все ветки трёх функций; smoke 0.7.61 обновлён под
+  перенос строк в модель).
+- Версия 0.7.65: `CACHE_NAME = 'fintech-v0.7.65'`, `manifest.version = 0.7.65`,
+  `APP_VERSION = '0.7.65'`, подписи в UI/README; exe/APK пересобраны
+  (`versionCode 765`).
 
 ## Версия 0.7.64 (patch; совместимость с браузерами и PWA)
 
