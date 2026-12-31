@@ -3,6 +3,7 @@ package ru.pigibabay.fintech;
 import android.app.Notification;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,6 +26,8 @@ import java.util.regex.Pattern;
 public class BankNotificationService extends NotificationListenerService {
     public static final String PREFS = "fintech_bank_notes";
     public static final String KEY = "notes";
+    /** 0.7.63: локальный сигнал приложению (только внутри пакета), что сохранено новое уведомление банка. */
+    public static final String ACTION_NEW_NOTE = "ru.pigibabay.fintech.action.BANK_NOTE";
     public static final String KEY_CONNECTED_AT = "connectedAt";
     public static final String KEY_LAST_POST_AT = "lastPostAt";
     public static final String KEY_LAST_SAVE_AT = "lastSaveAt";
@@ -221,8 +224,19 @@ public class BankNotificationService extends NotificationListenerService {
                         .putLong(KEY_SAVED, sp.getLong(KEY_SAVED, 0L) + 1L)
                         .putLong(KEY_LAST_SAVE_AT, now)
                         .apply();
+                notifyApp();
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    /** 0.7.63: сообщить открытому приложению о новом уведомлении банка (без разрешений, внутри пакета). */
+    private void notifyApp() {
+        try {
+            Intent i = new Intent(ACTION_NEW_NOTE);
+            i.setPackage(getPackageName());
+            sendBroadcast(i);
+        } catch (Exception ignored) {
         }
     }
 

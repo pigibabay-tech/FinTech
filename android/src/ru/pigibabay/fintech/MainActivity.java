@@ -2,8 +2,11 @@ package ru.pigibabay.fintech;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -330,10 +333,47 @@ public class MainActivity extends Activity {
         if (web != null) web.evaluateJavascript("window.__finTechShared && window.__finTechShared()", null);
     }
 
+    private BroadcastReceiver bankNotesReceiver;
+    private boolean bankNotesReceiverRegistered = false;
+
+    /** 0.7.63: пока приложение на экране, новое уведомление банка сразу попадает в него (без возврата). */
+    private void registerBankNotesReceiver() {
+        if (bankNotesReceiverRegistered) return;
+        if (bankNotesReceiver == null) {
+            bankNotesReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (web == null) return;
+                    web.evaluateJavascript("window.__finTechBankNotes && window.__finTechBankNotes()", null);
+                }
+            };
+        }
+        try {
+            IntentFilter filter = new IntentFilter(BankNotificationService.ACTION_NEW_NOTE);
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(bankNotesReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(bankNotesReceiver, filter);
+            bankNotesReceiverRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterBankNotesReceiver() {
+        if (!bankNotesReceiverRegistered || bankNotesReceiver == null) return;
+        try { unregisterReceiver(bankNotesReceiver); } catch (Exception ignored) { }
+        bankNotesReceiverRegistered = false;
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        registerBankNotesReceiver();
         if (web != null) web.evaluateJavascript("window.__finTechResume && window.__finTechResume()", null);
+    }
+
+    @Override
+    protected void onPause() {
+        unregisterBankNotesReceiver();
+        super.onPause();
     }
 
     @Override

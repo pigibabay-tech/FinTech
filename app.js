@@ -9157,6 +9157,11 @@
     // Android (0.7.3): пришёл «Поделиться в FinTech» или приложение вернулось на экран.
     window.__finTechShared = function () { checkSharedPayload(); };
     window.__finTechResume = function () { onAutomationResume(); };
+    // Android (0.7.63): новое уведомление банка пришло, пока приложение открыто, — забираем сразу.
+    window.__finTechBankNotes = function () {
+      if (state.onStart) return;
+      pullBankNotifications();
+    };
     const beforeRec = JSON.stringify(state.data.recurring || []);
     const applied = M.applyRecurring(state.data, M.todayStr(), { now: Date.now() });
     const recChanged = JSON.stringify(applied.data.recurring) !== beforeRec;
